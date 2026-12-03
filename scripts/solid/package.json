@@ -1,0 +1,11 @@
+{
+  "name": "bento-solid",
+  "private": true,
+  "description": "The Solid release bento's shell is built on. update.sh puts it in bento.",
+  "devDependencies": {
+    "@solidjs/signals": "2.0.3",
+    "@solidjs/universal": "2.0.3",
+    "esbuild": "0.28.2",
+    "solid-js": "2.0.3"
+  }
+}

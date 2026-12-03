@@ -1,0 +1,44 @@
+name: Update flake.lock
+
+# Weekly bump of the flake's inputs (nixpkgs), opened as a PR from the update-flake-lock branch.
+# Dependabot doesn't do Nix.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: update-flake-lock
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.repository == 'faetalize/bento'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          show-progress: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+
+      - name: Update flake.lock
+        id: update
+        uses: DeterminateSystems/update-flake-lock@v29
+        with:
+          branch: update-flake-lock
+          pr-title: Update flake.lock
+
+      # Pushes made with GITHUB_TOKEN don't trigger workflows, but dispatches do.
+      - name: Run CI on the PR
+        if: steps.update.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run ci.yml --ref update-flake-lock

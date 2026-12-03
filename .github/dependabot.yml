@@ -13,6 +13,23 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # Oxc has to stay at the version solidjs-compiler is built on, so it moves with Solid,
+      # through scripts/solid/update.sh.
+      - dependency-name: "oxc_*"
+    cooldown:
+      default-days: 7
+
+  # The Solid release bento's shell is built on. Its PRs only bump package.json: run
+  # scripts/solid/update.sh on the branch to put the release in bento.
+  - package-ecosystem: "npm"
+    directory: "/scripts/solid"
+    schedule:
+      interval: "weekly"
+    groups:
+      solid:
+        patterns:
+          - "*"
     cooldown:
       default-days: 7
 
