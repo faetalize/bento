@@ -218,7 +218,10 @@ shell sends them up off the screen, and the pointer coming near the top edge bri
 
 - The left island shows the output's workspaces, as their numbers, or names when they have
   one, with the current one highlighted, and the minimap: a track of the active workspace with
-  the part the view shows highlighted, from where bento says each tile sits.
+  the part the view shows highlighted, from where bento says each tile sits, in a pill whose
+  whole height of the island takes scrolls and clicks. After them come the pinned loadouts,
+  workspaces shown together one on each monitor, and a button that opens the island into all
+  of them.
 - The centre island shows the clock.
 - The right island shows three parts, with a faint line between each: the tray of apps' status
   icons; quick things, like the sound output switcher and the clipboard's button; and the status
@@ -342,7 +345,9 @@ standard folders have their own icons, known by where they are, not by their nam
 A folder setting is a path, or one of the user's standard folders by the name `user-dirs.dirs`
 gives it, like `$XDG_DOCUMENTS_DIR`, so that a default names the right folder in every language.
 The start menu's pins are a setting of a type of their own, written as children:
-`pinned { app "firefox"; group "Games" { app "steam"; }; }`. Quick settings and the notification center are the control center's parts, each
+`pinned { app "firefox"; group "Games" { app "steam"; }; }`. Structured settings, like the
+loadouts, are a generic type any module can declare, records, rather than one type per module:
+a list of children named for what they are, their fields as properties and children. Quick settings and the notification center are the control center's parts, each
 coming out of its button. Every panel over the taskbar comes out the same distance from its edge,
 close enough to melt into it as one piece, never so far that it half melts. Each slides out of
 the taskbar's edge as if from behind it, and back in, its glass flowing out of the taskbar's. Notifications come up over the taskbar's end.

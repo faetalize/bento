@@ -3591,6 +3591,77 @@ mod tests {
         assert!(runs(&host).is_empty(), "nothing's left of the first");
         click(&mut host, "DP-1", over);
         assert_eq!(runs(&host), vec![Action::FocusWindow(3)]);
+
+        // The island's whole height over it takes them, not only the thin track: above the track,
+        // a scroll moves along the columns and a click focuses the nearest tile.
+        let above = [last[0] + last[2] / 2., last[1] - 8.];
+        host.pointer_moved(SceneHost::at("DP-1", above));
+        host.scroll([0., 15.]);
+        assert_eq!(runs(&host), vec![Action::FocusWindow(2)]);
+        click(&mut host, "DP-1", above);
+        assert_eq!(runs(&host), vec![Action::FocusWindow(3)]);
+    }
+
+    #[test]
+    fn a_loadout_moves_makes_and_shows_its_workspaces_and_leaves_the_focus_where_it_was() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        let settings = host.settings.clone().unwrap();
+        settings.borrow_mut().write_file(
+            "loadouts {\n    saved {\n        loadout name=\"work\" pinned=true {\n            \
+             places {\n                place workspace=\"web\" monitor=\"DP-2\"\n                \
+             place workspace=\"code\" monitor=\"DP-1\"\n            }\n        }\n    }\n}\n",
+        );
+        let outputs = [
+            (String::from("DP-1"), (1920., 1080.)),
+            (String::from("DP-2"), (1920., 1080.)),
+        ];
+        host.ensure_loaded(&outputs, None, UNIX, None, serde_json::json!({ "gaps": 8 }));
+        // `web` is on the other monitor, and there's no `code`: the empty one at the end of DP-1
+        // becomes it.
+        host.set_workspaces(serde_json::json!({
+            "DP-1": [
+                { "index": 0, "name": "web", "active": true, "focused": true, "id": 8 },
+                { "index": 1, "name": null, "active": false, "focused": false, "id": 7 },
+            ],
+            "DP-2": [
+                { "index": 0, "name": "chat", "active": true, "focused": false, "id": 9 },
+                { "index": 1, "name": null, "active": false, "focused": false, "id": 10 },
+            ],
+        }));
+        settle(&mut host, &mut now);
+        // Pinned, it has its button.
+        assert!(shows(&host, "DP-1", "work"));
+        host.take_actions();
+
+        host.shell_action(
+            "load-loadout",
+            &[String::from("work")],
+            Some(String::from("DP-1")),
+        );
+        let actions: Vec<(String, serde_json::Value, serde_json::Value)> = host
+            .take_actions()
+            .into_iter()
+            .map(|a| {
+                (
+                    a["name"].as_str().unwrap().to_owned(),
+                    a["args"].clone(),
+                    a["workspace"].clone(),
+                )
+            })
+            .collect();
+        let one = |name: &str, args: serde_json::Value, ws: u64| {
+            (String::from(name), args, serde_json::json!(ws))
+        };
+        assert_eq!(
+            actions,
+            [
+                one("move-workspace-to-monitor", serde_json::json!(["DP-2"]), 8),
+                one("set-workspace-name", serde_json::json!(["code"]), 7),
+                // The other monitor's first, so the focus stays on DP-1.
+                one("focus-workspace", serde_json::json!([]), 8),
+                one("focus-workspace", serde_json::json!([]), 7),
+            ]
+        );
     }
 
     #[test]

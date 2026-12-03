@@ -40,12 +40,16 @@ struct Item {
 }
 
 impl Item {
-    /// The page it shows on, if it shows. One of a type the app has no row for, like pins, which
-    /// what declares it changes where it shows, or a type from a newer bento, doesn't.
+    /// The page it shows on, if it shows. One of a type the app has no row for, like pins and
+    /// records, which what declares them changes where it shows them, or a type from a newer
+    /// bento, doesn't.
     fn page(&self) -> Option<&str> {
         use niri_ipc::LayoutEngineOptionType as Type;
 
-        if matches!(self.setting.r#type, Type::Pins | Type::Unknown) {
+        if matches!(
+            self.setting.r#type,
+            Type::Pins | Type::Record | Type::Unknown
+        ) {
             return None;
         }
         let page = self.setting.page.as_deref()?;

@@ -24,7 +24,7 @@ import {
   useContext,
 } from "solid-js";
 // Shared with engines' prelude, so that engines and shells declare alike.
-import { checkActions, checkSettings } from "./declare.js";
+import { SHELL_VALUE_TYPES, checkActions, checkSettings } from "./declare.js";
 
 const native = (globalThis as any).__bento;
 
@@ -299,7 +299,7 @@ export function useModule(
   meta: { settings?: Record<string, any>; actions?: Record<string, any> },
 ) {
   const name = module.name;
-  const settings = checkSettings("setting", meta.settings);
+  const settings = checkSettings("setting", meta.settings, SHELL_VALUE_TYPES);
   const actions = checkActions(meta.actions);
   const declared = native.declare(name, JSON.stringify(settings), JSON.stringify(actions));
   const [values, setValues] = keyed<any>(read(declared, {}));

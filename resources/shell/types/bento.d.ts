@@ -663,7 +663,13 @@ declare module "bento" {
     /** Apps pinned in order, some in named groups: always a list of `Pin`s, written as children,
      * `app "firefox"` and `group "Games" { app "steam"; }`. It never shows in bento's settings:
      * what declares it changes it where it shows. */
-    | "pins";
+    | "pins"
+    /** Records: always a list of objects with the `fields` it declares, each written as a child
+     * named `item`, its fields of one value as properties and the rest as children, written like
+     * settings: `place workspace="Main" monitor="DP-2"`. A field that isn't written is its
+     * default, and a record field is empty. It starts empty, and never shows in bento's settings:
+     * what declares it changes it where it shows. */
+    | "record";
 
   /** A pinned app, by its desktop entry's id, or a named group of them. */
   export type Pin = string | { group: string; apps: string[] };
@@ -686,6 +692,11 @@ declare module "bento" {
     /** The group on that page it shows in, by its title, rather than one with the module's
      * name. */
     group?: string;
+    /** For a record, what each one's node is named, like `"place"`. */
+    item?: string;
+    /** For a record, its fields, by name, declared as settings are. One without a default must
+     * be written. */
+    fields?: Record<string, Setting>;
   }
 
   /** An argument of an action, which binds write after its name. */
@@ -744,9 +755,16 @@ declare module "bento" {
   /** The value a setting reads as. */
   export type SettingValue<S extends Setting> = S["type"] extends "pins"
     ? Pin[]
+    : S["type"] extends "record"
+      ? RecordValue<NonNullable<S["fields"]>>[]
     : S["list"] extends true
       ? ScalarOf<S["type"]>[]
       : ScalarOf<S["type"]>;
+
+  /** A record, as a setting of type `record` reads: its fields, by name, with their values. */
+  export type RecordValue<F extends Record<string, Setting>> = {
+    readonly [K in keyof F]: SettingValue<F[K]>;
+  };
 
   /** The settings `M` declares, by name, with their values. */
   export type Settings<M extends Meta> = {

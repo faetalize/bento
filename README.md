@@ -339,7 +339,20 @@ overview {
 }
 ```
 
-Modules and shells declare their settings and actions in their `meta`, the way engines do, with their defaults. What you change is kept in the shell's file: `~/.config/bento/shell.kdl` for bento's own shells, shared by them, or the one the config names for a shell of your own. It has a block for each module and shell by its name, with its settings, and its binds in a `binds {}` that names its actions directly. Settings show in bento Settings only when they name its page, like the taskbar's height on the Shell page; pins are changed where they are.
+Modules and shells declare their settings and actions in their `meta`, the way engines do, with their defaults. What you change is kept in the shell's file: `~/.config/bento/shell.kdl` for bento's own shells, shared by them, or the one the config names for a shell of your own. It has a block for each module and shell by its name, with its settings, and its binds in a `binds {}` that names its actions directly. Settings show in bento Settings only when they name its page, like the taskbar's height on the Shell page; pins and records are changed where they are.
+
+Besides the types engines' settings have (see the engine's settings below), a module's setting can be a list of records: things with fields of their own, like the loadouts. It declares the name of each one's node, `item`, and its `fields`, declared as settings are, which can be records too. Each record is written as a child named `item`, with its fields of one value as properties and the others as children, written as settings are; a field that isn't written is its default, a record field is empty, and one without a default has to be written. The module reads them as a list of objects, and writes them back the same way:
+
+```ts
+places: {
+  type: "record",
+  item: "place",
+  fields: {
+    workspace: { type: "string" },
+    monitor: { type: "string" },
+  },
+},
+```
 
 Actions come with binds, like the start menu's `toggle-start-menu` on Mod alone and the clipboard's `toggle-clipboard` on Mod+V. Settings → Binds lists the running shell's in its Shell tab, by module, and binds of your own replace an action's:
 
@@ -381,7 +394,27 @@ debug {
 }
 ```
 
-The left island shows the workspaces and a minimap of the one on screen: its tiles where they sit, with the part the view shows marked. Scrolling over the minimap moves the focus along the columns, and a click on a tile focuses its window. A right click on a workspace renames it or takes its name away.
+The left island shows the workspaces and a minimap of the one on screen: its tiles where they sit, with the part the view shows marked. Scrolling anywhere over the minimap's pill, the island's whole height, moves the focus along the columns, and a click there focuses the window nearest to it. A right click on a workspace renames it or takes its name away.
+
+After them come the pinned loadouts and the loadouts' button. A loadout is workspaces that go together, one on each monitor, like `Main` on DP-2 with `Comms` on DP-3, shown together with one click: each of its workspaces is moved to its monitor and shown there, and one that's missing is made, by naming the empty workspace at the end of its monitor. The focus stays on the monitor you clicked on. A pinned loadout's button is lit while its workspaces show, and a right click on it loads it with its workspaces the other way around across its monitors, saves what the monitors show now into it, or unpins or removes it. The loadouts' button opens the island into all of them, where Save Current keeps what the monitors show now as a new one, naming the workspaces that have no name after it, and a right click renames one. They're kept in `shell.kdl`, by their workspaces' names, and `load-loadout` loads one from a bind:
+
+```kdl
+// ~/.config/bento/shell.kdl
+loadouts {
+    saved {
+        loadout name="main" pinned=true {
+            places {
+                place workspace="Main" monitor="DP-2"
+                place workspace="Comms" monitor="DP-3"
+            }
+        }
+    }
+    binds {
+        Mod+F1 { load-loadout "main"; }
+        Mod+Shift+F1 { load-loadout "main" true; }
+    }
+}
+```
 
 The middle island is the clock, and opens into the calendar, with the weather where you are. Settings → Location sets the place, by its name or its coordinates, and, while the shell has the clock, Celsius or Fahrenheit (`clock { fahrenheit true }` in the shell's settings). The weather and the search for places come from [Open-Meteo](https://open-meteo.com), which gets the place's coordinates and what you search for, and nothing else:
 

@@ -401,6 +401,8 @@ fn option_json(arg: &TilingOption) -> Value {
         TilingOption::Gradient(value) => json!(value),
         TilingOption::Pin(value) => json!(value),
         TilingOption::Group(value) => json!(value),
+        // Only the shell's file has records.
+        TilingOption::Record(_) => Value::Null,
     }
 }
 
@@ -1456,7 +1458,8 @@ impl<W: LayoutElement> Layout<W> {
             TilingOption::Bool(_)
             | TilingOption::Gradient(_)
             | TilingOption::Pin(_)
-            | TilingOption::Group(_) => None,
+            | TilingOption::Group(_)
+            | TilingOption::Record(_) => None,
         }
     }
 
