@@ -23,6 +23,9 @@ updates:
       # glam is in Smithay's API (Transform::matrix), so it moves when Smithay does.
       - dependency-name: "glam"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # parley 0.14 needs Rust 1.96, past bento's rust-version (what Fedora 42 ships).
+      - dependency-name: "parley"
+        versions: [">= 0.14"]
       # zbus 6 has no blocking API, which bento's D-Bus services are built on.
       - dependency-name: "zbus"
         update-types: ["version-update:semver-major"]

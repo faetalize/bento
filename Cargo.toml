@@ -118,7 +118,7 @@ rquickjs = { version = "0.15", features = ["loader"] }
 ash = "0.38"
 taffy = "0.16"
 naga = { version = "30", features = ["wgsl-in", "spv-out"] }
-parley = "0.14"
+parley = "0.13"
 swash = "0.2.10"
 # The shell's TSX: Solid's own JSX compiler, which has no release on crates.io, pinned to a
 # revision as its Rust API asks, and Oxc at the version it's built on, to strip TypeScript.

@@ -28,3 +28,8 @@ debug = "line-tables-only"
 # Build and run bento nested in a window inside the current session.
 # Arguments go to bento, e.g. `cargo nested -c path/to/config.kdl`. When nested, Mod is Alt.
 nested = "run --"
+
+# `cargo update` keeps to releases that build with bento's rust-version, the oldest Rust CI checks
+# and the one distributions such as Fedora ship.
+[resolver]
+incompatible-rust-versions = "fallback"
