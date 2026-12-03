@@ -2895,6 +2895,21 @@ fn set_last_workspace_name() {
 }
 
 #[test]
+fn naming_the_last_workspace_of_another_monitor_keeps_an_empty_one_after_it() {
+    let ops = [Op::AddOutput(1), Op::AddOutput(2), Op::FocusOutput(1)];
+    let mut layout = check_ops(ops);
+    // The empty workspace at the end of output2, while output1 has the focus.
+    let id = layout
+        .workspaces()
+        .filter(|(mon, _, _)| mon.is_some_and(|mon| mon.output_name() == "output2"))
+        .last()
+        .map(|(_, _, ws)| ws.id().get())
+        .unwrap();
+    layout.set_workspace_name(String::from("web"), Some(WorkspaceReference::Id(id)));
+    layout.verify_invariants();
+}
+
+#[test]
 fn move_workspace_to_same_monitor_doesnt_reorder() {
     let ops = [
         Op::AddOutput(0),
