@@ -3335,10 +3335,12 @@ mod tests {
         -    shell: None,
         +    shell: Some(
         +        Shell {
-        +            command: [
-        +                "bento-shell",
-        +            ],
-        +            built_in: None,
+        +            command: [],
+        +            built_in: Some(
+        +                Flag(
+        +                    true,
+        +                ),
+        +            ),
         +            script: None,
         +        },
         +    ),

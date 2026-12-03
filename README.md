@@ -174,13 +174,21 @@ After linking, niri itself can't run from that config if it uses anything specif
 bento's shell, `bento-shell`, is the desktop around the workspaces: a glass bar along the top of each monitor with the workspaces, the clock, the tray and the status icons, and the calendar, quick settings, notifications and the volume indicator that grow out of it.
 `shell-action "toggle-launcher"` opens its launcher; the default config binds it to <kbd>Super</kbd><kbd>D</kbd>.
 
-The config names the shell, and bento starts it, and starts it again if it exits:
+The default config turns on bento's own shell, which bento draws itself, feeding it from `bento-shell --data`:
 
 ```kdl
-shell "bento-shell"
+shell {
+    built-in
+}
 ```
 
-bento hands it a Wayland connection of its own, through `WAYLAND_SOCKET`. On that connection only, the `bento_shell_v1` protocol (`resources/bento-shell-v1.xml`) gives the shell the `shell-action` binds, like `toggle-launcher`, and glass: the shell gives bento rounded shapes for each of its surfaces, and bento refracts, blurs and lights what's behind them, melting shapes that come close into one piece.
+A shell program can be named instead, and bento starts it, and starts it again if it exits:
+
+```kdl
+shell "my-shell"
+```
+
+bento hands a shell program a Wayland connection of its own, through `WAYLAND_SOCKET`. On that connection only, the `bento_shell_v1` protocol (`resources/bento-shell-v1.xml`) gives the shell the `shell-action` binds, like `toggle-launcher`, and glass: the shell gives bento rounded shapes for each of its surfaces, and bento refracts, blurs and lights what's behind them, melting shapes that come close into one piece.
 Without a `shell` line, bento starts no shell.
 
 ### Other desktop shells
@@ -297,7 +305,7 @@ debug {
 }
 ```
 
-bento draws its own shell too, while it's being built: islands of glass along the top of each output. Shells are written in TSX with [Solid](https://www.solidjs.com), with styles as CSS written in objects; bento compiles them itself as it loads them, so there's nothing to install or build. It's experimental and off unless turned on, with Use Bento Shell on the Shell page of bento Settings, or in the config:
+bento draws its own shell too, while it's being built: islands of glass along the top of each output. Shells are written in TSX with [Solid](https://www.solidjs.com), with styles as CSS written in objects; bento compiles them itself as it loads them, so there's nothing to install or build. It's experimental, and on in the default config; it's turned off with Use Bento Shell on the Shell page of bento Settings, or with `built-in false` in the config:
 
 ```kdl
 shell {
