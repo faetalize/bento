@@ -9,13 +9,15 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-adw = { version = "0.8.1", package = "libadwaita", features = ["v1_7"] }
+adw = { version = "0.9", package = "libadwaita", features = ["v1_7"] }
 async-channel = "2.5.0"
-gdk-wayland = { version = "0.10", package = "gdk4-wayland", features = ["wayland_crate", "v4_18"] }
-gio = { version = "0.21", features = ["v2_80"] }
-glib = "0.21"
-gtk = { version = "0.10.3", package = "gtk4", features = ["v4_14"] }
-gtk4-layer-shell = "0.6"
+gdk-wayland = { version = "0.11", package = "gdk4-wayland", features = ["wayland_crate", "v4_18"] }
+gio = { version = "0.22", features = ["v2_80"] }
+gio-unix = { version = "0.22", features = ["v2_58"] }
+glib = "0.22"
+glib-unix = "0.22"
+gtk = { version = "0.11", package = "gtk4", features = ["v4_14"] }
+gtk4-layer-shell = "0.9"
 libpulse-binding = "2.30"
 libpulse-glib-binding = "2.29"
 libc = "0.2.189"
@@ -25,5 +27,5 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-scanner = "0.31.11"
-quick-xml = "0.41"
-soup3 = "0.8"
+quick-xml = "0.42"
+soup3 = "0.9"

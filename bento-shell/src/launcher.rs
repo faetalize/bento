@@ -35,11 +35,14 @@ impl App {
     fn new(info: gio::AppInfo) -> Self {
         let name = info.display_name().to_lowercase();
         let mut words: Vec<String> = Vec::new();
-        if let Some(desktop) = info.downcast_ref::<gio::DesktopAppInfo>() {
+        if let Some(desktop) = info.downcast_ref::<gio_unix::DesktopAppInfo>() {
             words.extend(desktop.keywords().iter().map(|k| k.to_lowercase()));
             words.extend(desktop.generic_name().map(|g| g.to_lowercase()));
         }
-        words.push(info.executable().to_string_lossy().to_lowercase());
+        words.extend(
+            info.executable()
+                .map(|exe| exe.to_string_lossy().to_lowercase()),
+        );
         Self { info, name, words }
     }
 }

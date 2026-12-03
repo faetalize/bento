@@ -5,35 +5,30 @@ export { latestOf };
 /** Live lanes (parented). Scanned at every seam while non-empty. */
 export declare const lanes: Transaction[];
 export declare function newLane(parent: Transaction): Transaction;
-/** `v` is lane `l`'s value of `n` from now — a guess written or re-asked, a
- * store's composed row, a guess coming back: on screen at once once the
- * lane has revealed (what it covers kept for the lane's end, `cover`),
- * staged for the reveal before. */
-export declare function setLaneValue(n: Signal<any>, l: Transaction, v: unknown): void;
+/** `v` is lane `l`'s value of `n` from now. A guess goes to the lane's
+ * record and is revealed at once when the lane has shown, unless `wait`:
+ * a shown guess re-asked reveals with its lane's passes (F-1, S-30). */
+export declare function setLaneValue(n: Signal<any>, l: Transaction, v: unknown, wait?: boolean): void;
+/** A guess leaves its lane's record for the screen. With no truth held
+ * beneath it, what it shows over is staged as the value it reverts to: the
+ * revert is its hold's write (F-11). */
+export declare function reveal(n: Signal<any>): void;
 /** What the screen shows of a node: NOT_PENDING when nothing (uninitialized). */
 export declare function screenOf(el: Signal<any> | Computed<any>): unknown;
-/** The guess layer's screen of a node (guesses.ts): a shown guess re-asked
- * keeps the shown one until its lane's next reveal (#4775); `revealed`
- * forgets it. */
-export declare let guessScreen: ((el: Signal<any>, revealed?: true) => unknown) | null;
 /** A truth landed beneath a guess: the parent's staging, held for its
  * landing to commit (CONFIG_HELD) — an older question's answer (A18), or the
  * guess's confirmation (A24). The guess stays the value. */
 export declare function landBeneath(n: Signal<any> | Computed<any>, truth: unknown): void;
 /** A guess was written (guesses.ts `optimisticWrite`). */
 export declare function armGuessed(): void;
-export declare let takeHook: ((n: Signal<any>, l: Transaction, d?: boolean) => void) | null;
-export declare let guessWriteHook: ((el: Signal<any> | Computed<any>, v: unknown) => boolean) | null;
-export declare let revertLandingHook: ((u: Transaction) => void) | null;
-export declare function installGuessLayer(take: NonNullable<typeof takeHook>, write: NonNullable<typeof guessWriteHook>, revert: NonNullable<typeof revertLandingHook>, screen: NonNullable<typeof guessScreen>): void;
-/** Two kinds of member, one set (a lane is never a node). Lanes a revert
- * dissolved: the guesses they took come back at their parent's landing
- * (`endLanes`). Shown guesses a correction re-homed into their hold
- * (guesses.ts `supersede`, `dissolveLane`): the slot's value for the screen and
- * untracked reads until that hold lands (D-34), each keeps it open on its
- * own flight as it did while a guess (`lanesBlocked`, #4690); the hold's
- * landing clears them (`endLanes`). */
-export declare const marked: WeakSet<Transaction | Signal<any>>;
+export declare let guessWriteHook: ((el: Signal<any> | Computed<any>, v: unknown) => void) | null;
+export declare function installGuessLayer(write: NonNullable<typeof guessWriteHook>): void;
+/** Shown guesses a correction re-homed into their hold (guesses.ts
+ * `supersede`, `dissolveLane`): the slot's value for the screen and untracked
+ * reads until that hold lands (D-34). Each keeps the hold open on its own
+ * flight as it did while a guess (`lanesBlocked`); the hold's landing clears
+ * them (`endLanes`). */
+export declare const marked: WeakSet<Signal<any>>;
 /** A shown guess a correction re-homed into its hold (guesses.ts `supersede`,
  * `dissolveLane`): the screen's and the untracked reads' value until the
  * commit, and `latest`'s (D-34, decision 3 of 2026-11-05, #4689) — the

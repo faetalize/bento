@@ -1,22 +1,22 @@
 import { type Transaction } from "./scheduler.js";
 import type { Computed, Signal } from "./types.js";
-/** A lane's record of a node beside the node's two slots: its guess until
- * the lane reveals it (its staging is a truth's), and after the reveal the
- * value the screen showed before (a guess reverts to it at the lane's end;
- * once shown (CONFIG_SHOWN). Dropped when the node leaves its lane. */
+/** A guess its lane has not revealed yet (F-6). The one value a node has
+ * beside its two slots; it moves to `_value` at the reveal (lanes.ts
+ * `reveal`). */
 export declare const covers: WeakMap<Signal<any>, unknown>;
-/** A lane node's latest value. A guess: the guess — the lane's record of it
- * until the reveal (`under`), the screen's value after. A derivation: its
- * staging under the lane (a lane pass's answer, until the reveal), else
- * what the screen shows — NOT_PENDING for a node with neither (born in the
- * lane, uninitialized: its reads throw NotReady, D-22; #4363). */
+/** A lane node's latest value. A guess: the one waiting for its reveal,
+ * else the one on screen. A derivation: its staging under the lane, else
+ * what the screen shows; NOT_PENDING for a node with neither (D-22). */
 export declare function latestOf(el: Signal<any> | Computed<any>): unknown;
-/** The value a guess covered: the committed value until the lane reveals
- * the guess, the lane's record of it after (`under`) */
+/** What a guess shows over: the screen's value until its reveal, the
+ * hold's pending value after (F-11). */
 export declare function covered(n: Signal<any> | Computed<any>): unknown;
-/** The truth beneath a guess: a landing staged there — the parent's (lanes.ts
- * `landBeneath`), or the same tick's — else the value it covered. */
+/** What the guess's hold will commit: a truth landed beneath it, else the
+ * value it reverts to (F-11, D-34). */
 export declare function underOf(n: Signal<any> | Computed<any>): unknown;
+/** A truth has landed beneath a guess since it was made (D-34): its pending
+ * value is that truth, not the value it reverts to. */
+export declare function landed(n: Signal<any> | Computed<any>): boolean;
 /** Truth readers (`until`, `refresh`; CONFIG_AUTHORITATIVE) — pay-for-use:
  * the first one installs these on GlobalQueue (signals.ts `watch`).
  *

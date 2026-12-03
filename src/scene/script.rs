@@ -524,8 +524,8 @@ impl Shell {
                 .call::<_, ()>((event.to_string(),))
                 .catch(&ctx)
                 .map_err(|err| anyhow!("{err}"))?;
-            // Promises the event started.
-            while ctx.execute_pending_job() {}
+            // Promises the event started, past any that throw.
+            while ctx.drain_jobs().is_err() {}
             Ok(())
         });
         self.deadline.set(None);

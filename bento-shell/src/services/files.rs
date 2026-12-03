@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use gio::prelude::*;
 use gio::{BusType, DBusCallFlags};
+use gio_unix::prelude::DesktopAppInfoExtManual as _;
 use glib::{Variant, VariantDict};
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
@@ -562,7 +563,7 @@ pub fn read_recent(xbel: &str) -> HashMap<PathBuf, String> {
     let mut reader = Reader::from_str(xbel);
     loop {
         match reader.read_event() {
-            Ok(Event::Start(tag) | Event::Empty(tag)) if tag.name().as_ref() == b"bookmark" => {
+            Ok(Event::Start(tag) | Event::Empty(tag)) if tag.name().as_ref() == "bookmark" => {
                 let read = |name: &str| {
                     let attribute = tag.try_get_attribute(name).ok()??;
                     let value = attribute.normalized_value(XmlVersion::Implicit1_0).ok()?;
@@ -589,7 +590,7 @@ pub async fn open(path: &Path, token: Option<&str>) -> Result<(), glib::Error> {
         .await?;
     let failed = |what: &str| glib::Error::new(gio::IOErrorEnum::NotSupported, what);
     let app = app
-        .downcast::<gio::DesktopAppInfo>()
+        .downcast::<gio_unix::DesktopAppInfo>()
         .map_err(|_| failed("its app has no desktop entry"))?;
 
     // GIO starts such an app without the token, so it's asked here, the way GIO would.

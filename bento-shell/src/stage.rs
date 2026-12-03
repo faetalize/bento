@@ -671,7 +671,7 @@ impl Stage {
             let _ =
                 region.union_rectangle(&gtk::cairo::RectangleInt::new(x0, y0, x1 - x0, y1 - y0));
         }
-        surface.set_input_region(&region);
+        surface.set_input_region(Some(&region));
     }
 
     /// Where a widget inside the stage is, in the stage's coordinates.

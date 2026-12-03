@@ -567,9 +567,12 @@ export declare function resolve<T>(fn: () => T): Promise<T>;
  * - Accessor targets resolve with the settled value; store targets resolve
  *   with the store node passed (reads through it are fresh after the await).
  * - A failed re-ask rejects with the error.
- * - Semantics are quiescence, not flight identity: if another refresh (or
- *   any invalidation) supersedes this one mid-flight, the promise waits for
- *   — and delivers — whatever finally lands.
+ * - Semantics are quiescence, not flight identity: if an invalidation
+ *   supersedes this one mid-flight, the promise waits for — and delivers —
+ *   whatever finally lands.
+ * - Called while the target's previous answer is still out (outside an
+ *   action), it waits for that answer to land, then re-asks once; calls made
+ *   meanwhile share that re-ask, and the promise delivers its answer.
  *
  * @example
  * ```ts

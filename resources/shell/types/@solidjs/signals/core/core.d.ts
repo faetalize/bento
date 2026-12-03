@@ -244,5 +244,6 @@ export declare function setMemo<T>(el: Computed<T>, v: T | ((prev: T) => T)): T;
 export declare function runWithOwner<T>(owner: Owner | null, fn: () => T): T;
 export declare function staleValues<T>(fn: () => T, set?: boolean): T;
 /** Core half of `refresh()` (signals.ts): marks the next recompute a quiet
- * re-ask and schedules it. */
-export declare function markRefresh(node: Computed<any>): void;
+ * re-ask and schedules it. `check`: the owned-scope check alone, the mark
+ * coming after the answer out lands (#5094). */
+export declare function markRefresh(node: Computed<any>, check?: boolean): void;

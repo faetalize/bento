@@ -26,18 +26,18 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 tracing = { version = "0.1.44", features = ["max_level_trace", "release_max_level_debug"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-tracy-client = { version = "0.18.5", default-features = false }
+tracy-client = { version = "0.19.1", default-features = false }
 
 [workspace.dependencies.smithay]
 # version = "0.4.1"
 git = "https://github.com/Smithay/smithay.git"
-rev = "54cf9c10fe214066f2e69f43784aafde0d921682"
+rev = "57e69728632a5bff49a1f278d5fc1559e847e57e"
 default-features = false
 
 [workspace.dependencies.smithay-drm-extras]
 # version = "0.1.0"
 git = "https://github.com/Smithay/smithay.git"
-rev = "54cf9c10fe214066f2e69f43784aafde0d921682"
+rev = "57e69728632a5bff49a1f278d5fc1559e847e57e"
 # path = "../smithay/smithay-drm-extras"
 
 [package]
@@ -64,7 +64,7 @@ path = "src/main.rs"
 
 [dependencies]
 accesskit = { version = "0.25", optional = true }
-accesskit_unix = { version = "0.23", optional = true }
+accesskit_unix = { version = "0.24", optional = true }
 anyhow.workspace = true
 arrayvec = "0.7.8"
 async-channel = "2.5.0"
@@ -93,14 +93,14 @@ miette = { version = "5.10.0", features = ["fancy-no-backtrace"] }
 niri-config = { version = "26.4.0", path = "niri-config" }
 niri-ipc = { version = "26.4.0", path = "niri-ipc", features = ["clap"] }
 ordered-float = "5"
-pango = { version = "0.21.5", features = ["v1_44"] }
-pangocairo = "0.21.5"
+pango = { version = "0.22", features = ["v1_44"] }
+pangocairo = "0.22"
 pipewire = { version = "0.10", optional = true, features = ["v0_3_33"] }
 png = "0.18.1"
 portable-atomic = "1"
 profiling = "1.0.18"
 # Draws SVG icons and images; text and embedded raster images in SVGs are left out.
-resvg = { version = "0.46", default-features = false }
+resvg = { version = "0.50", default-features = false }
 sd-notify = "0.5.0"
 serde.workspace = true
 serde_json.workspace = true
@@ -114,15 +114,15 @@ wayland-scanner = "0.31.11"
 wayland-server = "0.31.14"
 xcursor = "0.3.11"
 zbus = { version = "5", optional = true }
-rquickjs = { version = "0.14", features = ["loader"] }
+rquickjs = { version = "0.15", features = ["loader"] }
 ash = "0.38"
-taffy = "0.15.1"
-naga = { version = "29", features = ["wgsl-in", "spv-out"] }
-parley = "0.7.0"
+taffy = "0.16"
+naga = { version = "30", features = ["wgsl-in", "spv-out"] }
+parley = "0.14"
 swash = "0.2.10"
 # The shell's TSX: Solid's own JSX compiler, which has no release on crates.io, pinned to a
 # revision as its Rust API asks, and Oxc at the version it's built on, to strip TypeScript.
-solidjs-compiler = { git = "https://github.com/solidjs/solid", rev = "68406c2077eff22c67f71db4a16bf7026ddceee1", default-features = false }
+solidjs-compiler = { git = "https://github.com/solidjs/solid", rev = "5420b4a7cd739c4c9cc8a6fff59412cae29a2920", default-features = false }
 oxc_allocator = "0.144"
 oxc_codegen = "0.144"
 oxc_parser = "0.144"
@@ -152,14 +152,14 @@ features = [
 
 # rquickjs ships no prebuilt bindings for these targets, so generate them.
 [target.'cfg(any(target_os = "freebsd", target_env = "musl"))'.dependencies]
-rquickjs = { version = "0.14", features = ["bindgen", "loader"] }
+rquickjs = { version = "0.15", features = ["bindgen", "loader"] }
 
 [dev-dependencies]
-approx = "0.5.1"
+approx = "0.7"
 calloop-wayland-source = "0.4.1"
 insta.workspace = true
 proptest = "1.11.0"
-proptest-derive = { version = "0.8.0", features = ["boxed_union"] }
+proptest-derive = { version = "0.9", features = ["boxed_union"] }
 rayon = "1.12.0"
 wayland-client = "0.31.15"
 xshell = "0.2.7"
