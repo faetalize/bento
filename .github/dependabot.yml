@@ -17,6 +17,15 @@ updates:
       # Oxc has to stay at the version solidjs-compiler is built on, so it moves with Solid,
       # through scripts/solid/update.sh.
       - dependency-name: "oxc_*"
+      # knuffel, which parses the config, has no release past 3.2 and is built on miette 5.
+      - dependency-name: "miette"
+        update-types: ["version-update:semver-major"]
+      # glam is in Smithay's API (Transform::matrix), so it moves when Smithay does.
+      - dependency-name: "glam"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # zbus 6 has no blocking API, which bento's D-Bus services are built on.
+      - dependency-name: "zbus"
+        update-types: ["version-update:semver-major"]
     cooldown:
       default-days: 7
 
@@ -37,5 +46,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # Its tags are Rust versions: @1.95.0 is the oldest Rust CI checks, not an outdated action.
+      - dependency-name: "dtolnay/rust-toolchain"
     cooldown:
       default-days: 7
