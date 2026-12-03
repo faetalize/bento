@@ -4,8 +4,9 @@
 // names, so they last from one session to the next. Saving one keeps what the monitors show now,
 // naming the workspaces that have no name yet after it.
 //
-// Pinned ones have a button of their own beside the workspaces, lit while they show, and the
-// rest are a click away in the panel, where they're saved, renamed, pinned and taken away. A
+// Pinned ones have a button of their own beside the workspaces, lit while they show, which a right
+// click loads swapped, and the rest are a click away in the panel, where they're saved, renamed,
+// pinned and taken away. A
 // bind loads one by its name: `load-loadout "Work"`.
 
 import {
@@ -14,7 +15,7 @@ import {
 } from "bento";
 import { createSignal, For, Show } from "solid-js";
 import { openMenu, type MenuItem } from "bento:modules/menu";
-import { ACTIVE, Button, Heading, Note, popup } from "bento:modules/ui";
+import { ACTIVE, Button, Heading, popup } from "bento:modules/ui";
 
 export const meta = {
   settings: {
@@ -211,8 +212,8 @@ onAction("toggle-loadouts", ({ output }) => {
   popup.toggle(`loadouts:${output ?? currentOutput() ?? outputs()[0]}`);
 });
 
-/** What a right click on a loadout offers. `onRename` starts renaming it where it shows. */
-function loadoutMenu(index: number, output: OutputName, onRename?: () => void): MenuItem[] {
+/** What a right click on a loadout in the panel offers. `onRename` starts renaming it there. */
+function loadoutMenu(index: number, output: OutputName, onRename: () => void): MenuItem[] {
   const loadout = loadouts()[index];
   if (!loadout) return [];
   const items: MenuItem[] = [];
@@ -230,10 +231,10 @@ function loadoutMenu(index: number, output: OutputName, onRename?: () => void): 
   });
   items.push({
     label: loadout.pinned ? "Unpin" : "Pin",
-    icon: "ph-map-pin-symbolic",
+    icon: "view-pin-symbolic",
     run: () => change(index, { pinned: !loadout.pinned }),
   });
-  if (onRename) items.push({ label: "Rename", icon: "document-edit-symbolic", run: onRename });
+  items.push({ label: "Rename", icon: "document-edit-symbolic", run: onRename });
   items.push("separator");
   items.push({
     label: "Remove",
@@ -245,7 +246,8 @@ function loadoutMenu(index: number, output: OutputName, onRename?: () => void): 
 }
 
 /** The pinned loadouts' buttons, each lit while it shows, and the button that opens the rest,
- * for a shell's bar. A right click on a pinned one opens its menu. */
+ * for a shell's bar. A right click on a pinned one loads it with its workspaces swapped across its
+ * monitors. */
 export function PinnedLoadouts(props: { output: OutputName; open?: boolean; onOpen: () => void }) {
   const pinned = () =>
     loadouts()
@@ -263,7 +265,7 @@ export function PinnedLoadouts(props: { output: OutputName; open?: boolean; onOp
               ":hover": showing(entry.loadout) ? undefined : { background: "fg/0.12" },
             }}
             onClick={() => load(entry.loadout, { output: props.output })}
-            onRightClick={(event) => openMenu(event, loadoutMenu(entry.index, props.output))}
+            onRightClick={() => load(entry.loadout, { swapped: true, output: props.output })}
           >
             <text
               style={{
@@ -312,9 +314,6 @@ export function LoadoutsPanel(props: { output: OutputName; onLoaded?: () => void
           onClick={() => setRenaming(saveCurrent())}
         />
       </box>
-      <Show when={loadouts().length === 0}>
-        <Note>Save what your monitors show now, to come back to it in one click.</Note>
-      </Show>
       <box style={{ flexDirection: "column", gap: 2 }}>
         <For each={loadouts()}>
           {(loadout, index) => (
@@ -360,7 +359,7 @@ export function LoadoutsPanel(props: { output: OutputName; onLoaded?: () => void
                 <text style={{ fontSize: 12, color: "fg/0.6", lineClamp: 1 }}>{summary(loadout)}</text>
               </box>
               <Button
-                icon="ph-map-pin-symbolic"
+                icon="view-pin-symbolic"
                 active={loadout.pinned}
                 style={{ height: 30, borderRadius: 15 }}
                 onClick={() => change(index(), { pinned: !loadout.pinned })}
