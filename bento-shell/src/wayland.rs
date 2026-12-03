@@ -125,7 +125,7 @@ impl Bento {
         // ours then dispatches what landed on our queue.
         let fd = connection.backend().poll_fd().as_raw_fd();
         let weak = Rc::downgrade(&bento);
-        glib::source::unix_fd_add_local(fd, glib::IOCondition::IN, move |_, _| {
+        glib_unix::unix_fd_add_local(fd, glib::IOCondition::IN, move |_, _| {
             let Some(bento) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };

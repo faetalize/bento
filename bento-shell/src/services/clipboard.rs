@@ -227,11 +227,11 @@ impl ClipboardService {
                 let fd = inner.connection.backend().poll_fd().as_raw_fd();
                 *this.inner.borrow_mut() = Some(inner);
                 let weak = Rc::downgrade(&this);
-                glib::source::unix_fd_add_local(fd, glib::IOCondition::IN, move |_, _| match weak
-                    .upgrade()
-                {
-                    Some(this) if this.pump() => glib::ControlFlow::Continue,
-                    _ => glib::ControlFlow::Break,
+                glib_unix::unix_fd_add_local(fd, glib::IOCondition::IN, move |_, _| {
+                    match weak.upgrade() {
+                        Some(this) if this.pump() => glib::ControlFlow::Continue,
+                        _ => glib::ControlFlow::Break,
+                    }
                 });
                 this.pump();
                 this.changed();
@@ -482,7 +482,7 @@ impl State {
 
 /// Reads all of `fd`, or nothing if it's more than `limit` bytes.
 async fn read(fd: OwnedFd, limit: usize) -> Option<Vec<u8>> {
-    let stream = gio::UnixInputStream::take_fd(fd);
+    let stream = gio_unix::InputStream::take_fd(fd);
     let mut bytes = Vec::new();
     loop {
         let chunk = stream

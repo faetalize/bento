@@ -3,8 +3,9 @@
 use std::borrow::Cow;
 
 use parley::{
-    Affinity, Alignment, AlignmentOptions, BoundingBox, Cursor, FontContext, FontStack, FontWeight,
-    Layout, LayoutContext, PositionedLayoutItem, Selection, StyleProperty,
+    Affinity, Alignment, AlignmentOptions, BoundingBox, Cursor, FontContext, FontFamily,
+    FontFeatures, FontWeight, Layout, LayoutContext, PositionedLayoutItem, Selection,
+    StyleProperty,
 };
 
 /// How a piece of text is set.
@@ -80,16 +81,15 @@ impl Fonts {
         let mut builder = self.layouts.ranged_builder(&mut self.fonts, text, 1., true);
         builder.push_default(StyleProperty::FontSize(style.size));
         builder.push_default(StyleProperty::FontWeight(FontWeight::new(style.weight)));
-        builder.push_default(StyleProperty::FontStack(FontStack::Source(Cow::Owned(
+        builder.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(
             style.family.clone(),
         ))));
         if style.tabular {
-            builder.push_default(StyleProperty::FontFeatures(parley::FontSettings::Source(
+            builder.push_default(StyleProperty::FontFeatures(FontFeatures::Source(
                 Cow::Borrowed("\"tnum\""),
             )));
         }
         let mut layout = builder.build(text);
-        layout.break_all_lines(max_width);
         let alignment = if style.align >= 0.75 {
             Alignment::Right
         } else if style.align >= 0.25 {
@@ -97,7 +97,8 @@ impl Fonts {
         } else {
             Alignment::Left
         };
-        layout.align(max_width, alignment, AlignmentOptions::default());
+        layout.set_alignment(alignment, AlignmentOptions::default());
+        layout.break_all_lines(max_width);
         layout
     }
 
@@ -189,7 +190,12 @@ impl Fonts {
                 };
                 let font = run.run().font().clone();
                 let size = run.run().font_size();
-                let coords = run.run().normalized_coords().to_vec();
+                let coords = run
+                    .run()
+                    .normalized_coords()
+                    .iter()
+                    .map(|coord| coord.to_bits())
+                    .collect();
                 let glyphs = run
                     .positioned_glyphs()
                     .map(|glyph| (glyph.id, glyph.x, glyph.y))
