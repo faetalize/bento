@@ -650,8 +650,9 @@ declare module "bento" {
   // Where a shell shows a module's components is every module's, without either of them doing
   // anything: bento declares `placed` in the running shell's own block, a record of components by
   // their module and their name, like `loadouts.LoadoutPill`, with the monitors they show on, all
-  // of them unless it names some, and whether they show at all. A component placed outside a
-  // surface, like a launcher that makes its own, shows or doesn't, on whatever monitor:
+  // of them unless it names some, and whether they show at all. A component's monitor is its
+  // surface's, or outside one, the `output` it's given; one on none, like a launcher that follows
+  // the focus, shows or doesn't, on whatever monitor:
   //
   //   unix {
   //       placed {

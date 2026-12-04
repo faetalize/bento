@@ -352,12 +352,38 @@ function placedHere(key: string, output: string | null) {
   return output === null || placement.monitors.length === 0 || placement.monitors.includes(output);
 }
 
+// Whether the shell is loading: the components it shows by then are what it places, which bento's
+// settings list.
+let loading = true;
+
+/** The components the shell places, as it's said them, and those of them on a monitor. */
+const placing = new Set<string>();
+const placingOnMonitor = new Set<string>();
+
+/** Says `key` is one of the shell's placements, on a monitor or not. */
+function place(key: string, onMonitor: boolean) {
+  if (placing.has(key) && (!onMonitor || placingOnMonitor.has(key))) return;
+  placing.add(key);
+  if (onMonitor) placingOnMonitor.add(key);
+  native.placing?.(key, onMonitor);
+}
+
 /** What compiled JSX makes a component with: a module's component shows where the running shell's
- * placements say, and goes while they say it doesn't; the rest are made as they are. */
+ * placements say, and goes while they say it doesn't; the rest are made as they are. Its monitor
+ * is the surface's it's in, or, made outside one, the `output` it's given, as a shell gives each
+ * monitor's toasts theirs.
+ *
+ * What the shell shows as it loads is what it places, nested in other modules' components or not,
+ * as the status island holds the tray: what comes later, like what's in a panel as it opens, is
+ * part of what it's in. `bento:modules/ui`'s are what everything is built of, like islands and
+ * dividers, rather than something to place, so they're left out of the list, though the settings
+ * file can still place them. */
 function placedComponent(Comp: any, props: any) {
   const key = placeable.get(Comp);
   if (key === undefined) return createComponent(Comp, props);
-  const output = useContext(OutputContext) ?? null;
+  const given = untrack(() => props?.output);
+  const output = useContext(OutputContext) ?? (typeof given === "string" ? given : null);
+  if (loading && !key.startsWith("ui.")) place(key, output !== null);
   return createComponent(Show as any, {
     get when() {
       return placedHere(key, output);
@@ -368,26 +394,9 @@ function placedComponent(Comp: any, props: any) {
   });
 }
 
-/** The components the shell places itself, as it's said them, and those of them on a monitor. */
-const placing = new Set<string>();
-const placingOnMonitor = new Set<string>();
-
-/** What the shell's own files make components with: as any file does, and a module's component
- * there is one of the shell's placements, which bento's settings list. `bento:modules/ui`'s are
- * what everything is built of, like islands and dividers, rather than something to place, so
- * they're left out of the list, though the settings file can still place them. */
-export function __placingComponent(Comp: any, props: any) {
-  const key = placeable.get(Comp);
-  if (key !== undefined && !key.startsWith("ui.")) {
-    const onMonitor = (useContext(OutputContext) ?? null) !== null;
-    if (!placing.has(key) || (onMonitor && !placingOnMonitor.has(key))) {
-      placing.add(key);
-      if (onMonitor) placingOnMonitor.add(key);
-      native.placing?.(key, onMonitor);
-    }
-  }
-  return placedComponent(Comp, props);
-}
+/** What a bento from before compiled the shell's own file against, which a session that started
+ * with one still does until it's logged into again. */
+export const __placingComponent = placedComponent;
 
 export function useModule(
   module: { name: string },
@@ -1343,6 +1352,7 @@ export function __mount(Shell: any) {
   if (shellSettings === null && SHELL !== "") useModule({ name: SHELL }, {});
   render(() => createComponent(Shell, {}), world);
   flush();
+  loading = false;
 }
 
 export function mountApart(component: () => any): () => void {

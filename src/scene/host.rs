@@ -3835,18 +3835,66 @@ mod tests {
     }
 
     #[test]
+    fn a_component_given_its_monitor_is_on_it_outside_a_surface_too() {
+        super::super::modules::TEST_ENTRY
+            .with(|entry| *entry.borrow_mut() = Some(String::from("bento:shells/windows")));
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        super::super::modules::TEST_ENTRY.with(|entry| *entry.borrow_mut() = None);
+        let settings = host.settings.clone().unwrap();
+        settings.borrow_mut().write_file(
+            "windows {\n    placed {\n        component name=\"start-menu.StartMenu\" {\n            \
+             monitors \"DP-2\"\n        }\n    }\n}\n",
+        );
+        let outputs = [
+            (String::from("DP-1"), (1920., 1080.)),
+            (String::from("DP-2"), (1920., 1080.)),
+        ];
+        super::super::modules::TEST_ENTRY
+            .with(|entry| *entry.borrow_mut() = Some(String::from("bento:shells/windows")));
+        host.ensure_loaded(&outputs, None, UNIX, None, serde_json::json!({ "gaps": 8 }));
+        super::super::modules::TEST_ENTRY.with(|entry| *entry.borrow_mut() = None);
+        settle(&mut host, &mut now);
+
+        // The windows shell gives its toasts and start menu their monitor rather than putting
+        // them in a surface: they're on it all the same.
+        let info = host.ipc_info(bento_ipc::ShellSource::BuiltIn {
+            name: String::from("windows"),
+        });
+        for name in ["notifications.Toasts", "start-menu.StartMenu"] {
+            let component = info.components.iter().find(|c| c.name == name);
+            assert!(
+                component.is_some_and(|c| c.on_monitor),
+                "{name}: {:?}",
+                info.components
+            );
+        }
+
+        // Kept to DP-2, the start menu doesn't open on DP-1.
+        host.shell_action("toggle-start-menu", &[], Some(String::from("DP-1")));
+        settle(&mut host, &mut now);
+        assert!(!shows(&host, "DP-1", "Pinned"));
+        host.shell_action("toggle-start-menu", &[], Some(String::from("DP-1")));
+        host.shell_action("toggle-start-menu", &[], Some(String::from("DP-2")));
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-2", "Pinned"));
+    }
+
+    #[test]
     fn bentos_settings_hear_which_components_the_shell_places() {
         let (host, _) = loaded(serde_json::json!({ "gaps": 8 }));
         let info = host.ipc_info(bento_ipc::ShellSource::BuiltIn {
             name: String::from("unix"),
         });
         let components: Vec<String> = info.components.iter().map(|c| c.name.clone()).collect();
+        // What the bar shows, the parts that the status island holds too.
         for placed in [
             "workspaces.Workspaces",
             "workspaces.Minimap",
             "loadouts.LoadoutPill",
             "clock.ClockIsland",
             "control-center.StatusIsland",
+            "tray.Tray",
+            "sound.OutputSwitcher",
         ] {
             assert!(
                 components.iter().any(|c| c == placed),

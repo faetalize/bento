@@ -266,9 +266,9 @@ pub struct Shell {
     /// What the settings file sets that nothing running declares, as `name` for a whole block or
     /// `name.setting`. It stays in the file, for a shell that declares it.
     pub unused: Vec<String>,
-    /// The modules' components that the shell places itself, in the order it first showed them:
-    /// what its `placed` setting shows on some monitors, or hides. Empty from a bento that doesn't
-    /// say.
+    /// The modules' components the shell shows as it loads, in the order it showed them, those in
+    /// other modules' components too, but not bento's widgets: what its `placed` setting shows on
+    /// some monitors, or hides. Empty from a bento that doesn't say.
     #[serde(default)]
     pub components: Vec<ShellComponent>,
 }
@@ -279,8 +279,8 @@ pub struct Shell {
 pub struct ShellComponent {
     /// By its module and its name, like `loadouts.LoadoutPill`.
     pub name: String,
-    /// Whether it's on a monitor, so that it can be kept to some. One placed outside the shell's
-    /// surfaces, like a launcher that makes its own, is only shown or hidden.
+    /// Whether it's on a monitor, so that it can be kept to some: in a surface, or given its
+    /// `output`. One on none, like a launcher that follows the focus, is only shown or hidden.
     pub on_monitor: bool,
 }
 

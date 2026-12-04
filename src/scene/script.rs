@@ -55,8 +55,8 @@ pub struct Shell {
     _runtime: Runtime,
     /// Where its files came from, with the ones it read.
     sources: Rc<Sources>,
-    /// The modules' components the shell places itself, like `loadouts.LoadoutPill`, in the order
-    /// it first showed them, with whether any is on a monitor.
+    /// The modules' components the shell shows as it loads, like `loadouts.LoadoutPill`, in the
+    /// order it showed them, with whether any is on a monitor.
     pub components: Rc<RefCell<Vec<(String, bool)>>>,
 }
 
@@ -470,14 +470,12 @@ impl Shell {
                 .map_err(js)?,
             )?;
             // The running shell's name, which its block in the settings file goes by.
-            let resolved = sources.resolve("main.js", entry).ok();
-            let shell = resolved
-                .as_deref()
-                .map(super::modules::module_name)
+            let shell = sources
+                .resolve("main.js", entry)
+                .map(|resolved| super::modules::module_name(&resolved))
                 .unwrap_or_default();
             native.set("shell", shell)?;
-            // Its own file places modules' components, which it says as it shows them.
-            sources.entry.replace(resolved);
+            // The modules' components it places, which it says as it shows them.
             let c = components.clone();
             native.set(
                 "placing",

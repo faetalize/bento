@@ -394,9 +394,9 @@ unix {
 }
 ```
 
-A component that makes its own surfaces, like the launcher, is only shown or hidden.
+A component on no monitor, like the launcher, which follows the focus, is only shown or hidden.
 
-Settings → Shell → Components does the same: it lists the components the running shell places, each with a switch to show or hide it and, with more than one monitor, the monitors it shows on. It lists what the shell's own file places, and what bento's shells do, which a shell of yours can start from; the widgets everything is built of, `bento:modules/ui`'s, aren't listed, though `placed` can still place them.
+Settings → Shell → Components does the same: it lists the components the running shell places, each with a switch to show or hide it and, with more than one monitor, the monitors it shows on. It lists what the shell shows as it loads, the parts of other parts too, like the tray and the output switcher in the unix shell's status island, but not what only comes as a panel opens; the widgets everything is built of, `bento:modules/ui`'s, aren't listed, though `placed` can still place them. A component outside the shell's surfaces is on the monitor it's given, as the windows shell gives each monitor's toasts theirs, and the launcher, which follows the focus, is only shown or hidden.
 
 `bento msg shell` prints the running shell's settings and actions.
 
