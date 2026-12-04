@@ -80,6 +80,8 @@ pub struct Node {
     /// Positions of the `{` and `}` around its children.
     braces: Option<(usize, usize)>,
     pub children: Vec<Node>,
+    /// Its first argument, if that's a string, like the `"DP-2"` of `output "DP-2"`.
+    pub arg: Option<String>,
 }
 
 pub struct Document {
@@ -488,7 +490,53 @@ impl Document {
         let nodes = self.nodes();
         let found = nodes
             .iter()
-            .rfind(|node| node.name == name && node.braces.is_some());
+            .rfind(|node| node.name == name && node.braces.is_some())
+            .cloned();
+        self.edit_found(found, name, f);
+    }
+
+    /// The contents of the first top-level `name` block whose argument `matches`, as a document
+    /// of its own, like the `output "DP-2"` that bento uses for a monitor: where several match,
+    /// bento uses the first.
+    pub fn named_block(&self, name: &str, matches: impl Fn(&str) -> bool) -> Option<Document> {
+        let nodes = self.nodes();
+        let node = nodes
+            .iter()
+            .find(|node| node.name == name && node.arg.as_deref().is_some_and(&matches))?;
+        let inner = node
+            .braces
+            .map(|(open, close)| dedent(&self.text[open + 1..close]))
+            .unwrap_or_default();
+        Document::parse(inner).ok()
+    }
+
+    /// Edits the contents of the block [`Document::named_block`] finds as a document of its own.
+    /// If there's none, it's made at the end as `name "arg"`. A block left empty is taken away.
+    pub fn edit_named_block(
+        &mut self,
+        name: &str,
+        matches: impl Fn(&str) -> bool,
+        arg: &str,
+        f: impl FnOnce(&mut Document),
+    ) {
+        let nodes = self.nodes();
+        let found = nodes
+            .iter()
+            .find(|node| node.name == name && node.arg.as_deref().is_some_and(&matches))
+            .cloned();
+        let head = head_text(
+            name,
+            Values {
+                args: &[Value::Str(arg.to_owned())],
+                properties: &[],
+            },
+        );
+        self.edit_found(found, &head, f);
+    }
+
+    /// Edits the contents of `found`, a top-level block, or of a new one starting with `head`.
+    fn edit_found(&mut self, found: Option<Node>, head: &str, f: impl FnOnce(&mut Document)) {
+        let found = found.as_ref();
         let inner = found
             .and_then(|node| node.braces)
             .map(|(open, close)| dedent(&self.text[open + 1..close]))
@@ -516,12 +564,22 @@ impl Document {
                 self.text.replace_range(start..end, "");
             }
             Some(node) => {
-                let (open, close) = node.braces.expect("found with braces");
-                let indent = format!("{}    ", indent_at(&self.text, node.start));
-                let body = indented(contents, &indent);
                 let outer = indent_at(&self.text, node.start).to_owned();
-                self.text
-                    .replace_range(open + 1..close, &format!("\n{body}\n{outer}"));
+                // Indented like its children are, with tabs if they have them.
+                let indent = match node.children.first() {
+                    Some(child) => indent_at(&self.text, child.start).to_owned(),
+                    None => format!("{outer}    "),
+                };
+                let body = indented(contents, &indent);
+                match node.braces {
+                    Some((open, close)) => self
+                        .text
+                        .replace_range(open + 1..close, &format!("\n{body}\n{outer}")),
+                    // A node without a block, like `output "DP-2"`: give it one.
+                    None => self
+                        .text
+                        .insert_str(node.head_end, &format!(" {{\n{body}\n{outer}}}")),
+                }
             }
             None if contents.is_empty() => (),
             None => {
@@ -532,7 +590,7 @@ impl Document {
                     self.text.push('\n');
                 }
                 let body = indented(contents, "    ");
-                write!(self.text, "{name} {{\n{body}\n}}\n").unwrap();
+                write!(self.text, "{head} {{\n{body}\n}}\n").unwrap();
             }
         }
     }
@@ -685,6 +743,13 @@ fn locate(node: &ast::SpannedNode<Span>, text: &str) -> Node {
             .as_ref()
             .map(|children| children.iter().map(|child| locate(child, text)).collect())
             .unwrap_or_default(),
+        arg: node
+            .arguments
+            .first()
+            .and_then(|value| match &*value.literal {
+                ast::Literal::String(arg) => Some(arg.to_string()),
+                _ => None,
+            }),
     }
 }
 
@@ -1068,6 +1133,81 @@ mod tests {
             })
         });
         assert_eq!(out.trim(), "");
+    }
+
+    #[test]
+    fn a_named_block_is_found_by_its_argument_and_edited_in_place() {
+        let text = "output \"DP-1\" {\n\tscale 1\n}\n\noutput \"Acme Screen 42\" {\n    // Comment.\n    mode \"1920x1080\"\n}\n";
+        let acme = |name: &str| name == "Acme Screen 42";
+
+        let doc = Document::parse(text.to_owned()).unwrap();
+        let block = doc.named_block("output", acme).unwrap();
+        assert!(block.get(&["mode"]).is_some());
+        assert!(doc
+            .named_block("output", |name| name == "HDMI-A-1")
+            .is_none());
+
+        // The one that matches changes, keeping its comments and its indentation.
+        let out = edit(text, |doc| {
+            doc.edit_named_block("output", acme, "unused", |block| {
+                block.set(&["scale"], vec![Value::Float(1.5)]);
+            })
+        });
+        assert_eq!(
+            out,
+            "output \"DP-1\" {\n\tscale 1\n}\n\noutput \"Acme Screen 42\" {\n    // Comment.\n    mode \"1920x1080\"\n\n    scale 1.5\n}\n"
+        );
+        let out = edit(text, |doc| {
+            doc.edit_named_block(
+                "output",
+                |name| name == "DP-1",
+                "unused",
+                |block| {
+                    block.set(&["transform"], vec![Value::Str(String::from("90"))]);
+                },
+            )
+        });
+        assert!(
+            out.starts_with("output \"DP-1\" {\n\tscale 1\n\n\ttransform \"90\"\n}\n"),
+            "{out}"
+        );
+
+        // One that isn't there is made with the given argument, and goes when left empty.
+        let out = edit("", |doc| {
+            doc.edit_named_block(
+                "output",
+                |_| false,
+                "HDMI-A-1",
+                |block| {
+                    block.set(&["off"], Vec::new());
+                },
+            )
+        });
+        assert_eq!(out, "output \"HDMI-A-1\" {\n    off\n}\n");
+        let out = edit(&out, |doc| {
+            doc.edit_named_block(
+                "output",
+                |name| name == "HDMI-A-1",
+                "HDMI-A-1",
+                |block| {
+                    block.remove(&["off"]);
+                },
+            )
+        });
+        assert_eq!(out.trim(), "");
+
+        // A node without a block gets one.
+        let out = edit("output \"DP-1\"\n", |doc| {
+            doc.edit_named_block(
+                "output",
+                |name| name == "DP-1",
+                "DP-1",
+                |block| {
+                    block.set(&["off"], Vec::new());
+                },
+            )
+        });
+        assert_eq!(out, "output \"DP-1\" {\n    off\n}\n");
     }
 
     fn spawn(key: &str, command: &str) -> BindNode {

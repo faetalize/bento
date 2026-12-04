@@ -12,6 +12,7 @@ mod blur_preview;
 mod chord_line;
 mod control_center;
 mod declared;
+mod displays;
 mod engine;
 mod input;
 mod layout;
@@ -51,7 +52,7 @@ pub fn sections() -> Vec<Section> {
         Section::new(
             "Devices",
             vec![
-                planned::displays(),
+                displays::category(),
                 input::keyboard(),
                 binds::category(),
                 mouse_and_touchpad(),

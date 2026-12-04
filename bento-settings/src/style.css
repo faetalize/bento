@@ -44,6 +44,17 @@ statuspage.compact > scrolledwindow > viewport > box {
   font-weight: bold;
 }
 
+/* Displays' arrangement: a tile for each display, the one whose settings show picked out. */
+.display-tile {
+  border-radius: 6px;
+  background-color: alpha(currentColor, 0.12);
+}
+
+.display-tile.selected {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
 .tab-switcher {
   margin-top: 12px;
 }

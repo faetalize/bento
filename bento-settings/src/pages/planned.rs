@@ -3,21 +3,6 @@
 
 use crate::model::Category;
 
-pub fn displays() -> Category {
-    Category::planned("displays", "Displays")
-        .icon("ph-monitor-symbolic")
-        .keywords(&[
-            "monitors",
-            "outputs",
-            "resolution",
-            "scale",
-            "refresh rate",
-            "vrr",
-            "arrangement",
-            "rotation",
-        ])
-}
-
 pub fn tablet() -> Category {
     Category::planned("tablet", "Tablet & Touch")
         .icon("ph-pencil-simple-symbolic")
