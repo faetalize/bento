@@ -502,7 +502,7 @@ impl Field<'_> {
             Type::Gradient => gradient_row(title, subtitle, notify),
             Type::Folder => folder_row(title, subtitle, !item, notify),
             // Never shown: see `Item::page`.
-            Type::Pins | Type::Unknown => {
+            Type::Pins | Type::Record | Type::Unknown => {
                 let row = adw::ActionRow::builder()
                     .use_markup(false)
                     .title(title)
@@ -974,7 +974,7 @@ impl ListRow {
             Type::Size => OptionValue::String(String::from("50%")),
             Type::Color => OptionValue::String(String::from("#ffffff")),
             Type::Folder => OptionValue::String(String::from("~")),
-            Type::Pins | Type::Unknown => OptionValue::String(String::new()),
+            Type::Pins | Type::Record | Type::Unknown => OptionValue::String(String::new()),
             // A gradient can't be a list: it's written with the properties of its one node.
             Type::Gradient => OptionValue::Gradient(LayoutEngineGradient {
                 from: String::from("#000000"),

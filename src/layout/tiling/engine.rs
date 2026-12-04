@@ -239,7 +239,8 @@ pub fn size_arg(value: &TilingOption) -> Option<SizeChange> {
         TilingOption::Bool(_)
         | TilingOption::Gradient(_)
         | TilingOption::Pin(_)
-        | TilingOption::Group(_) => None,
+        | TilingOption::Group(_)
+        | TilingOption::Record(_) => None,
     }
 }
 
@@ -262,6 +263,12 @@ pub struct SettingMeta {
     pub page: Option<String>,
     #[serde(default)]
     pub group: Option<String>,
+    /// For a record, what each one's node is named, like `place`.
+    #[serde(default)]
+    pub item: Option<String>,
+    /// For a record, its fields, declared as settings are.
+    #[serde(default)]
+    pub fields: Vec<SettingMeta>,
 }
 
 /// The type of a setting's values, spelled like in the layout's `meta`.
@@ -277,6 +284,9 @@ pub enum ValueType {
     Gradient,
     Folder,
     Pins,
+    /// A list of records, each a child with fields of their own types, which only the shell's
+    /// settings have.
+    Record,
 }
 
 impl ValueType {
@@ -291,6 +301,7 @@ impl ValueType {
             Self::Gradient => LayoutEngineOptionType::Gradient,
             Self::Folder => LayoutEngineOptionType::Folder,
             Self::Pins => LayoutEngineOptionType::Pins,
+            Self::Record => LayoutEngineOptionType::Record,
         }
     }
 }
@@ -313,6 +324,18 @@ impl SettingMeta {
     /// A list setting gets a list, and a size or a gradient with no value is `null`: the window
     /// decides, or there is none.
     pub fn convert(&self, values: &[TilingOption]) -> Result<serde_json::Value, String> {
+        if self.r#type == ValueType::Record {
+            let records: Result<Vec<_>, _> =
+                values.iter().map(|v| self.convert_record(v)).collect();
+            return records.map(serde_json::Value::Array);
+        }
+        // The shell's file reads every child that isn't a pin as a record, before it's known
+        // which settings take them; only records do.
+        if self.r#type != ValueType::Pins
+            && values.iter().any(|v| matches!(v, TilingOption::Record(_)))
+        {
+            return Err(String::from("takes its values as arguments, not children"));
+        }
         if self.is_list() {
             let values: Result<Vec<_>, _> = values.iter().map(|v| self.convert_one(v)).collect();
             return values.map(serde_json::Value::Array);
@@ -371,12 +394,105 @@ impl SettingMeta {
             (ValueType::Pins, _) => Err(String::from(
                 r#"must be pinned apps, like `app "firefox"` or `group "Games" { app "steam"; }`"#,
             )),
+            (ValueType::Record, value) => self.convert_record(value),
         }
     }
 
-    /// Whether its value is a list: one declared so, and pins, which always are.
+    /// A record as an object of its fields' values, by name: each converted by its own type,
+    /// and its default where it isn't written. A record field that isn't written has none.
+    fn convert_record(&self, value: &TilingOption) -> Result<serde_json::Value, String> {
+        let item = self.item.as_deref().unwrap_or_default();
+        let TilingOption::Record(record) = value else {
+            return Err(format!("must be `{item}`s, written as children"));
+        };
+        if record.item != item {
+            return Err(format!(
+                "has `{}`, where it takes `{item}`s",
+                record.item.escape_default()
+            ));
+        }
+        if let Some((name, _)) = record
+            .fields
+            .iter()
+            .find(|(name, _)| !self.fields.iter().any(|field| field.name == *name))
+        {
+            return Err(format!(
+                "has a `{item}` with `{}`, which a `{item}` doesn't have",
+                name.escape_default()
+            ));
+        }
+        let mut object = serde_json::Map::new();
+        for field in &self.fields {
+            // Written twice, the last one counts, as with settings.
+            let written = record
+                .fields
+                .iter()
+                .rev()
+                .find(|(name, _)| *name == field.name);
+            let values = match written {
+                Some((_, values)) => values.clone(),
+                None if field.r#type == ValueType::Record || field.default.is_some() => {
+                    field.default_values()
+                }
+                None => {
+                    return Err(format!("has a `{item}` without `{}`", field.name));
+                }
+            };
+            let value = field
+                .convert(&values)
+                .map_err(|problem| format!("has a `{item}` whose `{}` {problem}", field.name))?;
+            object.insert(field.name.clone(), value);
+        }
+        Ok(serde_json::Value::Object(object))
+    }
+
+    /// Whether its value is a list: one declared so, and pins and records, which always are.
     pub fn is_list(&self) -> bool {
-        self.list || self.r#type == ValueType::Pins
+        self.list || matches!(self.r#type, ValueType::Pins | ValueType::Record)
+    }
+
+    /// Checks what a record declares: the name of its nodes, which pins' children don't have,
+    /// and its fields, whose defaults fit them. Other types have neither.
+    pub fn check_record(&self) -> Result<(), String> {
+        if self.r#type != ValueType::Record {
+            if self.item.is_some() || !self.fields.is_empty() {
+                return Err(format!(
+                    "{:?} has fields, which only a record has",
+                    self.name
+                ));
+            }
+            return Ok(());
+        }
+        match self.item.as_deref() {
+            None | Some("") => {
+                return Err(format!(
+                    "{:?} is a record, so it needs the name of its nodes, `item`",
+                    self.name
+                ));
+            }
+            Some("app" | "group") => {
+                return Err(format!(
+                    "{:?} names its nodes like pins' children, which `app` and `group` are",
+                    self.name
+                ));
+            }
+            Some(_) => (),
+        }
+        if self.fields.is_empty() {
+            return Err(format!("{:?} is a record, so it needs fields", self.name));
+        }
+        for field in &self.fields {
+            field.check_record()?;
+            if field.r#type != ValueType::Record && field.default.is_some() {
+                field.convert(&field.default_values()).map_err(|problem| {
+                    format!(
+                        "{:?}'s default for its field {:?} is wrong: it {problem}",
+                        self.name, field.name
+                    )
+                })?;
+            }
+        }
+        Ok(())
     }
 
     /// The values written for it in `values`, as bento shows them to clients.
@@ -409,6 +525,8 @@ fn ipc_scalar(value: &TilingOption) -> Option<LayoutEngineOptionValue> {
         TilingOption::Gradient(value) => LayoutEngineOptionValue::Gradient(value.clone()),
         TilingOption::Pin(value) => LayoutEngineOptionValue::String(value.clone()),
         TilingOption::Group(value) => LayoutEngineOptionValue::Group(value.clone()),
+        // Clients don't show records: what declares them changes them where it shows them.
+        TilingOption::Record(_) => return None,
     })
 }
 
@@ -441,6 +559,13 @@ fn check_defaults(meta: &LayoutMeta) -> anyhow::Result<()> {
         warn_unknown_page(&meta.name, setting);
     }
     for (option, kind, required) in settings.chain(rules) {
+        // Records are written as children, which only the shell's file reads.
+        if option.r#type == ValueType::Record {
+            return Err(anyhow!(
+                "the layout engine's {kind} {:?} is a record, which only the shell's settings have",
+                option.name
+            ));
+        }
         // A window rule property that has no default is unset for windows no rule sets it for.
         if option.default.is_none() && !required {
             continue;

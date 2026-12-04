@@ -2895,6 +2895,21 @@ fn set_last_workspace_name() {
 }
 
 #[test]
+fn naming_the_last_workspace_of_another_monitor_keeps_an_empty_one_after_it() {
+    let ops = [Op::AddOutput(1), Op::AddOutput(2), Op::FocusOutput(1)];
+    let mut layout = check_ops(ops);
+    // The empty workspace at the end of output2, while output1 has the focus.
+    let id = layout
+        .workspaces()
+        .filter(|(mon, _, _)| mon.is_some_and(|mon| mon.output_name() == "output2"))
+        .last()
+        .map(|(_, _, ws)| ws.id().get())
+        .unwrap();
+    layout.set_workspace_name(String::from("web"), Some(WorkspaceReference::Id(id)));
+    layout.verify_invariants();
+}
+
+#[test]
 fn move_workspace_to_same_monitor_doesnt_reorder() {
     let ops = [
         Op::AddOutput(0),
@@ -3198,4 +3213,41 @@ proptest! {
 
         check_ops_with_options(options, ops);
     }
+}
+
+#[test]
+fn interactive_move_of_a_fullscreen_window_maximized_to_edges() {
+    let ops = [
+        Op::AddWindow {
+            params: TestWindowParams {
+                bbox: Rectangle::from_size(Size::from((1, 1))),
+                ..TestWindowParams::new(1)
+            },
+        },
+        Op::AddScaledOutput {
+            id: 3,
+            scale: 1.,
+            layout_config: None,
+        },
+        Op::InteractiveMoveBegin {
+            window: 1,
+            output_idx: 3,
+            px: 0.,
+            py: 0.,
+        },
+        Op::ToggleWindowFloating { id: None },
+        Op::AddOutput(1),
+        Op::FocusOutput(2),
+        Op::FullscreenWindow(1),
+        Op::FocusFloating,
+        Op::MaximizeWindowToEdges { id: None },
+        Op::InteractiveMoveUpdate {
+            window: 1,
+            output_idx: 3,
+            px: 0.,
+            py: 0.,
+        },
+    ];
+
+    check_ops(ops);
 }

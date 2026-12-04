@@ -123,11 +123,18 @@ impl Store {
 
     /// The shell's file as it is now, empty when there's none or it has an error.
     pub fn shell_settings(&self) -> niri_config::ShellSettings {
+        self.shell_settings_read().unwrap_or_default()
+    }
+
+    /// The shell's file as it is now, empty when there's none, or that it has an error.
+    pub fn shell_settings_read(&self) -> Result<niri_config::ShellSettings, String> {
         let text = self
             .shell_path()
             .and_then(|path| fs::read_to_string(path).ok());
-        text.and_then(|text| niri_config::ShellSettings::parse(&text).ok())
-            .unwrap_or_default()
+        match text {
+            Some(text) => niri_config::ShellSettings::parse(&text).map_err(|err| err.to_string()),
+            None => Ok(niri_config::ShellSettings::default()),
+        }
     }
 
     /// The user's binds and the actions they turned off, in the config, the engine's file and the

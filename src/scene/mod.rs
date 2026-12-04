@@ -141,6 +141,54 @@ pub enum Band {
     OverlayAbove,
 }
 
+/// One depth of a band: its surfaces with one `z`. Each is drawn as a picture of its own over the
+/// depths behind it, with glass of its own under it: glass melts only with the glass at its depth,
+/// and blurs what's behind it, the shell's own depths behind included.
+#[derive(Debug, Clone, Copy)]
+pub struct Depth {
+    pub band: Band,
+    pub z: f32,
+}
+
+impl Depth {
+    fn of(placement: &Placement) -> Self {
+        // -0 and 0 are one depth.
+        let z = if placement.z == 0. { 0. } else { placement.z };
+        Self {
+            band: placement.band(),
+            z,
+        }
+    }
+}
+
+impl PartialEq for Depth {
+    fn eq(&self, other: &Self) -> bool {
+        self.band == other.band && self.z.to_bits() == other.z.to_bits()
+    }
+}
+
+impl Eq for Depth {}
+
+impl std::hash::Hash for Depth {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.band.hash(state);
+        self.z.to_bits().hash(state);
+    }
+}
+
+impl PartialOrd for Depth {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// From the back to the front.
+impl Ord for Depth {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.band.cmp(&other.band).then(self.z.total_cmp(&other.z))
+    }
+}
+
 impl Band {
     pub const ALL: [Band; 8] = [
         Band::BackgroundBelow,
@@ -1772,6 +1820,37 @@ impl Scene {
             .into_iter()
             .flat_map(|band| self.draw(output, band))
             .collect()
+    }
+
+    /// What to draw of output `name`'s surfaces at `depth`, back to front.
+    pub fn draw_depth(&self, output: &str, depth: Depth) -> Vec<Item> {
+        let mut items = Vec::new();
+        let mut copies = Vec::new();
+        let at_depth = self
+            .surfaces(output, Some(depth.band))
+            .into_iter()
+            .filter(|id| {
+                self.node(*id)
+                    .and_then(|node| node.placement)
+                    .is_some_and(|placement| Depth::of(&placement) == depth)
+            });
+        for child in at_depth {
+            let mut out = (&mut items, &mut copies);
+            self.draw_node(child, 1., None, Scaling::NONE, 0., None, &mut out);
+        }
+        items
+    }
+
+    /// The depths output `name` has surfaces at, from the back to the front.
+    pub fn depths(&self, output: &str) -> Vec<Depth> {
+        let mut depths: Vec<Depth> = self
+            .surfaces(output, None)
+            .into_iter()
+            .filter_map(|id| self.node(id)?.placement.map(|p| Depth::of(&p)))
+            .collect();
+        depths.sort();
+        depths.dedup();
+        depths
     }
 
     /// The bands output `name` has surfaces in.

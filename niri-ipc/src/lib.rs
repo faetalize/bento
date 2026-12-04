@@ -1146,6 +1146,10 @@ pub enum LayoutEngineOptionType {
     /// and `group "Games" { app "steam"; }`. Its value is always a list, of apps' desktop entry
     /// ids and [`LayoutEngineGroup`]s.
     Pins,
+    /// A list of records, only the shell's, each written as a child with its fields as properties
+    /// and children: `place workspace="Main" monitor="DP-2"`. Clients don't get their values,
+    /// which what declares them changes where it shows them.
+    Record,
     /// A type this client doesn't know, from a newer bento.
     #[serde(other)]
     Unknown,

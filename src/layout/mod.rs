@@ -3796,6 +3796,8 @@ impl<W: LayoutElement> Layout<W> {
                     .unwrap();
                 ws.set_fullscreen(window, false);
                 ws.set_maximized(window, false);
+                // The engine's window is unfullscreened by the engine, once it hears of it.
+                self.flush_engine();
 
                 let RemovedTile { mut tile, .. } = self
                     .remove_window_inner(window, Transaction::new())
@@ -4349,13 +4351,15 @@ impl<W: LayoutElement> Layout<W> {
         // Conversely, if `ws` was the last workspace on a monitor, an
         // empty workspace needs to be added after.
 
-        if let MonitorSet::Normal {
-            monitors,
-            active_monitor_idx,
-            ..
-        } = &mut self.monitor_set
-        {
-            let monitor = &mut monitors[*active_monitor_idx];
+        // The monitor the workspace is on, which needn't be the focused one, as when a script
+        // names a workspace by its id.
+        if let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set {
+            let Some(monitor) = monitors
+                .iter_mut()
+                .find(|mon| mon.workspaces.iter().any(|ws| ws.id() == wsid))
+            else {
+                return;
+            };
             if monitor.options.layout.empty_workspace_above_first
                 && monitor
                     .workspaces

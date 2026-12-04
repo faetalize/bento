@@ -4,7 +4,7 @@
 
 import { Surface, focusedOutput, onAction, outputSize, outputs, useModule, type Meta } from "bento";
 import { createEffect, createSignal, For, Show } from "solid-js";
-import { Scroller, grows, growsWith, popup } from "bento:modules/ui";
+import { DEPTH, Scroller, grows, growsWith, popup } from "bento:modules/ui";
 import { preloadIcons } from "bento:modules/apps";
 import { FilesPill, SearchLine, everythingSearch } from "bento:modules/search";
 
@@ -76,7 +76,7 @@ function Palette(props: { output: string; open: boolean }) {
     <Surface
       output={props.output}
       layer="overlay"
-      z={-1}
+      z={DEPTH.shell}
       keyboard={props.open ? "exclusive" : "none"}
       onEscape={close}
       onOutside={() => props.open && close()}

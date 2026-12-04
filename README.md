@@ -180,7 +180,7 @@ The config names the shell, and bento starts it, and starts it again if it exits
 shell "bento-shell"
 ```
 
-bento hands it a Wayland connection of its own, through `WAYLAND_SOCKET`. On that connection only, the `bento_shell_v1` protocol (`resources/bento-shell-v1.xml`) gives the shell the `shell-action` binds, like `toggle-launcher`, and glass: the shell gives bento rounded shapes for each of its surfaces, and bento refracts, blurs and lights what's behind them, melting shapes that come close into one piece.
+bento hands it a Wayland connection of its own, through `WAYLAND_SOCKET`. On that connection only, the `bento_shell_v1` protocol (`resources/bento-shell-v1.xml`) gives the shell the `shell-action` binds, like `toggle-launcher`, and glass: the shell gives bento rounded shapes for each of its surfaces, and bento refracts, blurs and lights what's behind them, melting shapes that come close into one piece. bento's own built-in shell draws its surfaces at depths: each surface's `z` is one, drawn over those behind it, its glass melting only with the glass at its depth and blurring what's behind it, so a menu over the bar is apart from the bar's glass and blurs it.
 Without a `shell` line, bento starts no shell.
 
 ### Other desktop shells
@@ -339,7 +339,20 @@ overview {
 }
 ```
 
-Modules and shells declare their settings and actions in their `meta`, the way engines do, with their defaults. What you change is kept in the shell's file: `~/.config/bento/shell.kdl` for bento's own shells, shared by them, or the one the config names for a shell of your own. It has a block for each module and shell by its name, with its settings, and its binds in a `binds {}` that names its actions directly. Settings show in bento Settings only when they name its page, like the taskbar's height on the Shell page; pins are changed where they are.
+Modules and shells declare their settings and actions in their `meta`, the way engines do, with their defaults. What you change is kept in the shell's file: `~/.config/bento/shell.kdl` for bento's own shells, shared by them, or the one the config names for a shell of your own. It has a block for each module and shell by its name, with its settings, and its binds in a `binds {}` that names its actions directly. Settings show in bento Settings only when they name its page, like the taskbar's height on the Shell page; pins and records are changed where they are.
+
+Besides the types engines' settings have (see the engine's settings below), a module's setting can be a list of records: things with fields of their own, like the loadouts. It declares the name of each one's node, `item`, and its `fields`, declared as settings are, which can be records too. Each record is written as a child named `item`, with its fields of one value as properties and the others as children, written as settings are; a field that isn't written is its default, a record field is empty, and one without a default has to be written. The module reads them as a list of objects, and writes them back the same way. A list with a mistake in the file, like a misspelt field in one record, reads as its default, so `setSetting` refuses to write over it, and says why, until it's fixed, rather than lose the rest:
+
+```ts
+places: {
+  type: "record",
+  item: "place",
+  fields: {
+    workspace: { type: "string" },
+    monitor: { type: "string" },
+  },
+},
+```
 
 Actions come with binds, like the start menu's `toggle-start-menu` on Mod alone and the clipboard's `toggle-clipboard` on Mod+V. Settings → Binds lists the running shell's in its Shell tab, by module, and binds of your own replace an action's:
 
@@ -367,6 +380,24 @@ What a shell can use, an editor shows: bento keeps a copy of its modules, its sh
 }
 ```
 
+Every shell, bento's own and yours, also has `placed` in its block: where it shows modules' components, which bento keeps for every module without the module or the shell doing anything. A component goes by its module and its name, like `loadouts.LoadoutPill` or `workspaces.Minimap`, as the module exports it; `monitors` keeps it to some monitors, all of them unless it names some, and `shown=false` hides it everywhere. Hiding one takes it out of the shell, along with what it opens, like the launcher; its module's actions that need nothing shown still work, like `load-loadout` with the loadouts' pill hidden. A shell written with a setting of its own called `placed` keeps it, and goes without bento's. For the unix shell:
+
+```kdl
+// ~/.config/bento/shell.kdl
+unix {
+    placed {
+        component name="loadouts.LoadoutPill" {
+            monitors "DP-3"
+        }
+        component name="workspaces.Minimap" shown=false
+    }
+}
+```
+
+A component on no monitor, like the launcher, which follows the focus, is only shown or hidden.
+
+Settings → Shell → Components does the same: it lists the components the running shell places, each with a switch to show or hide it and, with more than one monitor, the monitors it shows on. It lists what the shell shows as it loads, the parts of other parts too, like the tray and the output switcher in the unix shell's status island, but not what only comes as a panel opens; the widgets everything is built of, `bento:modules/ui`'s, aren't listed, though `placed` can still place them. A component outside the shell's surfaces is on the monitor it's given, as the windows shell gives each monitor's toasts theirs, and the launcher, which follows the focus, is only shown or hidden. What `placed` names that the shell doesn't show now, like the tray while the status island holding it is hidden, is listed too, so that it can be shown again. While `placed` has something the page can't read, the page leaves it as it is and says so.
+
 `bento msg shell` prints the running shell's settings and actions.
 
 A call the shell spends more than 200 ms of CPU time on, like a script stuck in a loop, is cut off, and bento starts the shell over, since the call left it half-way through; time a busy machine keeps bento waiting doesn't count. `reload-shell`, on <kbd>Mod</kbd><kbd>Shift</kbd><kbd>Escape</kbd>, starts it over when you ask, and lets go of the keyboard should the shell ever keep it; it's `bento msg action reload-shell` from a terminal.
@@ -381,7 +412,27 @@ debug {
 }
 ```
 
-The left island shows the workspaces and a minimap of the one on screen: its tiles where they sit, with the part the view shows marked. Scrolling over the minimap moves the focus along the columns, and a click on a tile focuses its window. A right click on a workspace renames it or takes its name away.
+The left island shows the workspaces and a minimap of the one on screen: its tiles where they sit, with the part the view shows marked. Scrolling anywhere over the minimap's pill, the island's whole height, moves the focus along the columns, and a click there focuses the window nearest to it. While every window of the workspace is fully on screen there's nothing past the view to show, so each monitor's minimap goes, once the pointer isn't on it, and comes back as soon as one isn't. A right click on a workspace renames it or takes its name away.
+
+After them comes the loadouts' pill. A loadout is workspaces that go together, one on each monitor, like `Main` on DP-2 with `Comms` on DP-3, shown together in one go: each of its workspaces is moved to its monitor and shown there, and one that's missing is made, by naming the empty workspace at the end of its monitor. The focus stays on the monitor you were on. The pill names the loadout on screen, if one is. With the pointer on it, the pinned ones come out after it, to load with a click; what's under the pointer never moves, and the one picked takes the place of what showed. A right click loads one with its workspaces the other way around across its monitors. Shown that way, it's still named on the pill and checked in the list, with a swap mark, and a right click on the pill puts it back as it's saved. A click on the pill opens the island into all of them, the one on screen checked, where Save Current keeps what the monitors show now as a new one, naming the workspaces that have no name after it, the pin pins one, and a right click loads one swapped, saves what the monitors show now into it, renames it or removes it. They're kept in `shell.kdl`, by their workspaces' names, and `load-loadout` loads one from a bind:
+
+```kdl
+// ~/.config/bento/shell.kdl
+loadouts {
+    saved {
+        loadout name="main" pinned=true {
+            places {
+                place workspace="Main" monitor="DP-2"
+                place workspace="Comms" monitor="DP-3"
+            }
+        }
+    }
+    binds {
+        Mod+F1 { load-loadout "main"; }
+        Mod+Shift+F1 { load-loadout "main" true; }
+    }
+}
+```
 
 The middle island is the clock, and opens into the calendar, with the weather where you are. Settings → Location sets the place, by its name or its coordinates, and, while the shell has the clock, Celsius or Fahrenheit (`clock { fahrenheit true }` in the shell's settings). The weather and the search for places come from [Open-Meteo](https://open-meteo.com), which gets the place's coordinates and what you search for, and nothing else:
 

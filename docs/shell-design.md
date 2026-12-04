@@ -187,6 +187,18 @@ never makes one. What pages there are is in the types an editor gets, so naming 
 there is an error there. Settings that nothing declares
 stay in the file, and bento says so rather than failing, so that switching shells loses nothing.
 
+Where a shell shows each module's components is part of every module's contract, kept by bento
+rather than by the modules or the shells: every shell, bento's own and one's own alike, has a
+`placed` setting in its block, which shows a component, by its module and its name like
+`loadouts.LoadoutPill`, only on some monitors, or not at all. It's a component's, not a module's,
+since a module can export several, like the workspaces and the minimap; and it's the shell's,
+since which monitor something shows on is how that shell lays itself out. Hiding a component
+takes it out of the shell, along with what it opens, like the launcher; its module's actions that
+need nothing shown still work, like loading a loadout with the loadouts' pill hidden. bento's
+settings list the components the shell shows as it loads, parts of other parts too, and those
+`placed` names that it doesn't show now, on the Shell page, each shown or hidden and kept to some
+monitors.
+
 ## Materials
 
 Each shape has a material, as on Windows:
@@ -218,11 +230,23 @@ shell sends them up off the screen, and the pointer coming near the top edge bri
 
 - The left island shows the output's workspaces, as their numbers, or names when they have
   one, with the current one highlighted, and the minimap: a track of the active workspace with
-  the part the view shows highlighted, from where bento says each tile sits.
+  the part the view shows highlighted, from where bento says each tile sits, in a pill whose
+  whole height of the island takes scrolls and clicks. It shows only while something is past the
+  view: with every tile on screen it goes, but never from under the pointer. After them comes the loadouts' pill:
+  loadouts are workspaces shown together, one on each monitor. It names the one on screen;
+  the pointer on it brings out the pinned ones after it at once, without moving what's under
+  the pointer, and a click opens the island into all of them. Nothing on it scrolls, since that
+  would change what's on the island as it's used.
 - The centre island shows the clock.
 - The right island shows three parts, with a faint line between each: the tray of apps' status
   icons; quick things, like the sound output switcher and the clipboard's button; and the status
   icons (network, sound, battery and the like), which open the control center.
+
+The islands and everything else of this shell's are at depths of their own in the overlay layer,
+under other programs' overlays: each depth is drawn over the ones behind it, and glass melts only
+with the glass at its depth, blurring what's behind it, the shell's own depths too. The bars, their
+panels and what comes out of them are at one depth, so they melt together; menus are at one in
+front of it, apart, blurring what they're over.
 
 They don't show the focused window or a taskbar. Where one grows near another they melt together, as one piece
 of glass.
@@ -342,7 +366,9 @@ standard folders have their own icons, known by where they are, not by their nam
 A folder setting is a path, or one of the user's standard folders by the name `user-dirs.dirs`
 gives it, like `$XDG_DOCUMENTS_DIR`, so that a default names the right folder in every language.
 The start menu's pins are a setting of a type of their own, written as children:
-`pinned { app "firefox"; group "Games" { app "steam"; }; }`. Quick settings and the notification center are the control center's parts, each
+`pinned { app "firefox"; group "Games" { app "steam"; }; }`. Structured settings, like the
+loadouts, are a generic type any module can declare, records, rather than one type per module:
+a list of children named for what they are, their fields as properties and children. Quick settings and the notification center are the control center's parts, each
 coming out of its button. Every panel over the taskbar comes out the same distance from its edge,
 close enough to melt into it as one piece, never so far that it half melts. Each slides out of
 the taskbar's edge as if from behind it, and back in, its glass flowing out of the taskbar's. Notifications come up over the taskbar's end.

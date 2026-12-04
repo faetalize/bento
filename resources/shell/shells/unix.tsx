@@ -1,5 +1,5 @@
 // bento's own shell: three islands of glass along the top of each output. The left one shows the
-// workspaces and the minimap, the middle one the clock, which opens into the calendar, and the
+// workspaces, the minimap and the loadouts' pill, and opens into the loadouts, the middle one the clock, which opens into the calendar, and the
 // right one the status, which opens into the control center, with notifications under it. While
 // a window is fullscreen on their output the islands leave the screen, and the pointer at the
 // top edge brings them back. The launcher, the volume indicator and the workspace editor come
@@ -9,8 +9,9 @@ import {
   Surface, after, bentoStyle, focusedOutput, fullscreen, outputs, useOutput,
 } from "bento";
 import { createSignal, For } from "solid-js";
-import { ISLAND, Island, popup } from "bento:modules/ui";
+import { DEPTH, Divider, ISLAND, Island, popup } from "bento:modules/ui";
 import { Minimap, Workspaces } from "bento:modules/workspaces";
+import { LoadoutPill, LoadoutsPanel } from "bento:modules/loadouts";
 import { ClockIsland } from "bento:modules/clock";
 import { StatusIsland } from "bento:modules/control-center";
 import { Toasts } from "bento:modules/notifications";
@@ -34,7 +35,7 @@ export default function Unix() {
             output={output}
             anchor={["top", "left", "right"]}
             layer="overlay"
-            z={-1}
+            z={DEPTH.shell}
             reserve={bentoStyle().gaps + ISLAND}
             keyboard={busy(output) ? "exclusive" : "none"}
             onEscape={() => popup.close()}
@@ -57,11 +58,12 @@ function busy(output: string) {
   const open = popup.current();
   if (!open) return false;
   const [kind, on] = open.split(":");
-  return ["calendar", "control", "clipboard"].includes(kind) && on === output;
+  return ["calendar", "control", "clipboard", "loadouts"].includes(kind) && on === output;
 }
 
 function Bar() {
   const output = useOutput();
+  const loadouts = `loadouts:${output}`;
   const gaps = () => bentoStyle().gaps;
   const [statusNode, setStatusNode] = createSignal<any>(null);
   const [toasts, setToasts] = createSignal(0);
@@ -101,9 +103,29 @@ function Bar() {
         onRest={() => setGone(away())}
       >
         <box style={{ flexDirection: "row", flexGrow: 1, width: 0, justifyContent: "start" }}>
-          <Island padding={[0, 10, 0, 5]} gap={8}>
-            <Workspaces />
-            <Minimap />
+          <Island
+            padding={[0, 5]}
+            open={popup.is(loadouts) ? "loadouts" : null}
+            panels={{
+              loadouts: () => <LoadoutsPanel output={output} onLoaded={() => popup.close()} />,
+            }}
+          >
+            {/* Its row gives way to the loadouts as it opens into them. */}
+            <box
+              style={{
+                flexDirection: "row", alignItems: "center", gap: 8,
+                opacity: popup.is(loadouts) ? 0 : 1, blur: popup.is(loadouts) ? 4 : 0,
+              }}
+            >
+              <Workspaces />
+              <Minimap />
+              <Divider style={{ margin: [0, -4] }} />
+              <LoadoutPill
+                output={output}
+                open={popup.is(loadouts)}
+                onOpen={() => popup.toggle(loadouts)}
+              />
+            </box>
           </Island>
         </box>
         <ClockIsland />

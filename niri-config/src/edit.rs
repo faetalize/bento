@@ -91,6 +91,7 @@ pub struct Document {
 pub struct Child {
     pub name: String,
     pub args: Vec<Value>,
+    pub properties: Vec<(String, Value)>,
     pub children: Vec<Child>,
 }
 
@@ -99,7 +100,7 @@ impl Child {
     fn text(&self, indent: &str) -> String {
         let values = Values {
             args: &self.args,
-            properties: &[],
+            properties: &self.properties,
         };
         let mut out = format!("{indent}{}", head_text(&self.name, values));
         if !self.children.is_empty() {
@@ -942,6 +943,7 @@ pub fn pin_children(value: &Option<niri_ipc::LayoutEngineOptionValue>) -> Vec<Ch
     let app = |id: &String| Child {
         name: String::from("app"),
         args: vec![Value::Str(id.clone())],
+        properties: Vec::new(),
         children: Vec::new(),
     };
     let items = match value {
@@ -956,6 +958,7 @@ pub fn pin_children(value: &Option<niri_ipc::LayoutEngineOptionValue>) -> Vec<Ch
             OptionValue::Group(group) => Some(Child {
                 name: String::from("group"),
                 args: vec![Value::Str(group.group.clone())],
+                properties: Vec::new(),
                 children: group.apps.iter().map(app).collect(),
             }),
             _ => None,

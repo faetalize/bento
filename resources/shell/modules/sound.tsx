@@ -7,7 +7,7 @@ import {
   useModule, type AudioStream, type Meta, type PointerEvent, type SceneNode,
 } from "bento";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { Button, Line, Note, Slider, Toggle, grows, growsWith } from "bento:modules/ui";
+import { Button, DEPTH, Line, Note, Slider, Toggle, grows, growsWith } from "bento:modules/ui";
 import { openMenu, type MenuItem } from "bento:modules/menu";
 import { appById, appIcon } from "bento:modules/apps";
 
@@ -1156,7 +1156,7 @@ export function VolumeIndicator() {
       <Surface
         output={output()}
         layer="overlay"
-        z={-1}
+        z={DEPTH.shell}
         anchor={["bottom"]}
         style={{ marginBottom: bentoStyle().gaps + ABOVE }}
       >

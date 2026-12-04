@@ -4,7 +4,7 @@
 
 import { Surface, after, command, now, onData, stored } from "bento";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { Button, ISLAND, grows, growsWith, plain } from "bento:modules/ui";
+import { Button, DEPTH, ISLAND, grows, growsWith, plain } from "bento:modules/ui";
 
 export interface Notification {
   id: number;
@@ -227,7 +227,7 @@ export function Toasts(props: ToastsProps) {
     <Surface
       output={props.output}
       layer="overlay"
-      z={-1}
+      z={DEPTH.shell}
       attach={props.from ? { to: props.from, side: side(), align: "end", gap: 8 } : undefined}
       anchor={props.from ? undefined : [up() ? "bottom" : "top", "right"]}
       style={{

@@ -158,6 +158,17 @@ pub enum TilingOption {
     Pin(String),
     /// A group of pinned apps, written `group "Games" { app "steam"; }`.
     Group(LayoutEngineGroup),
+    /// One of a list of records, which only the shell's file has: a child named for what it is,
+    /// like `place workspace="Main" monitor="DP-2"`, with its fields as properties and children.
+    Record(OptionRecord),
+}
+
+/// A record of a `record` setting, as it's written: what its node is named, and each field's
+/// values, by name, in the order they're written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OptionRecord {
+    pub item: String,
+    pub fields: Vec<(String, Vec<TilingOption>)>,
 }
 
 /// Checks a gradient that a layout engine writes, and turns it into the gradient that bento draws
@@ -677,7 +688,8 @@ fn decode_gradient<S: knuffel::traits::ErrorSpan>(
 }
 
 /// The values of a setting or window rule property: the node's arguments, for a gradient its
-/// properties, and for pins its `app` and `group` children, after any arguments.
+/// properties, for pins its `app` and `group` children, after any arguments, and in the shell's
+/// file, its other children as records.
 fn decode_values<S: knuffel::traits::ErrorSpan>(
     node: &knuffel::ast::SpannedNode<S>,
     ctx: &mut knuffel::decode::Context<S>,
@@ -686,6 +698,7 @@ fn decode_values<S: knuffel::traits::ErrorSpan>(
         return decode_gradient(node, ctx);
     }
 
+    let shell_file = ctx.get::<ShellFile>().is_some();
     let mut values = node
         .arguments
         .iter()
@@ -695,6 +708,8 @@ fn decode_values<S: knuffel::traits::ErrorSpan>(
         match &**child.node_name {
             "app" => values.push(TilingOption::Pin(decode_app(child, ctx)?)),
             "group" => values.push(TilingOption::Group(decode_group(child, ctx)?)),
+            // Which records a setting takes is the module's to say, once it's declared.
+            _ if shell_file => values.push(TilingOption::Record(decode_record(child, ctx)?)),
             _ => ctx.emit_error(DecodeError::unexpected(
                 child,
                 "node",
@@ -706,6 +721,36 @@ fn decode_values<S: knuffel::traits::ErrorSpan>(
         }
     }
     Ok(values)
+}
+
+/// A record, `place workspace="Main" monitor="DP-2"`: its fields as properties, which hold one
+/// value, and as children, written like settings, which hold any.
+fn decode_record<S: knuffel::traits::ErrorSpan>(
+    node: &knuffel::ast::SpannedNode<S>,
+    ctx: &mut knuffel::decode::Context<S>,
+) -> Result<OptionRecord, DecodeError<S>> {
+    for value in &node.arguments {
+        ctx.emit_error(DecodeError::unexpected(
+            &value.literal,
+            "argument",
+            format!(
+                "`{}` holds its fields as properties and children, like `name=\"main\"`",
+                node.node_name.escape_default()
+            ),
+        ));
+    }
+    let mut fields = Vec::new();
+    for (name, value) in &node.properties {
+        let value = knuffel::traits::DecodeScalar::decode(value, ctx)?;
+        fields.push((String::from(&***name), vec![value]));
+    }
+    for child in node.children() {
+        fields.push((String::from(&**child.node_name), decode_values(child, ctx)?));
+    }
+    Ok(OptionRecord {
+        item: String::from(&**node.node_name),
+        fields,
+    })
 }
 
 /// A pinned app, `app "firefox"`: its desktop entry's id.

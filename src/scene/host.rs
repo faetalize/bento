@@ -22,7 +22,7 @@ use smithay::utils::{Buffer, Physical, Rectangle, Scale, Transform};
 use super::script::{self, Shell};
 use super::settings::Settings;
 use super::vk::{Renderer, Target};
-use super::{Band, Item, Material, NodeId, Theme, CLICK};
+use super::{Band, Depth, Item, Material, NodeId, Theme, CLICK};
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
 use crate::render_helpers::background_effect::BackgroundEffectElement;
 use crate::render_helpers::framebuffer_effect::FramebufferEffect;
@@ -267,8 +267,8 @@ pub struct SceneHost {
     wrote_reference: bool,
     renderer: Option<Renderer>,
     renderer_failed: bool,
-    /// Each output's scene, by band.
-    outputs: HashMap<(String, Band), OutputScene>,
+    /// Each output's scene, by depth.
+    outputs: HashMap<(String, Depth), OutputScene>,
     last_advance: Option<Instant>,
     /// Goes up whenever the scene changed or moved.
     generation: u64,
@@ -474,6 +474,21 @@ impl SceneHost {
                 .map(|(module, action)| bento_ipc::ShellAction { module, action })
                 .collect(),
             unused,
+            components: self
+                .shell
+                .as_ref()
+                .map(|shell| {
+                    let components = shell.components.borrow();
+                    let components =
+                        components
+                            .iter()
+                            .map(|(name, on_monitor)| bento_ipc::ShellComponent {
+                                name: name.clone(),
+                                on_monitor: *on_monitor,
+                            });
+                    components.collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -971,19 +986,25 @@ impl SceneHost {
         }
 
         let scene = shell.scene.borrow();
-        // Each band with surfaces is drawn; one whose last surface went is drawn empty once, to
-        // let its pictures go.
-        let mut bands = scene.bands(output);
-        for (name, band) in self.outputs.keys() {
-            if name == output && !bands.contains(band) {
-                bands.push(*band);
+        // Each depth with surfaces is drawn; one whose last surface went is drawn empty once, to
+        // let its pictures go, and then forgotten.
+        let mut depths = scene.depths(output);
+        self.outputs.retain(|(name, depth), state| {
+            name != output
+                || depths.contains(depth)
+                || state.shown.is_some()
+                || !state.targets.is_empty()
+        });
+        for (name, depth) in self.outputs.keys() {
+            if name == output && !depths.contains(depth) {
+                depths.push(*depth);
             }
         }
-        for band in bands {
-            let items = scene.draw(output, band);
+        for depth in depths {
+            let items = scene.draw_depth(output, depth);
             let state = self
                 .outputs
-                .entry((String::from(output), band))
+                .entry((String::from(output), depth))
                 .or_insert_with(|| OutputScene {
                     targets: Vec::new(),
                     next: 0,
@@ -1006,16 +1027,29 @@ impl SceneHost {
         self.renderer.as_ref().is_some_and(Renderer::loading)
     }
 
-    /// Pushes what output `output`'s surfaces in `band` show, over their glass. Bands under the
-    /// windows are pushed once with each workspace, `ns` being which.
+    /// The depths of output `output`'s surfaces in `band` that are drawn, from the front to the
+    /// back, the order they're pushed in: each one's content, then its glass.
+    pub fn depths(&self, output: &str, band: Band) -> Vec<Depth> {
+        let mut depths: Vec<Depth> = self
+            .outputs
+            .keys()
+            .filter(|(name, depth)| name == output && depth.band == band)
+            .map(|(_, depth)| *depth)
+            .collect();
+        depths.sort_by(|a, b| b.cmp(a));
+        depths
+    }
+
+    /// Pushes what output `output`'s surfaces at `depth` show, over their glass. Depths under
+    /// the windows are pushed once with each workspace, `ns` being which.
     pub fn render_content(
         &self,
         output: &str,
-        band: Band,
+        depth: Depth,
         ns: Option<usize>,
         push: &mut dyn FnMut(SceneElement),
     ) {
-        let Some(state) = self.outputs.get(&(String::from(output), band)) else {
+        let Some(state) = self.outputs.get(&(String::from(output), depth)) else {
             return;
         };
         let Some(buffer) = &state.shown else {
@@ -1050,19 +1084,19 @@ impl SceneHost {
             .unwrap_or_default()
     }
 
-    /// Pushes the glass under output `output`'s surfaces in `band`.
+    /// Pushes the glass under output `output`'s surfaces at `depth`.
     #[allow(clippy::too_many_arguments)]
     pub fn render_glass(
         &self,
         output: &str,
-        band: Band,
+        depth: Depth,
         ns: Option<usize>,
         scale: f64,
         blur: niri_config::Blur,
         frame: GlassFrame,
         push: &mut dyn FnMut(BackgroundEffectElement),
     ) {
-        let Some(state) = self.outputs.get(&(String::from(output), band)) else {
+        let Some(state) = self.outputs.get(&(String::from(output), depth)) else {
             return;
         };
         if !state.glass.is_empty() {
@@ -3591,6 +3625,390 @@ mod tests {
         assert!(runs(&host).is_empty(), "nothing's left of the first");
         click(&mut host, "DP-1", over);
         assert_eq!(runs(&host), vec![Action::FocusWindow(3)]);
+
+        // The island's whole height over it takes them, not only the thin track: above the track,
+        // a scroll moves along the columns and a click focuses the nearest tile.
+        let above = [last[0] + last[2] / 2., last[1] - 8.];
+        host.pointer_moved(SceneHost::at("DP-1", above));
+        host.scroll([0., 15.]);
+        assert_eq!(runs(&host), vec![Action::FocusWindow(2)]);
+        click(&mut host, "DP-1", above);
+        assert_eq!(runs(&host), vec![Action::FocusWindow(3)]);
+
+        // With every tile on screen there's nothing past the view to show, so it goes, but not
+        // from under the pointer: once the pointer leaves it.
+        host.set_windows(serde_json::json!([
+            window(1, 0., true),
+            window(2, 960., false)
+        ]));
+        settle(&mut host, &mut now);
+        assert_eq!(shapes(&host).len(), 3, "kept under the pointer");
+        host.pointer_moved(None);
+        settle(&mut host, &mut now);
+        assert!(shapes(&host).is_empty(), "{:?}", shapes(&host));
+
+        // A tile off the view brings it back.
+        host.set_windows(serde_json::json!([
+            window(1, 0., true),
+            window(2, 1500., false)
+        ]));
+        settle(&mut host, &mut now);
+        assert_eq!(shapes(&host).len(), 3);
+    }
+
+    #[test]
+    fn a_loadout_moves_makes_and_shows_its_workspaces_and_leaves_the_focus_where_it_was() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        let settings = host.settings.clone().unwrap();
+        settings.borrow_mut().write_file(
+            "loadouts {\n    saved {\n        loadout name=\"work\" pinned=true {\n            \
+             places {\n                place workspace=\"web\" monitor=\"DP-2\"\n                \
+             place workspace=\"code\" monitor=\"DP-1\"\n            }\n        }\n        \
+             loadout name=\"play\" pinned=true\n    }\n}\n",
+        );
+        let outputs = [
+            (String::from("DP-1"), (1920., 1080.)),
+            (String::from("DP-2"), (1920., 1080.)),
+        ];
+        host.ensure_loaded(&outputs, None, UNIX, None, serde_json::json!({ "gaps": 8 }));
+        // `web` is on the other monitor, and there's no `code`: the empty one at the end of DP-1
+        // becomes it.
+        host.set_workspaces(serde_json::json!({
+            "DP-1": [
+                { "index": 0, "name": "web", "active": true, "focused": true, "id": 8 },
+                { "index": 1, "name": null, "active": false, "focused": false, "id": 7 },
+            ],
+            "DP-2": [
+                { "index": 0, "name": "chat", "active": true, "focused": false, "id": 9 },
+                { "index": 1, "name": null, "active": false, "focused": false, "id": 10 },
+            ],
+        }));
+        settle(&mut host, &mut now);
+        // Not on screen, the pill doesn't name it.
+        assert!(!shows(&host, "DP-1", "work"));
+        host.take_actions();
+
+        host.shell_action(
+            "load-loadout",
+            &[String::from("work")],
+            Some(String::from("DP-1")),
+        );
+        let actions: Vec<(String, serde_json::Value, serde_json::Value)> = host
+            .take_actions()
+            .into_iter()
+            .map(|a| {
+                (
+                    a["name"].as_str().unwrap().to_owned(),
+                    a["args"].clone(),
+                    a["workspace"].clone(),
+                )
+            })
+            .collect();
+        let one = |name: &str, args: serde_json::Value, ws: u64| {
+            (String::from(name), args, serde_json::json!(ws))
+        };
+        assert_eq!(
+            actions,
+            [
+                one("move-workspace-to-monitor", serde_json::json!(["DP-2"]), 8),
+                one("set-workspace-name", serde_json::json!(["code"]), 7),
+                // The other monitor's first, so the focus stays on DP-1.
+                one("focus-workspace", serde_json::json!([]), 8),
+                one("focus-workspace", serde_json::json!([]), 7),
+            ]
+        );
+
+        // Once it's on screen, the pill names it.
+        host.set_workspaces(serde_json::json!({
+            "DP-1": [
+                { "index": 0, "name": "code", "active": true, "focused": true, "id": 7 },
+                { "index": 1, "name": null, "active": false, "focused": false, "id": 11 },
+            ],
+            "DP-2": [
+                { "index": 0, "name": "chat", "active": false, "focused": false, "id": 9 },
+                { "index": 1, "name": "web", "active": true, "focused": false, "id": 8 },
+                { "index": 2, "name": null, "active": false, "focused": false, "id": 10 },
+            ],
+        }));
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "work"));
+
+        // The pointer on the pill brings out the other pinned ones.
+        assert!(!shows(&host, "DP-1", "play"));
+        let pill = host
+            .shell
+            .as_ref()
+            .unwrap()
+            .scene
+            .borrow()
+            .find("DP-1", "work")[0];
+        host.pointer_moved(SceneHost::at(
+            "DP-1",
+            [pill[0] + pill[2] / 2., pill[1] + pill[3] / 2.],
+        ));
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "play"));
+        // Swapped, it's still known as itself, with a mark, and a right click puts it back.
+        host.set_workspaces(serde_json::json!({
+            "DP-1": [
+                { "index": 0, "name": "web", "active": true, "focused": true, "id": 8 },
+                { "index": 1, "name": null, "active": false, "focused": false, "id": 11 },
+            ],
+            "DP-2": [
+                { "index": 0, "name": "code", "active": true, "focused": false, "id": 7 },
+                { "index": 1, "name": null, "active": false, "focused": false, "id": 10 },
+            ],
+        }));
+        host.pointer_moved(None);
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "work"));
+        assert!(shows(&host, "DP-1", "object-flip-horizontal-symbolic"));
+        host.take_actions();
+        let pill = middle_of(&host, "DP-1", "work");
+        host.press(3, 3, SceneHost::at("DP-1", pill));
+        host.release(3, 3, SceneHost::at("DP-1", pill));
+        let moved: Vec<(String, serde_json::Value)> = host
+            .take_actions()
+            .into_iter()
+            .filter(|a| a["name"] == "move-workspace-to-monitor")
+            .map(|a| {
+                (
+                    a["args"][0].as_str().unwrap().to_owned(),
+                    a["workspace"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            moved,
+            [
+                (String::from("DP-2"), serde_json::json!(8)),
+                (String::from("DP-1"), serde_json::json!(7)),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_shell_shows_a_modules_component_where_its_placement_says() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        let settings = host.settings.clone().unwrap();
+        settings.borrow_mut().write_file(
+            "unix {\n    placed {\n        component name=\"loadouts.LoadoutPill\" {\n            \
+             monitors \"DP-2\"\n        }\n        component name=\"workspaces.Minimap\" \
+             shown=false\n    }\n}\n",
+        );
+        let outputs = [
+            (String::from("DP-1"), (1920., 1080.)),
+            (String::from("DP-2"), (1920., 1080.)),
+        ];
+        host.ensure_loaded(&outputs, None, UNIX, None, serde_json::json!({ "gaps": 8 }));
+        // One past the view, for the minimap to have something to show.
+        let window = |id: u64, x: f64| {
+            serde_json::json!({
+                "id": id, "workspace": 7, "output": "DP-1", "active": id == 1, "floating": false,
+                "rect": { "x": x, "y": 0, "width": 960, "height": 1080 },
+            })
+        };
+        host.set_windows(serde_json::json!([window(1, 0.), window(2, 1500.)]));
+        settle(&mut host, &mut now);
+
+        // The loadouts' pill on DP-2 alone; the workspaces everywhere, but not their minimap.
+        let pill = "ph-squares-four-symbolic";
+        assert!(!shows(&host, "DP-1", pill));
+        assert!(shows(&host, "DP-2", pill));
+        assert!(shows(&host, "DP-1", "1"));
+        let minimap = |host: &SceneHost| {
+            let scene = host.shell.as_ref().unwrap().scene.borrow();
+            scene
+                .draw_all("DP-1")
+                .into_iter()
+                .filter(|item| matches!(item, Item::Shape { rect, .. } if rect[3] <= 14. && rect[0] < 600.))
+                .count()
+        };
+        assert_eq!(minimap(&host), 0, "the minimap is hidden");
+
+        // Taken out of the file, they're everywhere again.
+        settings.borrow_mut().write_file("");
+        host.ensure_loaded(&outputs, None, UNIX, None, serde_json::json!({ "gaps": 8 }));
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", pill));
+        assert!(minimap(&host) > 0, "the minimap is back");
+    }
+
+    /// Shells written before bento had placements may have a setting of that name: theirs counts,
+    /// and bento's placements are left out of that shell.
+    #[test]
+    fn a_shell_with_a_placed_of_its_own_keeps_it() {
+        let dir = std::env::temp_dir().join(format!("bento-placed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("main.tsx");
+        std::fs::write(
+            &main,
+            "import { Surface, useModule } from \"bento\";\n\
+             import { Minimap } from \"bento:modules/workspaces\";\n\
+             const { settings } = useModule(import.meta, {\n\
+             settings: { placed: { type: \"string\", default: \"top\" } },\n\
+             });\n\
+             export default () => (\n\
+             <Surface output=\"DP-1\" anchor={[\"top\", \"left\"]}>\n\
+             <text>{`placed ${settings.placed}`}</text>\n\
+             <Minimap />\n\
+             </Surface>\n);\n",
+        )
+        .unwrap();
+        let mut host = SceneHost::default();
+        let outputs = [(String::from("DP-1"), (1920., 1080.))];
+        let entry = main.to_string_lossy().into_owned();
+        host.ensure_loaded(
+            &outputs,
+            None,
+            &entry,
+            None,
+            serde_json::json!({ "gaps": 8 }),
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(host.load_error, None);
+        let mut now = Instant::now();
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "placed top"));
+        // Nothing to place it with, so bento's settings aren't told of what it shows.
+        let info = host.ipc_info(bento_ipc::ShellSource::File {
+            path: entry.clone(),
+        });
+        assert!(info.components.is_empty(), "{:?}", info.components);
+        // Its block has its own setting alone.
+        let block = info.settings.iter().find(|b| b.name == "main").unwrap();
+        let declared: Vec<_> = block.settings.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(declared, ["placed"]);
+        assert_eq!(
+            block.settings[0].r#type,
+            niri_ipc::LayoutEngineOptionType::String
+        );
+    }
+
+    #[test]
+    fn a_component_given_its_monitor_is_on_it_outside_a_surface_too() {
+        super::super::modules::TEST_ENTRY
+            .with(|entry| *entry.borrow_mut() = Some(String::from("bento:shells/windows")));
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        super::super::modules::TEST_ENTRY.with(|entry| *entry.borrow_mut() = None);
+        let settings = host.settings.clone().unwrap();
+        settings.borrow_mut().write_file(
+            "windows {\n    placed {\n        component name=\"start-menu.StartMenu\" {\n            \
+             monitors \"DP-2\"\n        }\n    }\n}\n",
+        );
+        let outputs = [
+            (String::from("DP-1"), (1920., 1080.)),
+            (String::from("DP-2"), (1920., 1080.)),
+        ];
+        super::super::modules::TEST_ENTRY
+            .with(|entry| *entry.borrow_mut() = Some(String::from("bento:shells/windows")));
+        host.ensure_loaded(&outputs, None, UNIX, None, serde_json::json!({ "gaps": 8 }));
+        super::super::modules::TEST_ENTRY.with(|entry| *entry.borrow_mut() = None);
+        settle(&mut host, &mut now);
+
+        // The windows shell gives its toasts and start menu their monitor rather than putting
+        // them in a surface: they're on it all the same.
+        let info = host.ipc_info(bento_ipc::ShellSource::BuiltIn {
+            name: String::from("windows"),
+        });
+        for name in ["notifications.Toasts", "start-menu.StartMenu"] {
+            let component = info.components.iter().find(|c| c.name == name);
+            assert!(
+                component.is_some_and(|c| c.on_monitor),
+                "{name}: {:?}",
+                info.components
+            );
+        }
+
+        // Kept to DP-2, the start menu doesn't open on DP-1.
+        host.shell_action("toggle-start-menu", &[], Some(String::from("DP-1")));
+        settle(&mut host, &mut now);
+        assert!(!shows(&host, "DP-1", "Pinned"));
+        host.shell_action("toggle-start-menu", &[], Some(String::from("DP-1")));
+        host.shell_action("toggle-start-menu", &[], Some(String::from("DP-2")));
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-2", "Pinned"));
+    }
+
+    #[test]
+    fn bentos_settings_hear_which_components_the_shell_places() {
+        let (host, _) = loaded(serde_json::json!({ "gaps": 8 }));
+        let info = host.ipc_info(bento_ipc::ShellSource::BuiltIn {
+            name: String::from("unix"),
+        });
+        let components: Vec<String> = info.components.iter().map(|c| c.name.clone()).collect();
+        // What the bar shows, the parts that the status island holds too.
+        for placed in [
+            "workspaces.Workspaces",
+            "workspaces.Minimap",
+            "loadouts.LoadoutPill",
+            "clock.ClockIsland",
+            "control-center.StatusIsland",
+            "tray.Tray",
+            "sound.OutputSwitcher",
+        ] {
+            assert!(
+                components.iter().any(|c| c == placed),
+                "{placed}: {components:?}"
+            );
+        }
+        // Not the widgets everything is built of, nor what modules make inside themselves.
+        assert!(
+            components.iter().all(|c| !c.starts_with("ui.")),
+            "{components:?}"
+        );
+        assert!(
+            !components
+                .iter()
+                .any(|c| c == "control-center.ControlCenter"),
+            "{components:?}"
+        );
+        // And the shell's own block has the setting they're placed with.
+        let unix = info
+            .settings
+            .iter()
+            .find(|block| block.name == "unix")
+            .unwrap();
+        assert!(unix.settings.iter().any(|s| s.name == "placed"));
+        // The launcher makes its own surface, so it's only shown or hidden.
+        let on_monitor = |name: &str| {
+            info.components
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap()
+                .on_monitor
+        };
+        assert!(on_monitor("loadouts.LoadoutPill"));
+        assert!(!on_monitor("launcher.Launcher"));
+    }
+
+    #[test]
+    fn a_menu_is_at_a_depth_of_its_own_over_the_islands() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        let workspace = middle_of(&host, "DP-1", "1");
+        right_click(&mut host, workspace);
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "Rename"));
+        let item = middle_of(&host, "DP-1", "Rename");
+
+        // The frontmost depth with glass at a point.
+        let glass_at = |point: [f32; 2]| {
+            let scene = host.shell.as_ref().unwrap().scene.borrow();
+            scene.depths("DP-1").into_iter().rev().find(|depth| {
+                scene.draw_depth("DP-1", *depth).iter().any(|item| {
+                    matches!(item, Item::Shape { rect, material: Material::Glass, .. }
+                        if point[0] >= rect[0] && point[0] <= rect[0] + rect[2]
+                            && point[1] >= rect[1] && point[1] <= rect[1] + rect[3])
+                })
+            })
+        };
+        let island = glass_at(workspace).expect("the island is glass");
+        let menu = glass_at(item).expect("the menu is glass");
+        // Apart, its glass doesn't melt into the islands', and blurs them; it's in front, but
+        // in the same band, under other programs' overlays.
+        assert_ne!(menu, island);
+        assert!(menu > island, "{menu:?} {island:?}");
+        assert_eq!(menu.band, Band::OverlayBelow);
     }
 
     #[test]

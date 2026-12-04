@@ -7,6 +7,8 @@
 export const ARG_VALUE_TYPES = ["boolean", "number", "string", "choice", "size"];
 export const VALUE_TYPES = [...ARG_VALUE_TYPES, "color", "gradient", "folder", "pins"];
 export const ARG_TYPES = [...ARG_VALUE_TYPES, "workspace", "monitor"];
+// Records are written as children, which only the shell's settings file reads.
+export const SHELL_VALUE_TYPES = [...VALUE_TYPES, "record"];
 
 const text = (value) => (typeof value === "string" ? value : null);
 
@@ -44,16 +46,35 @@ export function checkSettings(what, specs, types = VALUE_TYPES) {
                 throw new Error(`\`${where}\` of ${what} ${name} must be a string`);
             }
         }
+        const record = spec.type === "record";
+        if (record) {
+            if (typeof spec.item !== "string" || !/^[a-z][a-z0-9-]*$/.test(spec.item)) {
+                throw new Error(`${what} ${name} is a record, so it needs \`item\`, its nodes' name, like "place"`);
+            }
+            if (spec.item === "app" || spec.item === "group") {
+                throw new Error(`${what} ${name} can't name its nodes \`${spec.item}\`, which pins have`);
+            }
+            if (spec.fields === null || typeof spec.fields !== "object" || Object.keys(spec.fields).length === 0) {
+                throw new Error(`${what} ${name} is a record, so it needs \`fields\`, declared as settings are`);
+            }
+            if (spec.default !== undefined && !(Array.isArray(spec.default) && spec.default.length === 0)) {
+                throw new Error(`${what} ${name} is a record, which starts empty`);
+            }
+        } else if (spec.item !== undefined || spec.fields !== undefined) {
+            throw new Error(`${what} ${name} has \`item\` or \`fields\`, which only a record has`);
+        }
         return {
             name,
             type: spec.type,
-            // Pins are always a list.
-            list: spec.list === true || spec.type === "pins",
-            default: spec.default ?? null,
+            // Pins and records are always a list.
+            list: spec.list === true || spec.type === "pins" || record,
+            default: record ? [] : (spec.default ?? null),
             choices: spec.type === "choice" ? spec.choices : [],
             description: text(spec.description),
             page: text(spec.page),
             group: text(spec.group),
+            item: record ? spec.item : null,
+            fields: record ? checkSettings(`${what} ${name}'s field`, spec.fields, types) : [],
         };
     });
 }

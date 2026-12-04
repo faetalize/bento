@@ -22,7 +22,7 @@ use std::time::SystemTime;
 
 use anyhow::{anyhow, bail, Context as _};
 use niri_config::binds::{Bind, Key};
-use niri_config::edit::{option_properties, option_values, pin_children, Document};
+use niri_config::edit::{option_properties, option_values, pin_children, Child, Document, Value};
 use niri_config::{bind_set, EngineSettings, ShellSettings};
 use niri_ipc::{LayoutEngineAction, LayoutEngineOption, LayoutEngineOptionValue};
 
@@ -234,6 +234,9 @@ impl Settings {
             .with_context(|| format!("{name}'s settings are declared wrong"))?;
         for setting in &declared {
             warn_unknown_page(name, setting);
+            setting
+                .check_record()
+                .map_err(|problem| anyhow!("{name}'s setting {problem}"))?;
             if let Err(problem) = setting.convert(&setting.default_values()) {
                 bail!(
                     "{name}'s default for its setting {:?} is wrong: it {problem}",
@@ -344,15 +347,29 @@ impl Settings {
             .find(|(n, _)| n == name)
             .and_then(|(_, declared)| declared.iter().find(|s| s.name == setting))
             .ok_or_else(|| anyhow!("{name} declares no setting {setting:?}"))?;
-        let value: Option<LayoutEngineOptionValue> =
-            serde_json::from_str(value).context("the value isn't JSON")?;
-
-        // Pins are written as children, the rest as arguments and properties.
-        let write = |doc: &mut Document, path: &[&str]| {
-            if declared.r#type == ValueType::Pins {
-                doc.set_with_children(path, Vec::new(), &pin_children(&value));
+        // Pins and records are written as children, the rest as arguments and properties.
+        let (written, is_default) = if declared.r#type == ValueType::Record {
+            let value: serde_json::Value =
+                serde_json::from_str(value).context("the value isn't JSON")?;
+            let children = record_children(declared, &value)
+                .map_err(|problem| anyhow!("{name}'s setting {setting:?} {problem}"))?;
+            let is_default = children.is_empty();
+            (Written::Children(children), is_default)
+        } else {
+            let value: Option<LayoutEngineOptionValue> =
+                serde_json::from_str(value).context("the value isn't JSON")?;
+            let is_default = value.is_none() || value == declared.default;
+            let written = if declared.r#type == ValueType::Pins {
+                Written::Children(pin_children(&value))
             } else {
-                doc.set_node(path, option_values(&value), option_properties(&value));
+                Written::Node(option_values(&value), option_properties(&value))
+            };
+            (written, is_default)
+        };
+        let write = |doc: &mut Document, path: &[&str]| match &written {
+            Written::Children(children) => doc.set_with_children(path, Vec::new(), children),
+            Written::Node(values, properties) => {
+                doc.set_node(path, values.clone(), properties.clone())
             }
         };
 
@@ -381,8 +398,20 @@ impl Settings {
             );
             bail!("the settings file has an error, so it's left as it is");
         }
+        // A list is written whole from what was read of it, so one the file has that doesn't read,
+        // which reads as the default, isn't written over: the rest of it would be lost.
+        if declared.is_list() {
+            let file = ShellSettings::parse(&text)?;
+            let written = file.of(name).into_iter().rev().find(|(s, _)| s == setting);
+            if let Some(Err(problem)) = written.map(|(_, values)| declared.convert(&values)) {
+                bail!(
+                    "{name}'s setting {setting:?} in the settings file {problem}, so it's left as \
+                     it is until that's fixed"
+                );
+            }
+        }
         let mut doc = Document::parse(text)?;
-        if value.is_none() || value == declared.default {
+        if is_default {
             doc.remove(&path);
         } else {
             write(&mut doc, &path);
@@ -491,6 +520,92 @@ impl Settings {
     }
 }
 
+/// How a setting is written: as a node's arguments and properties, or as its children.
+enum Written {
+    Node(Vec<Value>, Vec<(String, Value)>),
+    Children(Vec<Child>),
+}
+
+/// The children that records are written as, from a module's list of objects: one node each,
+/// named for what it is, with fields of one value as properties, and lists, gradients, pins and
+/// records as children. Fields at their defaults are left out, as settings are.
+fn record_children(
+    declared: &SettingMeta,
+    value: &serde_json::Value,
+) -> Result<Vec<Child>, String> {
+    let item = declared.item.clone().unwrap_or_default();
+    let records = match value {
+        serde_json::Value::Null => return Ok(Vec::new()),
+        serde_json::Value::Array(records) => records,
+        _ => return Err(format!("takes a list of `{item}`s")),
+    };
+    let mut children = Vec::new();
+    for record in records {
+        let serde_json::Value::Object(fields) = record else {
+            return Err(format!("takes `{item}`s as objects of their fields"));
+        };
+        if let Some(name) = fields
+            .keys()
+            .find(|name| !declared.fields.iter().any(|field| field.name == **name))
+        {
+            return Err(format!(
+                "has a `{item}` with `{name}`, which a `{item}` doesn't have"
+            ));
+        }
+        let mut child = Child {
+            name: item.clone(),
+            args: Vec::new(),
+            properties: Vec::new(),
+            children: Vec::new(),
+        };
+        for field in &declared.fields {
+            let Some(value) = fields.get(&field.name).filter(|value| !value.is_null()) else {
+                continue;
+            };
+            if field.r#type == ValueType::Record {
+                let records = record_children(field, value)?;
+                if !records.is_empty() {
+                    child.children.push(Child {
+                        name: field.name.clone(),
+                        args: Vec::new(),
+                        properties: Vec::new(),
+                        children: records,
+                    });
+                }
+                continue;
+            }
+            let value: LayoutEngineOptionValue = serde_json::from_value(value.clone())
+                .map_err(|_| format!("has a `{item}` whose `{}` isn't a value", field.name))?;
+            if field.default.as_ref() == Some(&value) {
+                continue;
+            }
+            let value = Some(value);
+            let (args, properties) = (option_values(&value), option_properties(&value));
+            if field.r#type == ValueType::Pins {
+                child.children.push(Child {
+                    name: field.name.clone(),
+                    args: Vec::new(),
+                    properties: Vec::new(),
+                    children: pin_children(&value),
+                });
+            } else if !field.is_list() && properties.is_empty() && args.len() == 1 {
+                child
+                    .properties
+                    .push((field.name.clone(), args.into_iter().next().unwrap()));
+            } else {
+                child.children.push(Child {
+                    name: field.name.clone(),
+                    args,
+                    properties,
+                    children: Vec::new(),
+                });
+            }
+        }
+        children.push(child);
+    }
+    Ok(children)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -567,6 +682,121 @@ mod tests {
             "start-menu {\n    pinned {\n        group \"G\" { size 1; }\n    }\n}\n",
         );
         assert!(wrong.error().is_some());
+    }
+
+    const LOADOUTS: &str = r#"[{
+        "name": "saved", "type": "record", "list": true, "item": "loadout", "default": [],
+        "fields": [
+            { "name": "name", "type": "string", "default": null },
+            { "name": "pinned", "type": "boolean", "default": false },
+            { "name": "places", "type": "record", "list": true, "item": "place", "default": [],
+              "fields": [
+                { "name": "workspace", "type": "string", "default": null },
+                { "name": "monitor", "type": "string", "default": null }
+              ] }
+        ]
+    }]"#;
+
+    #[test]
+    fn records_are_read_and_written_as_children_with_their_fields() {
+        let text = "loadouts {\n    saved {\n        loadout name=\"main\" {\n            places {\n                place workspace=\"Main\" monitor=\"DP-2\"\n            }\n        }\n        loadout {\n            name \"empty\"\n            pinned true\n        }\n    }\n}\n";
+        let mut settings = Settings::from_text(text);
+        let values = settings.declare("loadouts", LOADOUTS, "[]").unwrap();
+        assert_eq!(
+            values,
+            json!({ "saved": [
+                { "name": "main", "pinned": false,
+                  "places": [{ "workspace": "Main", "monitor": "DP-2" }] },
+                { "name": "empty", "pinned": true, "places": [] },
+            ] })
+        );
+
+        let saved = json!([{
+            "name": "work", "pinned": true,
+            "places": [
+                { "workspace": "code", "monitor": "DP-1" },
+                { "workspace": "chat", "monitor": "DP-2" },
+            ],
+        }]);
+        settings
+            .set("loadouts", "saved", &saved.to_string())
+            .unwrap();
+        assert_eq!(
+            settings.text,
+            "loadouts {\n    saved {\n        loadout name=\"work\" pinned=true {\n            \
+             places {\n                place workspace=\"code\" monitor=\"DP-1\"\n                \
+             place workspace=\"chat\" monitor=\"DP-2\"\n            }\n        }\n    }\n}\n"
+        );
+        assert_eq!(settings.values("loadouts")["saved"], saved);
+
+        // None is the default, which leaves the file.
+        settings.set("loadouts", "saved", "[]").unwrap();
+        assert!(!settings.text.contains("saved"), "{}", settings.text);
+    }
+
+    #[test]
+    fn a_record_has_what_it_declares() {
+        // A field it doesn't have, one it needs and lacks, and a node of another name.
+        for wrong in [
+            "loadout name=\"a\" colour=\"red\"",
+            "loadout pinned=true",
+            "layout name=\"a\"",
+        ] {
+            let text = format!("loadouts {{\n    saved {{\n        {wrong}\n    }}\n}}\n");
+            let mut settings = Settings::from_text(&text);
+            let values = settings.declare("loadouts", LOADOUTS, "[]").unwrap();
+            assert_eq!(values["saved"], json!([]), "{wrong}");
+            let (_, problems) = settings.problems();
+            assert_eq!(problems.len(), 1, "{wrong}: {problems:?}");
+        }
+
+        let mut settings = Settings::from_text("");
+        let unknown = json!([{ "name": "a", "colour": "red" }]).to_string();
+        settings.declare("loadouts", LOADOUTS, "[]").unwrap();
+        assert!(settings.set("loadouts", "saved", &unknown).is_err());
+
+        // A record names its nodes, and has fields.
+        let nameless = r#"[{ "name": "saved", "type": "record", "default": [],
+            "fields": [{ "name": "name", "type": "string" }] }]"#;
+        assert!(settings.declare("loadouts", nameless, "[]").is_err());
+        let empty = r#"[{ "name": "saved", "type": "record", "item": "loadout", "default": [] }]"#;
+        assert!(settings.declare("loadouts", empty, "[]").is_err());
+    }
+
+    #[test]
+    fn a_list_that_doesnt_read_isnt_written_over() {
+        // One loadout with a typo makes the whole list read as none, the default.
+        let text = "loadouts {\n    saved {\n        loadout name=\"main\"\n        loadout \
+                    name=\"chat\" {\n            places {\n                place \
+                    workspace=\"x\" monitr=\"DP-2\"\n            }\n        }\n    }\n}\n";
+        let mut settings = Settings::from_text(text);
+        let values = settings.declare("loadouts", LOADOUTS, "[]").unwrap();
+        assert_eq!(values["saved"], json!([]));
+        // Saving what it read with one more would lose the rest, so it isn't written.
+        let one = json!([{ "name": "new", "pinned": false, "places": [] }]).to_string();
+        assert!(settings.set("loadouts", "saved", &one).is_err());
+        assert_eq!(settings.text, text);
+
+        // A single value is written over all the same: what's written doesn't come from it.
+        const CLOCK: &str = r#"[{ "name": "format", "type": "string", "default": "%H:%M" }]"#;
+        let mut settings = Settings::from_text("clock {\n    format 12\n}\n");
+        settings.declare("clock", CLOCK, "[]").unwrap();
+        settings.set("clock", "format", r#""%H""#).unwrap();
+        assert_eq!(settings.text, "clock {\n    format \"%H\"\n}\n");
+    }
+
+    #[test]
+    fn a_setting_with_children_says_it_takes_arguments() {
+        const CLOCK: &str = r#"[{ "name": "format", "type": "string", "default": "%H:%M" }]"#;
+        let text = "clock {\n    format {\n        \"%H:%M\"\n    }\n}\n";
+        let mut settings = Settings::from_text(text);
+        settings.declare("clock", CLOCK, "[]").unwrap();
+        let (_, wrong) = settings.problems();
+        assert_eq!(wrong.len(), 1, "{wrong:?}");
+        assert!(
+            wrong[0].contains("takes its values as arguments, not children"),
+            "{wrong:?}"
+        );
     }
 
     #[test]

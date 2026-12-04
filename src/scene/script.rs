@@ -55,6 +55,9 @@ pub struct Shell {
     _runtime: Runtime,
     /// Where its files came from, with the ones it read.
     sources: Rc<Sources>,
+    /// The modules' components the shell shows as it loads, like `loadouts.LoadoutPill`, in the
+    /// order it showed them, with whether any is on a monitor.
+    pub components: Rc<RefCell<Vec<(String, bool)>>>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -178,6 +181,7 @@ impl Shell {
         let commands: Rc<RefCell<Vec<serde_json::Value>>> = Rc::default();
         let apps: Rc<RefCell<super::apps::Apps>> = Rc::default();
         let next_timer = Rc::new(Cell::new(0u32));
+        let components: Rc<RefCell<Vec<(String, bool)>>> = Rc::default();
 
         deadline.set(Some(thread_time() + CALL_TIME_LIMIT * 5));
         let dispatch = context.with(|ctx| -> anyhow::Result<_> {
@@ -465,6 +469,25 @@ impl Shell {
                 })
                 .map_err(js)?,
             )?;
+            // The running shell's name, which its block in the settings file goes by.
+            let shell = sources
+                .resolve("main.js", entry)
+                .map(|resolved| super::modules::module_name(&resolved))
+                .unwrap_or_default();
+            native.set("shell", shell)?;
+            // The modules' components it places, which it says as it shows them.
+            let c = components.clone();
+            native.set(
+                "placing",
+                Function::new(ctx.clone(), move |name: String, on_monitor: bool| {
+                    let mut components = c.borrow_mut();
+                    match components.iter_mut().find(|(n, _)| *n == name) {
+                        Some((_, on)) => *on |= on_monitor,
+                        None => components.push((name, on_monitor)),
+                    }
+                })
+                .map_err(js)?,
+            )?;
             ctx.globals().set("__bento", native)?;
 
             // The shell's root component, mounted by bento's renderer.
@@ -504,6 +527,7 @@ impl Shell {
             context,
             _runtime: runtime,
             sources: sources.clone(),
+            components,
         })
     }
 

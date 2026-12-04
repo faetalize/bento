@@ -976,6 +976,7 @@ fn fmt_option_type(r#type: LayoutEngineOptionType) -> &'static str {
         LayoutEngineOptionType::Gradient => "gradient",
         LayoutEngineOptionType::Folder => "folder",
         LayoutEngineOptionType::Pins => "pins",
+        LayoutEngineOptionType::Record => "record",
         LayoutEngineOptionType::Unknown => "unknown",
     }
 }

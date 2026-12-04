@@ -18,6 +18,7 @@ mod layout;
 mod layouts;
 mod location;
 mod migrate;
+mod placements;
 mod planned;
 mod preview;
 mod settings_file;

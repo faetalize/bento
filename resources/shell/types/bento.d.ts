@@ -77,7 +77,7 @@ declare module "bento" {
    * - `acrylic`: what's behind, blurred and tinted;
    * - `glass`: what's behind, blurred and refracted through a bezel.
    * Shapes of glass, acrylic or mica that come close melt together, as one piece, when they're
-   * in surfaces of the same layer and the same side of `z`. */
+   * in surfaces of the same layer and the same `z`, its depth. */
   export type Material = "none" | "solid" | "mica" | "acrylic" | "glass";
 
   export type Align = "start" | "center" | "end" | "stretch" | "baseline";
@@ -396,7 +396,12 @@ declare module "bento" {
     layer?: Layer;
     /** Where it goes in its layer: other programs' surfaces there are at 0, so it's below them
      * with a negative `z` and above them otherwise; among the shell's own, higher is in front,
-     * and the same `z` goes in the order they came. 1 unless it says. */
+     * and the same `z` goes in the order they came. 1 unless it says.
+     *
+     * Each `z` is a depth of its own, drawn over the depths behind it: its glass melts only with
+     * the glass at its depth, and blurs what's behind it, the shell's own depths too, as a menu
+     * over a bar blurs the bar. What should melt together, like a bar and what comes out of it,
+     * goes at one `z`; `bento:modules/ui` names the depths its shells use, `DEPTH`. */
     z?: number;
     /** The edges it's held to, at its margins from them. Held to two opposite edges, it
      * stretches between them unless its style gives its size; else it's as big as what it
@@ -641,6 +646,24 @@ declare module "bento" {
   //
   // What a shell places a module with, its props, is the shell's own and not a setting; how a
   // module's props and settings go together is the module's to say.
+  //
+  // Where a shell shows a module's components is every module's, without either of them doing
+  // anything: bento declares `placed` in the running shell's own block, a record of components by
+  // their module and their name, like `loadouts.LoadoutPill`, with the monitors they show on, all
+  // of them unless it names some, and whether they show at all. A component's monitor is its
+  // surface's, or outside one, the `output` it's given; one on none, like a launcher that follows
+  // the focus, shows or doesn't, on whatever monitor:
+  //
+  //   unix {
+  //       placed {
+  //           component name="loadouts.LoadoutPill" {
+  //               monitors "DP-3"
+  //           }
+  //           component name="workspaces.Minimap" shown=false
+  //       }
+  //   }
+  //
+  // A shell with a setting of its own called `placed` keeps it, and bento doesn't place its components.
   // ---------------------------------------------------------------------------------------------
 
   /** The pages of bento's settings a setting can show on, by their id. bento fills this in for
@@ -663,7 +686,13 @@ declare module "bento" {
     /** Apps pinned in order, some in named groups: always a list of `Pin`s, written as children,
      * `app "firefox"` and `group "Games" { app "steam"; }`. It never shows in bento's settings:
      * what declares it changes it where it shows. */
-    | "pins";
+    | "pins"
+    /** Records: always a list of objects with the `fields` it declares, each written as a child
+     * named `item`, its fields of one value as properties and the rest as children, written like
+     * settings: `place workspace="Main" monitor="DP-2"`. A field that isn't written is its
+     * default, and a record field is empty. It starts empty, and never shows in bento's settings:
+     * what declares it changes it where it shows. */
+    | "record";
 
   /** A pinned app, by its desktop entry's id, or a named group of them. */
   export type Pin = string | { group: string; apps: string[] };
@@ -686,6 +715,11 @@ declare module "bento" {
     /** The group on that page it shows in, by its title, rather than one with the module's
      * name. */
     group?: string;
+    /** For a record, what each one's node is named, like `"place"`. */
+    item?: string;
+    /** For a record, its fields, by name, declared as settings are. One without a default must
+     * be written. */
+    fields?: Record<string, Setting>;
   }
 
   /** An argument of an action, which binds write after its name. */
@@ -744,9 +778,16 @@ declare module "bento" {
   /** The value a setting reads as. */
   export type SettingValue<S extends Setting> = S["type"] extends "pins"
     ? Pin[]
+    : S["type"] extends "record"
+      ? RecordValue<NonNullable<S["fields"]>>[]
     : S["list"] extends true
       ? ScalarOf<S["type"]>[]
       : ScalarOf<S["type"]>;
+
+  /** A record, as a setting of type `record` reads: its fields, by name, with their values. */
+  export type RecordValue<F extends Record<string, Setting>> = {
+    readonly [K in keyof F]: SettingValue<F[K]>;
+  };
 
   /** The settings `M` declares, by name, with their values. */
   export type Settings<M extends Meta> = {
@@ -758,8 +799,10 @@ declare module "bento" {
   /** Hands bento what `meta` declares for the module `module` is, which is `import.meta`: its
    * settings and actions. Gives a store of the settings' values, which changes as the file does,
    * and what writes one to the file, as it's written there, like `"50%"` for a size; a setting
-   * written as its default leaves the file. A module in place of bento's module of its name has
-   * its settings. */
+   * written as its default leaves the file. `setSetting` throws when it isn't written: a value
+   * that doesn't fit, a file with an error, or a list whose value in the file has a mistake,
+   * which reads as its default and would lose the rest. A module in place of bento's module of its
+   * name has its settings. */
   export function useModule<M extends Meta>(
     module: ImportMeta,
     meta: M,
