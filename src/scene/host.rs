@@ -3609,7 +3609,8 @@ mod tests {
         settings.borrow_mut().write_file(
             "loadouts {\n    saved {\n        loadout name=\"work\" pinned=true {\n            \
              places {\n                place workspace=\"web\" monitor=\"DP-2\"\n                \
-             place workspace=\"code\" monitor=\"DP-1\"\n            }\n        }\n    }\n}\n",
+             place workspace=\"code\" monitor=\"DP-1\"\n            }\n        }\n        \
+             loadout name=\"play\" pinned=true\n    }\n}\n",
         );
         let outputs = [
             (String::from("DP-1"), (1920., 1080.)),
@@ -3629,8 +3630,8 @@ mod tests {
             ],
         }));
         settle(&mut host, &mut now);
-        // Pinned, it has its button.
-        assert!(shows(&host, "DP-1", "work"));
+        // Not on screen, the pill doesn't name it.
+        assert!(!shows(&host, "DP-1", "work"));
         host.take_actions();
 
         host.shell_action(
@@ -3662,6 +3663,37 @@ mod tests {
                 one("focus-workspace", serde_json::json!([]), 7),
             ]
         );
+
+        // Once it's on screen, the pill names it.
+        host.set_workspaces(serde_json::json!({
+            "DP-1": [
+                { "index": 0, "name": "code", "active": true, "focused": true, "id": 7 },
+                { "index": 1, "name": null, "active": false, "focused": false, "id": 11 },
+            ],
+            "DP-2": [
+                { "index": 0, "name": "chat", "active": false, "focused": false, "id": 9 },
+                { "index": 1, "name": "web", "active": true, "focused": false, "id": 8 },
+                { "index": 2, "name": null, "active": false, "focused": false, "id": 10 },
+            ],
+        }));
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "work"));
+
+        // The pointer on the pill brings out the other pinned ones.
+        assert!(!shows(&host, "DP-1", "play"));
+        let pill = host
+            .shell
+            .as_ref()
+            .unwrap()
+            .scene
+            .borrow()
+            .find("DP-1", "work")[0];
+        host.pointer_moved(SceneHost::at(
+            "DP-1",
+            [pill[0] + pill[2] / 2., pill[1] + pill[3] / 2.],
+        ));
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "play"));
     }
 
     #[test]

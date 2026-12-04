@@ -4,18 +4,18 @@
 // names, so they last from one session to the next. Saving one keeps what the monitors show now,
 // naming the workspaces that have no name yet after it.
 //
-// Pinned ones have a button of their own beside the workspaces, lit while they show, which a right
-// click loads swapped, and the rest are a click away in the panel, where they're saved, renamed,
-// pinned and taken away. A
-// bind loads one by its name: `load-loadout "Work"`.
+// In the bar they're one pill, which names the loadout on screen. The pointer on it brings out the
+// pinned ones beside it, to load with a click, and a click on the pill opens all of them, where
+// they're saved, renamed, pinned and taken away. A right click loads one with its workspaces
+// swapped across its monitors. A bind loads one by its name: `load-loadout "Work"`.
 
 import {
-  action, currentOutput, notify, onAction, outputs, useModule, windows, workspaces,
+  action, after, currentOutput, notify, onAction, outputs, useModule, windows, workspaces,
   type Meta, type OutputName, type RecordValue,
 } from "bento";
 import { createSignal, For, Show } from "solid-js";
 import { openMenu, type MenuItem } from "bento:modules/menu";
-import { ACTIVE, Button, Heading, popup } from "bento:modules/ui";
+import { Button, Divider, Heading, popup } from "bento:modules/ui";
 
 export const meta = {
   settings: {
@@ -28,7 +28,7 @@ export const meta = {
         pinned: {
           type: "boolean",
           default: false,
-          description: "Whether it has a button of its own beside the workspaces.",
+          description: "Whether it comes out beside the loadouts' pill when the pointer is on it.",
         },
         places: {
           type: "record",
@@ -245,45 +245,82 @@ function loadoutMenu(index: number, output: OutputName, onRename: () => void): M
   return items;
 }
 
-/** The pinned loadouts' buttons, each lit while it shows, and the button that opens the rest,
- * for a shell's bar. A right click on a pinned one loads it with its workspaces swapped across its
- * monitors. */
-export function PinnedLoadouts(props: { output: OutputName; open?: boolean; onOpen: () => void }) {
-  const pinned = () =>
-    loadouts()
-      .map((loadout, index) => ({ loadout, index }))
-      .filter(({ loadout }) => loadout.pinned);
+// How long the pinned ones stay out after the pointer leaves, so that passing over the pill's
+// edge doesn't fold it, in milliseconds.
+const LINGER = 350;
+
+/** The loadouts' pill, for a shell's bar: the loadout on screen, if one is, which a click opens
+ * all of them from (`onOpen`) and a right click loads swapped. The pointer on it brings out the
+ * pinned ones after it, at once; what's under the pointer never moves, and one picked folds them
+ * back in its place. `open` says the loadouts are open, which the pill doesn't come out over. */
+export function LoadoutPill(props: { output: OutputName; open?: boolean; onOpen: () => void }) {
+  const [near, setNear] = createSignal(false);
+  let leaving: (() => void) | null = null;
+  const shown = () => loadouts().find(showing);
+  const others = () => loadouts().filter((loadout) => loadout.pinned && loadout !== shown());
+  const out = () => near() && !props.open && others().length > 0;
   return (
-    <box style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-      <For each={pinned()}>
-        {(entry) => (
-          <box
-            style={{
-              flexDirection: "row", height: 26, borderRadius: 13, padding: [0, 10],
-              alignItems: "center", justifyContent: "center", cursor: "pointer",
-              background: showing(entry.loadout) ? ACTIVE : undefined,
-              ":hover": showing(entry.loadout) ? undefined : { background: "fg/0.12" },
-            }}
-            onClick={() => load(entry.loadout, { output: props.output })}
-            onRightClick={() => load(entry.loadout, { swapped: true, output: props.output })}
-          >
-            <text
-              style={{
-                fontWeight: 600, lineClamp: 1,
-                color: showing(entry.loadout) ? "#ffffff" : "fg",
-              }}
-            >
-              {entry.loadout.name}
-            </text>
-          </box>
-        )}
-      </For>
-      <Button
-        icon="ph-squares-four-symbolic"
-        active={props.open}
-        style={{ height: 26, borderRadius: 13 }}
-        onClick={() => props.onOpen()}
-      />
+    <box
+      style={{
+        flexDirection: "row", alignItems: "center", height: 26, borderRadius: 13,
+        paddingLeft: 7, paddingRight: out() ? 2 : shown() ? 10 : 9, cursor: "pointer",
+        background: out() ? "fg/0.1" : "fg/0.07",
+        ":hover": out() ? undefined : { background: "fg/0.14" },
+      }}
+      onHover={({ inside }) => {
+        leaving?.();
+        leaving = null;
+        if (inside) setNear(true);
+        else leaving = after(LINGER, () => setNear(false));
+      }}
+    >
+      <box
+        style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 26 }}
+        onClick={() => {
+          setNear(false);
+          props.onOpen();
+        }}
+        onRightClick={() => {
+          const loadout = shown();
+          if (loadout) load(loadout, { swapped: true, output: props.output });
+        }}
+      >
+        <image icon="ph-squares-four-symbolic" style={{ color: shown() ? "fg" : "fg/0.6" }} />
+        <Show when={shown()}>
+          <text style={{ fontWeight: 600, lineClamp: 1 }}>{shown()!.name}</text>
+        </Show>
+        <image icon="pan-down-symbolic" size={12} style={{ color: "fg/0.6" }} />
+      </box>
+      <Show when={out()}>
+        <box
+          style={{ flexDirection: "row", alignItems: "center", gap: 0, marginLeft: 6 }}
+          enter={{ opacity: 0, blur: 3 }}
+          exit={{ opacity: 0, blur: 3 }}
+        >
+          <Divider length={14} style={{ marginRight: 4 }} />
+          <For each={others()}>
+            {(loadout) => (
+              <box
+                style={{
+                  flexDirection: "row", alignItems: "center", height: 22, borderRadius: 11,
+                  padding: [0, 9], color: "fg/0.78",
+                  ":hover": { background: "fg/0.12", color: "fg" },
+                }}
+                onClick={() => {
+                  setNear(false);
+                  load(loadout, { output: props.output });
+                }}
+                onRightClick={() => {
+                  setNear(false);
+                  load(loadout, { swapped: true, output: props.output });
+                }}
+              >
+                <text style={{ fontWeight: 600, lineClamp: 1 }}>{loadout.name}</text>
+              </box>
+            )}
+          </For>
+        </box>
+      </Show>
     </box>
   );
 }
@@ -333,6 +370,9 @@ export function LoadoutsPanel(props: { output: OutputName; onLoaded?: () => void
                 openMenu(event, loadoutMenu(index(), props.output, () => setRenaming(index())))
               }
             >
+              <Show when={showing(loadout)}>
+                <image icon="object-select-symbolic" style={{ color: "accent" }} />
+              </Show>
               <box style={{ flexDirection: "column", flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
                 <Show
                   when={renaming() === index()}

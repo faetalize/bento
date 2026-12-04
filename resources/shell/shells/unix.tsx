@@ -1,5 +1,5 @@
 // bento's own shell: three islands of glass along the top of each output. The left one shows the
-// workspaces, the minimap and the pinned loadouts, and opens into the loadouts, the middle one the clock, which opens into the calendar, and the
+// workspaces, the minimap and the loadouts' pill, and opens into the loadouts, the middle one the clock, which opens into the calendar, and the
 // right one the status, which opens into the control center, with notifications under it. While
 // a window is fullscreen on their output the islands leave the screen, and the pointer at the
 // top edge brings them back. The launcher, the volume indicator and the workspace editor come
@@ -11,7 +11,7 @@ import {
 import { createSignal, For } from "solid-js";
 import { Divider, ISLAND, Island, popup } from "bento:modules/ui";
 import { Minimap, Workspaces } from "bento:modules/workspaces";
-import { LoadoutsPanel, PinnedLoadouts } from "bento:modules/loadouts";
+import { LoadoutPill, LoadoutsPanel } from "bento:modules/loadouts";
 import { ClockIsland } from "bento:modules/clock";
 import { StatusIsland } from "bento:modules/control-center";
 import { Toasts } from "bento:modules/notifications";
@@ -120,7 +120,7 @@ function Bar() {
               <Workspaces />
               <Minimap />
               <Divider style={{ margin: [0, -4] }} />
-              <PinnedLoadouts
+              <LoadoutPill
                 output={output}
                 open={popup.is(loadouts)}
                 onOpen={() => popup.toggle(loadouts)}

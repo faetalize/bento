@@ -219,9 +219,11 @@ shell sends them up off the screen, and the pointer coming near the top edge bri
 - The left island shows the output's workspaces, as their numbers, or names when they have
   one, with the current one highlighted, and the minimap: a track of the active workspace with
   the part the view shows highlighted, from where bento says each tile sits, in a pill whose
-  whole height of the island takes scrolls and clicks. After them come the pinned loadouts,
-  workspaces shown together one on each monitor, and a button that opens the island into all
-  of them.
+  whole height of the island takes scrolls and clicks. After them comes the loadouts' pill:
+  loadouts are workspaces shown together, one on each monitor. It names the one on screen;
+  the pointer on it brings out the pinned ones after it at once, without moving what's under
+  the pointer, and a click opens the island into all of them. Nothing on it scrolls, since that
+  would change what's on the island as it's used.
 - The centre island shows the clock.
 - The right island shows three parts, with a faint line between each: the tray of apps' status
   icons; quick things, like the sound output switcher and the clipboard's button; and the status
