@@ -594,38 +594,15 @@ fn name_blocks(displays: &mut [Display]) {
 /// The file with the `output` block bento uses for the display `matcher` tells, in a config at
 /// `main`: the config itself if no file has one.
 fn output_file(main: &Path, matcher: &Matcher) -> PathBuf {
-    output_file_in(main, matcher, 0).unwrap_or_else(|| main.to_owned())
-}
-
-/// The file with the first `output` block `matcher` takes, in `file` or the files it includes,
-/// read in the order bento reads them.
-fn output_file_in(file: &Path, matcher: &Matcher, depth: u32) -> Option<PathBuf> {
-    // As deep as bento follows includes.
-    if depth > 10 {
-        return None;
-    }
-    let doc = Document::parse(std::fs::read_to_string(file).ok()?).ok()?;
-    for (name, arg) in doc.heads() {
-        match (name.as_str(), arg) {
-            ("output", Some(arg)) if matcher.matches(&arg) => return Some(file.to_owned()),
-            ("include", Some(arg)) => {
-                let included = include_path(file, &arg);
-                if let Some(found) = output_file_in(&included, matcher, depth + 1) {
-                    return Some(found);
-                }
-            }
-            _ => (),
+    let mut found = None;
+    crate::includes::walk(main, &mut |file, name, args| {
+        let named = matches!(args.first(), Some(Value::Str(arg)) if matcher.matches(arg));
+        if name == "output" && named {
+            found = Some(file.to_owned());
         }
-    }
-    None
-}
-
-/// The file an `include` in `from` names: from the home folder for `~`, or from `from`'s folder.
-fn include_path(from: &Path, name: &str) -> PathBuf {
-    match Path::new(name).strip_prefix("~") {
-        Ok(rest) => glib::home_dir().join(rest),
-        Err(_) => from.parent().unwrap_or(Path::new("")).join(name),
-    }
+        found.is_some()
+    });
+    found.unwrap_or_else(|| main.to_owned())
 }
 
 /// Changes the file with the display's `output` block: `f` gets the file, how to tell the block,

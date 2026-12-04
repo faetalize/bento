@@ -15,18 +15,6 @@ pub fn tablet() -> Category {
         ])
 }
 
-pub fn startup() -> Category {
-    Category::planned("startup", "Startup Apps")
-        .icon("ph-rocket-launch-symbolic")
-        .keywords(&[
-            "autostart",
-            "spawn at startup",
-            "environment",
-            "variables",
-            "login",
-        ])
-}
-
 /// A subpage of Windows.
 pub fn window_rules() -> Category {
     Category::planned("window-rules", "Window Rules")

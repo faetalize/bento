@@ -25,6 +25,7 @@ mod planned;
 mod preview;
 mod settings_file;
 mod shell;
+mod startup;
 mod system;
 mod theme;
 mod title_buttons;
@@ -62,7 +63,7 @@ pub fn sections() -> Vec<Section> {
         Section::new(
             "System",
             vec![
-                planned::startup(),
+                startup::category(),
                 location::category(),
                 system::category(),
                 about::category(),

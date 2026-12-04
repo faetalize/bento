@@ -196,7 +196,9 @@ To run one instead of bento's, name it with `shell`, or remove the `shell` line 
 Bento Settings is a GTK app for changing bento's settings without editing the config.
 Run `bento-settings`, or `bento-settings engine` to open a page directly, or `bento-settings --search gaps` to search.
 
-It edits `~/.config/bento/config.kdl` and the layout engine's own file in place, and changes only the values you set, so your comments and layout stay as they are.
+It edits `~/.config/bento/config.kdl` and the layout engine's own file in place, and changes only the values you set, so your comments and layout stay as they are. A section bento reads from a file the config includes, like a monitor's `output` block, is changed in that file.
+Its Displays page arranges the monitors by dragging them and sets each one's mode, scale, orientation and variable refresh rate in its `output` block; a change that could leave a monitor unusable is undone after 20 seconds unless it's kept.
+Its Startup Apps page lists what starts with bento, by kind: XDG autostart, the `.desktop` files in `~/.config/autostart`, which any desktop starts; Bento autostart, the config's `spawn-at-startup` lines; and Bento shell autostart, its `spawn-sh-at-startup` lines. Adding one takes an app, a command, or a line pasted from a niri, Hyprland, Sway or i3 config, and picks the kind the line is. The page also edits the config's `environment` variables.
 Its Binds page lists every action, bento's, the engine's and the shell's, in General, Engine and Shell tabs, each with its binds: it records new chords by pressing them, gives each bind its own settings, turns an action off, and resets it to its defaults. Search filters every tab at once, and each tab counts what it shows. Binds from included files are shown but left alone.
 It checks every change with bento's own parser before saving, and bento applies it right away.
 

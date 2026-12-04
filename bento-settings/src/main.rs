@@ -1,6 +1,7 @@
 //! Bento Settings: a GTK app for bento's config.
 
 mod account;
+mod includes;
 mod ipc;
 use niri_config::edit as kdl;
 mod model;
