@@ -7,18 +7,24 @@ pub fn category() -> Category {
         .group(
             Group::untitled()
                 .setting(
-                    Setting::switch(
-                        "Show Binds at Login",
-                        "hotkey-overlay.skip-at-startup",
-                        |c| c.hotkey_overlay.skip_at_startup,
-                    )
+                    Setting::switch("Power Button", "input.disable-power-key-handling", |c| {
+                        c.input.disable_power_key_handling
+                    })
                     .inverted()
-                    .keywords(&[
-                        "hotkey overlay",
-                        "keybinds",
-                        "shortcuts",
-                        "cheat sheet",
-                    ]),
+                    .keywords(&["power key", "suspend", "logind"]),
+                )
+                .setting(
+                    Setting::planned("X11 Apps", "xwayland-satellite")
+                        .keywords(&["xwayland", "x11", "legacy"]),
+                ),
+        )
+        .group(
+            Group::untitled()
+                .setting(
+                    Setting::text("Screenshot Path", "screenshot-path", |c| {
+                        c.screenshot_path.0.clone().unwrap_or_default()
+                    })
+                    .keywords(&["screenshot", "folder", "pictures"]),
                 )
                 .setting(
                     Setting::switch(
@@ -28,28 +34,6 @@ pub fn category() -> Category {
                     )
                     .inverted()
                     .keywords(&["failed", "warning"]),
-                )
-                .setting(
-                    Setting::switch("Middle-Click Paste", "clipboard.disable-primary", |c| {
-                        c.clipboard.disable_primary
-                    })
-                    .inverted()
-                    .keywords(&["primary selection", "clipboard"]),
-                )
-                .setting(
-                    Setting::switch("Power Button", "input.disable-power-key-handling", |c| {
-                        c.input.disable_power_key_handling
-                    })
-                    .inverted()
-                    .keywords(&["power key", "suspend", "logind"]),
                 ),
-        )
-        .group(
-            Group::untitled().setting(
-                Setting::text("Screenshot Path", "screenshot-path", |c| {
-                    c.screenshot_path.0.clone().unwrap_or_default()
-                })
-                .keywords(&["screenshot", "folder", "pictures"]),
-            ),
         )
 }

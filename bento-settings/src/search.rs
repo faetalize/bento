@@ -5,10 +5,10 @@
 //! spread over long descriptions match nearly anything. Matches at the start of words and runs of
 //! letters score higher, and the title counts for more than keywords and context.
 
-use crate::model::{Content, Section, Setting};
+use crate::model::{places, Content, Section, Setting};
 
 pub struct Entry {
-    /// Index of the category in sidebar order.
+    /// Index of the page in [`places`].
     pub category: usize,
     /// Where to jump on the page; `None` for the page itself.
     pub anchor: Option<String>,
@@ -27,7 +27,8 @@ pub struct Hit {
 
 pub fn index(sections: &[Section]) -> Vec<Entry> {
     let mut entries = Vec::new();
-    for (category_idx, category) in sections.iter().flat_map(|s| &s.categories).enumerate() {
+    for (category_idx, place) in places(sections).iter().enumerate() {
+        let category = place.category;
         entries.push(Entry {
             category: category_idx,
             anchor: None,
@@ -68,7 +69,7 @@ pub fn index(sections: &[Section]) -> Vec<Entry> {
                     });
                 }
             }
-            Content::Planned => (),
+            Content::Tabs(_) | Content::Planned => (),
         }
     }
     entries

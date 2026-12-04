@@ -1,25 +1,7 @@
-//! Pages that aren't in the app yet. They keep their place in the catalog, and stay out of the
-//! sidebar and search until they're built.
+//! Pages that aren't in the app yet. They're in the sidebar and search, and say they're planned,
+//! until they're built.
 
 use crate::model::Category;
-
-pub fn workspaces() -> Category {
-    Category::planned("workspaces", "Workspaces")
-        .icon("ph-browsers-symbolic")
-        .keywords(&["virtual desktops", "spaces"])
-}
-
-pub fn window_rules() -> Category {
-    Category::planned("window-rules", "Window Rules")
-        .icon("ph-app-window-symbolic")
-        .keywords(&["apps", "floating", "opacity", "rounded corners", "match"])
-}
-
-pub fn gestures() -> Category {
-    Category::planned("gestures", "Gestures")
-        .icon("ph-hand-swipe-right-symbolic")
-        .keywords(&["swipe", "hot corners", "dnd", "edge"])
-}
 
 pub fn displays() -> Category {
     Category::planned("displays", "Displays")
@@ -31,11 +13,45 @@ pub fn displays() -> Category {
             "scale",
             "refresh rate",
             "vrr",
+            "arrangement",
+            "rotation",
+        ])
+}
+
+pub fn tablet() -> Category {
+    Category::planned("tablet", "Tablet & Touch")
+        .icon("ph-pencil-simple-symbolic")
+        .keywords(&[
+            "drawing tablet",
+            "wacom",
+            "pen",
+            "touchscreen",
+            "map to output",
         ])
 }
 
 pub fn startup() -> Category {
     Category::planned("startup", "Startup Apps")
         .icon("ph-rocket-launch-symbolic")
-        .keywords(&["autostart", "spawn at startup", "environment", "login"])
+        .keywords(&[
+            "autostart",
+            "spawn at startup",
+            "environment",
+            "variables",
+            "login",
+        ])
+}
+
+/// A subpage of Windows.
+pub fn window_rules() -> Category {
+    Category::planned("window-rules", "Window Rules")
+        .icon("ph-app-window-symbolic")
+        .keywords(&["apps", "floating", "opacity", "match"])
+}
+
+/// A subpage of Multitasking.
+pub fn named_workspaces() -> Category {
+    Category::planned("workspaces", "Named Workspaces")
+        .icon("ph-browsers-symbolic")
+        .keywords(&["virtual desktops", "spaces", "open on output"])
 }

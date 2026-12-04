@@ -5,21 +5,22 @@
 //! setting.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
 
-use crate::model::{Category, Content, Section};
+use crate::model::{self, Category, Content, Place, Section};
 use crate::page::{self, PageContext};
 use crate::search::{self, Entry};
 use crate::store::Store;
 
 pub struct Ui {
-    categories: Vec<&'static Category>,
-    /// Section index of each category.
+    /// Every page, the sidebar's first.
+    places: Vec<Place<'static>>,
+    /// Section index of each category in the sidebar.
     section_of: Vec<usize>,
     sections: &'static [Section],
     /// What search finds, read again as each search starts, since what the engine and the shell
@@ -36,10 +37,15 @@ pub struct Ui {
     result_entries: RefCell<Vec<usize>>,
     search_entry: gtk::SearchEntry,
     content_page: adw::NavigationPage,
+    content_header: adw::HeaderBar,
+    /// Back from a subpage to the page it's on.
+    back: gtk::Button,
     pages: gtk::Stack,
     banner: adw::Banner,
 
     built: RefCell<HashSet<usize>>,
+    /// The tabs of each page that has them, by its index.
+    tab_stacks: RefCell<HashMap<usize, adw::ViewStack>>,
     current: Cell<usize>,
     /// Set while the app selects a sidebar row itself.
     selecting: Cell<bool>,
@@ -50,8 +56,8 @@ pub fn build(
     sections: &'static [Section],
     store: Store,
 ) -> (adw::ApplicationWindow, Rc<Ui>) {
-    let categories: Vec<&'static Category> = sections.iter().flat_map(|s| &s.categories).collect();
-    let section_of = sections
+    let places = model::places(sections);
+    let section_of: Vec<usize> = sections
         .iter()
         .enumerate()
         .flat_map(|(idx, s)| std::iter::repeat_n(idx, s.categories.len()))
@@ -61,7 +67,12 @@ pub fn build(
     let entries = search::index(sections);
 
     let toasts = adw::ToastOverlay::new();
-    let ctx = PageContext::new(store.clone(), toasts.clone());
+    let planned = places
+        .iter()
+        .filter(|place| place.category.is_planned())
+        .map(|place| place.category.id)
+        .collect();
+    let ctx = PageContext::new(store.clone(), toasts.clone(), planned);
 
     // Sidebar.
     let search_entry = gtk::SearchEntry::builder()
@@ -73,8 +84,8 @@ pub fn build(
         .css_classes(["navigation-sidebar"])
         .build();
     let mut category_rows = Vec::new();
-    for category in &categories {
-        let row = sidebar_row(category);
+    for place in &places[..section_of.len()] {
+        let row = sidebar_row(place.category);
         category_list.append(&row);
         category_rows.push(row);
     }
@@ -117,12 +128,19 @@ pub fn build(
         .transition_duration(120)
         .build();
     let banner = adw::Banner::new("");
+    let back = gtk::Button::builder()
+        .icon_name("go-previous-symbolic")
+        .tooltip_text("Back")
+        .visible(false)
+        .build();
+    let content_header = adw::HeaderBar::new();
+    content_header.pack_start(&back);
     let content_toolbar = adw::ToolbarView::new();
-    content_toolbar.add_top_bar(&adw::HeaderBar::new());
+    content_toolbar.add_top_bar(&content_header);
     content_toolbar.add_top_bar(&banner);
     content_toolbar.set_content(Some(&pages));
     let content_page = adw::NavigationPage::builder()
-        .title(categories[0].title)
+        .title(places[0].category.title)
         .tag("content")
         .child(&content_toolbar)
         .build();
@@ -154,7 +172,7 @@ pub fn build(
     window.add_breakpoint(breakpoint);
 
     let ui = Rc::new(Ui {
-        categories,
+        places,
         section_of,
         sections,
         entries: RefCell::new(entries),
@@ -167,9 +185,12 @@ pub fn build(
         result_entries: RefCell::new(Vec::new()),
         search_entry,
         content_page,
+        content_header,
+        back,
         pages,
         banner,
         built: RefCell::new(HashSet::new()),
+        tab_stacks: RefCell::new(HashMap::new()),
         current: Cell::new(0),
         selecting: Cell::new(false),
     });
@@ -252,7 +273,7 @@ fn connect(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
         ui.search_entry.connect_stop_search(move |entry| {
             entry.set_text("");
             if let Some(ui) = ui_weak.upgrade() {
-                ui.category_rows[ui.current.get()].grab_focus();
+                ui.category_rows[ui.top(ui.current.get())].grab_focus();
             }
         });
     }
@@ -284,6 +305,14 @@ fn connect(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
         });
     }
     ui.search_entry.set_key_capture_widget(Some(window));
+    {
+        let ui_weak = Rc::downgrade(ui);
+        ui.back.connect_clicked(move |_| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.go_back();
+            }
+        });
+    }
 
     // Window actions.
     let search = gio::ActionEntry::builder("search")
@@ -309,6 +338,16 @@ fn connect(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
         })
         .build();
     // Opens a page by its id, for links between pages.
+    let back = gio::ActionEntry::builder("back")
+        .activate({
+            let ui_weak = Rc::downgrade(ui);
+            move |_: &adw::ApplicationWindow, _, _| {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.go_back();
+                }
+            }
+        })
+        .build();
     let open_page = gio::ActionEntry::builder("open-page")
         .parameter_type(Some(glib::VariantTy::STRING))
         .activate({
@@ -321,11 +360,12 @@ fn connect(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
             }
         })
         .build();
-    window.add_action_entries([search, reload, open_page]);
+    window.add_action_entries([search, reload, back, open_page]);
     if let Some(app) = window.application() {
         app.set_accels_for_action("win.search", &["<Control>f"]);
         app.set_accels_for_action("win.reload", &["<Control>r"]);
         app.set_accels_for_action("window.close", &["<Control>w"]);
+        app.set_accels_for_action("win.back", &["<Alt>Left"]);
     }
 
     {
@@ -346,7 +386,7 @@ impl Ui {
             Some((id, anchor)) => (id, Some(anchor.to_owned())),
             None => (id, None),
         };
-        match self.categories.iter().position(|c| c.id == id) {
+        match self.places.iter().position(|place| place.category.id == id) {
             Some(idx) => {
                 self.show(idx, anchor);
                 true
@@ -362,38 +402,49 @@ impl Ui {
         self.search_entry.set_position(-1);
     }
 
-    /// Opens a category's page, and flashes the setting at `anchor` if given.
+    /// The sidebar page that the page at `idx` is on, or itself.
+    fn top(&self, mut idx: usize) -> usize {
+        while let Some(parent) = self.places[idx].parent {
+            idx = parent;
+        }
+        idx
+    }
+
+    /// From a subpage back to the page it's on.
+    fn go_back(self: &Rc<Self>) {
+        if let Some(parent) = self.places[self.current.get()].parent {
+            self.show(parent, None);
+        }
+    }
+
+    /// Opens a page, and flashes the setting at `anchor` if given. A tab opens its page on it.
     fn show(self: &Rc<Self>, idx: usize, anchor: Option<String>) {
-        let category = self.categories[idx];
+        let place = self.places[idx];
+        if let (true, Some(parent)) = (place.tab, place.parent) {
+            self.show(parent, anchor);
+            if let Some(stack) = self.tab_stacks.borrow().get(&parent) {
+                stack.set_visible_child_name(place.category.id);
+            }
+            return;
+        }
+
+        let category = place.category;
         if self.built.borrow_mut().insert(idx) {
-            let content = match &category.content {
-                Content::Settings(groups) => page::settings_page(groups, &self.ctx),
-                Content::Custom { build, .. } => build(&self.ctx),
-                Content::Planned => unreachable!("planned pages stay out of the sidebar"),
-            };
-            // What the engine and the shell declare for the page goes after its own, but on the
-            // Engine and Shell pages, which place it themselves.
-            let content = match category.id {
-                id if niri_config::SETTINGS_PAGES.contains(&id)
-                    && !matches!(id, "engine" | "shell") =>
-                {
-                    let column = gtk::Box::new(gtk::Orientation::Vertical, 24);
-                    column.append(&content);
-                    column.append(&crate::pages::placed(&self.ctx, id));
-                    column.upcast()
-                }
-                _ => content,
-            };
-            let content = page::frame(&content);
+            let content = self.build_page(idx);
             self.pages.add_named(&content, Some(category.id));
         }
         self.pages.set_visible_child_name(category.id);
         self.content_page.set_title(category.title);
         self.current.set(idx);
+        // A subpage goes back to its page, rather than to the sidebar as a narrow window's
+        // pages do.
+        let subpage = place.parent.is_some();
+        self.back.set_visible(subpage);
+        self.content_header.set_show_back_button(!subpage);
 
         self.selecting.set(true);
         self.category_list
-            .select_row(Some(&self.category_rows[idx]));
+            .select_row(Some(&self.category_rows[self.top(idx)]));
         self.selecting.set(false);
         self.split.set_show_content(true);
 
@@ -407,6 +458,54 @@ impl Ui {
                     }
                 }
             });
+        }
+    }
+
+    /// A page's widgets, scrolled, for the stack of pages.
+    fn build_page(&self, idx: usize) -> gtk::Widget {
+        let category = self.places[idx].category;
+        match &category.content {
+            Content::Planned => planned_page(category),
+            Content::Tabs(tabs) => {
+                let stack = adw::ViewStack::builder().vexpand(true).build();
+                for tab in tabs {
+                    let content = page::frame(&self.page_content(tab));
+                    stack.add_titled(&content, Some(tab.id), tab.title);
+                }
+                let switcher = adw::InlineViewSwitcher::builder()
+                    .stack(&stack)
+                    .halign(gtk::Align::Center)
+                    .css_classes(["tab-switcher"])
+                    .build();
+                let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                column.append(&switcher);
+                column.append(&stack);
+                self.tab_stacks.borrow_mut().insert(idx, stack);
+                column.upcast()
+            }
+            _ => page::frame(&self.page_content(category)),
+        }
+    }
+
+    /// The groups of a page of settings or one that builds itself.
+    fn page_content(&self, category: &'static Category) -> gtk::Widget {
+        let content = match &category.content {
+            Content::Settings(groups) => page::settings_page(groups, &self.ctx),
+            Content::Custom { build, .. } => build(&self.ctx),
+            Content::Tabs(_) | Content::Planned => unreachable!("built by build_page"),
+        };
+        // What the engine and the shell declare for the page goes after its own, but on the
+        // Engine and Shell pages, which place it themselves.
+        match category.id {
+            id if niri_config::SETTINGS_PAGES.contains(&id)
+                && !matches!(id, "engine" | "shell") =>
+            {
+                let column = gtk::Box::new(gtk::Orientation::Vertical, 24);
+                column.append(&content);
+                column.append(&crate::pages::placed(&self.ctx, id));
+                column.upcast()
+            }
+            _ => content,
         }
     }
 
@@ -431,7 +530,7 @@ impl Ui {
         for hit in hits.iter().take(50) {
             let entry = &entries[hit.entry];
             self.results_list.append(&result_row(
-                self.categories[entry.category],
+                self.places[self.top(entry.category)].category,
                 entry,
                 &hit.positions,
             ));
@@ -464,6 +563,9 @@ fn reveal(widget: &gtk::Widget) {
         if let Some(stack) = parent.downcast_ref::<gtk::Stack>() {
             stack.set_visible_child(&child);
         }
+        if let Some(stack) = parent.downcast_ref::<adw::ViewStack>() {
+            show_tab_of(stack, widget);
+        }
         child = parent;
     }
     let expander = widget
@@ -482,6 +584,30 @@ fn reveal(widget: &gtk::Widget) {
     } else {
         scroll_and_flash(widget);
     }
+}
+
+/// Shows the tab of `stack` that `widget` is on.
+fn show_tab_of(stack: &adw::ViewStack, widget: &gtk::Widget) {
+    let pages = stack.pages();
+    for idx in 0..pages.n_items() {
+        let Some(page) = pages.item(idx).and_downcast::<adw::ViewStackPage>() else {
+            continue;
+        };
+        let child = page.child();
+        if widget.is_ancestor(&child) {
+            stack.set_visible_child(&child);
+        }
+    }
+}
+
+/// A page that isn't in the app yet, saying so.
+fn planned_page(category: &Category) -> gtk::Widget {
+    adw::StatusPage::builder()
+        .icon_name(category.icon)
+        .title(category.title)
+        .description("Planned: this page isn't in the app yet.")
+        .build()
+        .upcast()
 }
 
 fn scroll_and_flash(widget: &gtk::Widget) {
@@ -574,8 +700,13 @@ fn sidebar_row(category: &Category) -> gtk::ListBoxRow {
         &gtk::Label::builder()
             .label(category.title)
             .xalign(0.)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
             .build(),
     );
+    if category.is_planned() {
+        row_box.append(&page::planned_badge());
+    }
     gtk::ListBoxRow::builder().child(&row_box).build()
 }
 

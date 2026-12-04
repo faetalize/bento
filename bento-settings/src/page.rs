@@ -17,14 +17,17 @@ pub struct PageContext {
     pub store: Store,
     pub toasts: adw::ToastOverlay,
     anchors: Rc<RefCell<HashMap<String, gtk::Widget>>>,
+    /// The ids of the pages that aren't in the app yet, so rows that open them can say so.
+    planned: Rc<Vec<&'static str>>,
 }
 
 impl PageContext {
-    pub fn new(store: Store, toasts: adw::ToastOverlay) -> Self {
+    pub fn new(store: Store, toasts: adw::ToastOverlay, planned: Vec<&'static str>) -> Self {
         Self {
             store,
             toasts,
             anchors: Rc::default(),
+            planned: Rc::new(planned),
         }
     }
 
@@ -42,6 +45,15 @@ impl PageContext {
     pub fn toast(&self, title: &str) {
         self.toasts.add_toast(adw::Toast::new(title));
     }
+}
+
+/// The badge on what isn't in the app yet: a page, a row that opens one, or a setting.
+pub fn planned_badge() -> gtk::Label {
+    gtk::Label::builder()
+        .label("Planned")
+        .valign(gtk::Align::Center)
+        .css_classes(["planned-badge", "caption"])
+        .build()
 }
 
 /// Keeps a page's state alive as long as `widget`. Pages hand their state to signal handlers as
@@ -183,6 +195,26 @@ pub fn setting_row_watched(
     };
 
     let (row, show): (adw::PreferencesRow, Box<dyn Fn()>) = match &setting.control {
+        Control::Page { id } => {
+            let row = adw::ActionRow::builder()
+                .title(setting.title)
+                .activatable(true)
+                .action_name("win.open-page")
+                .action_target(&id.to_variant())
+                .build();
+            if ctx.planned.contains(id) {
+                row.add_suffix(&planned_badge());
+            }
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            ctx.anchor(setting.path, &row);
+            return row.upcast();
+        }
+        Control::Planned => {
+            let row = adw::ActionRow::builder().title(setting.title).build();
+            row.add_suffix(&planned_badge());
+            ctx.anchor(setting.path, &row);
+            return row.upcast();
+        }
         Control::Switch { get, inverted, .. } if !setting.children.is_empty() => {
             let row = adw::ExpanderRow::builder()
                 .title(setting.title)

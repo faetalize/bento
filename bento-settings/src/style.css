@@ -35,6 +35,19 @@ statuspage.compact > scrolledwindow > viewport > box {
   padding-bottom: 6px;
 }
 
+/* What isn't in the app yet. */
+.planned-badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px dashed alpha(currentColor, 0.4);
+  color: alpha(currentColor, 0.6);
+  font-weight: bold;
+}
+
+.tab-switcher {
+  margin-top: 12px;
+}
+
 .dialog-content {
   margin: 12px;
 }

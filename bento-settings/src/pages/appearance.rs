@@ -3,7 +3,7 @@ use crate::model::{BoolStyle, Category, Group, Setting};
 pub fn category() -> Category {
     Category::settings("appearance", "Appearance")
         .icon("ph-palette-symbolic")
-        .keywords(&["look", "theme", "colors", "blur", "glass"])
+        .keywords(&["look", "theme", "colors", "cursor"])
         .group(
             Group::custom(super::theme::build)
                 .search_item(
@@ -58,6 +58,74 @@ pub fn category() -> Category {
             "Wallpaper",
             &["background", "picture", "image", "desktop"],
         ))
+        .group(
+            Group::untitled().setting(Setting::page("Blur & Glass", "blur").keywords(&[
+                "frosted",
+                "transparency",
+                "translucency",
+                "background effect",
+            ])),
+        )
+        .group(
+            Group::untitled()
+                .setting(
+                    Setting::switch("App Title Bars", "prefer-no-csd", |c| c.prefer_no_csd)
+                        .inverted()
+                        .keywords(&["csd", "client-side decorations", "header bar"]),
+                )
+                .setting(
+                    Setting::color("Background Color", "layout.background-color", |c| {
+                        c.layout.background_color
+                    })
+                    .keywords(&[
+                        "wallpaper",
+                        "workspace",
+                        "backdrop",
+                        "color",
+                    ]),
+                ),
+        )
+        .group(
+            Group::new("Cursor")
+                .setting(
+                    Setting::text("Theme", "cursor.xcursor-theme", |c| {
+                        c.cursor.xcursor_theme.clone()
+                    })
+                    .keywords(&["xcursor", "pointer"]),
+                )
+                .setting(
+                    Setting::number("Size", "cursor.xcursor-size", |c| {
+                        c.cursor.xcursor_size.into()
+                    })
+                    .range(8., 255., 1.)
+                    .keywords(&["big", "large", "accessibility", "pointer"]),
+                ),
+        )
+        .group(
+            Group::new("Motion").setting(
+                Setting::switch("Animations", "animations", |c| !c.animations.off)
+                    .style(BoolStyle::OnOff)
+                    .keywords(&["reduce motion", "transitions"])
+                    .expands(vec![Setting::number(
+                        "Slowdown",
+                        "animations.slowdown",
+                        |c| c.animations.slowdown,
+                    )
+                    .range(0.1, 4., 0.05)
+                    .digits(2)
+                    .slider()
+                    .format(|x| format!("{x:.2}×"))
+                    .keywords(&["speed", "duration", "slow", "fast"])]),
+            ),
+        )
+        .subpage(blur())
+}
+
+/// Blur and glass, a subpage: their settings and live preview fill a page of their own.
+fn blur() -> Category {
+    Category::settings("blur", "Blur & Glass")
+        .icon("ph-sparkle-symbolic")
+        .keywords(&["glass", "frosted", "transparency", "translucency"])
         .group(
             Group::custom(super::blur::build)
                 .search_item(
@@ -172,41 +240,5 @@ pub fn category() -> Category {
                         "sun",
                     ],
                 ),
-        )
-        .group(
-            Group::untitled()
-                .setting(
-                    Setting::switch("App Title Bars", "prefer-no-csd", |c| c.prefer_no_csd)
-                        .inverted()
-                        .keywords(&["csd", "client-side decorations", "header bar"]),
-                )
-                .setting(
-                    Setting::color("Background Color", "layout.background-color", |c| {
-                        c.layout.background_color
-                    })
-                    .keywords(&[
-                        "wallpaper",
-                        "workspace",
-                        "backdrop",
-                        "color",
-                    ]),
-                ),
-        )
-        .group(
-            Group::new("Motion").setting(
-                Setting::switch("Animations", "animations", |c| !c.animations.off)
-                    .style(BoolStyle::OnOff)
-                    .keywords(&["reduce motion", "transitions"])
-                    .expands(vec![Setting::number(
-                        "Slowdown",
-                        "animations.slowdown",
-                        |c| c.animations.slowdown,
-                    )
-                    .range(0.1, 4., 0.05)
-                    .digits(2)
-                    .slider()
-                    .format(|x| format!("{x:.2}×"))
-                    .keywords(&["speed", "duration", "slow", "fast"])]),
-            ),
         )
 }
