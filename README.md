@@ -396,6 +396,8 @@ unix {
 
 A component that makes its own surfaces, like the launcher, is only shown or hidden.
 
+Settings → Shell → Components does the same: it lists the components the running shell places, each with a switch to show or hide it and, with more than one monitor, the monitors it shows on. It lists what the shell's own file places, and what bento's shells do, which a shell of yours can start from; the widgets everything is built of, `bento:modules/ui`'s, aren't listed, though `placed` can still place them.
+
 `bento msg shell` prints the running shell's settings and actions.
 
 A call the shell spends more than 200 ms of CPU time on, like a script stuck in a loop, is cut off, and bento starts the shell over, since the call left it half-way through; time a busy machine keeps bento waiting doesn't count. `reload-shell`, on <kbd>Mod</kbd><kbd>Shift</kbd><kbd>Escape</kbd>, starts it over when you ask, and lets go of the keyboard should the shell ever keep it; it's `bento msg action reload-shell` from a terminal.

@@ -48,6 +48,8 @@ pub struct Sources {
     pub stock: Option<PathBuf>,
     /// The files read from disk, for the shell to be loaded again when one changes.
     pub read: std::cell::RefCell<Vec<PathBuf>>,
+    /// The shell's own file, by its name, whose JSX says which modules' components it places.
+    pub entry: std::cell::RefCell<Option<String>>,
 }
 
 impl Sources {
@@ -55,6 +57,7 @@ impl Sources {
         Self {
             stock: stock.map(Path::to_path_buf),
             read: std::cell::RefCell::default(),
+            entry: std::cell::RefCell::default(),
         }
     }
 
@@ -93,6 +96,8 @@ impl Sources {
             "bento" | "bento/jsx-runtime" => return stock("runtime/bento"),
             // A module's own exports, which bento's compiler hands to the runtime.
             "bento:self" => return Ok(String::from(base)),
+            // What the shell's own files make components with.
+            "bento:placing" => return stock("runtime/placing"),
             _ => (),
         }
         if let Some(rest) = name.strip_prefix("bento:") {
@@ -159,7 +164,11 @@ impl Sources {
     /// Module `name` as JavaScript, compiled from TSX, JSX or TypeScript.
     pub fn load(&self, name: &str) -> anyhow::Result<String> {
         let source = self.read(name)?;
-        compile(name, &source).with_context(|| format!("error compiling {name}"))
+        // The shell's own file and bento's shells, which a shell of one's own can start from,
+        // place modules' components.
+        let placing = self.entry.borrow().as_deref() == Some(name)
+            || name.starts_with(&format!("{STOCK_PREFIX}shells/"));
+        compile_as(name, &source, placing).with_context(|| format!("error compiling {name}"))
     }
 }
 
@@ -225,6 +234,12 @@ const PLACEABLE: &str = "\nimport * as __bentoExports from \"bento:self\";\n\
 /// Compiles the script `name` to JavaScript: its JSX with Solid's compiler for bento's renderer,
 /// then its TypeScript taken out.
 pub fn compile(name: &str, source: &str) -> anyhow::Result<String> {
+    compile_as(name, source, false)
+}
+
+/// Compiles the script `name`, as [`compile`]; with `placing`, the modules' components its JSX
+/// shows are the shell's placements, which bento's settings list.
+pub fn compile_as(name: &str, source: &str, placing: bool) -> anyhow::Result<String> {
     let ext = Path::new(name)
         .extension()
         .and_then(|ext| ext.to_str())
@@ -238,7 +253,7 @@ pub fn compile(name: &str, source: &str) -> anyhow::Result<String> {
     let code = if jsx {
         let options = solidjs_compiler::CompileOptions {
             filename: Some(String::from(name)),
-            module_name: String::from("bento"),
+            module_name: String::from(if placing { "bento:placing" } else { "bento" }),
             generate: solidjs_compiler::Generate::Universal,
             ..Default::default()
         };

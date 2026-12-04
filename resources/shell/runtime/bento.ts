@@ -368,6 +368,27 @@ function placedComponent(Comp: any, props: any) {
   });
 }
 
+/** The components the shell places itself, as it's said them, and those of them on a monitor. */
+const placing = new Set<string>();
+const placingOnMonitor = new Set<string>();
+
+/** What the shell's own files make components with: as any file does, and a module's component
+ * there is one of the shell's placements, which bento's settings list. `bento:modules/ui`'s are
+ * what everything is built of, like islands and dividers, rather than something to place, so
+ * they're left out of the list, though the settings file can still place them. */
+export function __placingComponent(Comp: any, props: any) {
+  const key = placeable.get(Comp);
+  if (key !== undefined && !key.startsWith("ui.")) {
+    const onMonitor = (useContext(OutputContext) ?? null) !== null;
+    if (!placing.has(key) || (onMonitor && !placingOnMonitor.has(key))) {
+      placing.add(key);
+      if (onMonitor) placingOnMonitor.add(key);
+      native.placing?.(key, onMonitor);
+    }
+  }
+  return placedComponent(Comp, props);
+}
+
 export function useModule(
   module: { name: string },
   meta: { settings?: Record<string, any>; actions?: Record<string, any> },

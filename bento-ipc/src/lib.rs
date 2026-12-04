@@ -266,6 +266,22 @@ pub struct Shell {
     /// What the settings file sets that nothing running declares, as `name` for a whole block or
     /// `name.setting`. It stays in the file, for a shell that declares it.
     pub unused: Vec<String>,
+    /// The modules' components that the shell places itself, in the order it first showed them:
+    /// what its `placed` setting shows on some monitors, or hides. Empty from a bento that doesn't
+    /// say.
+    #[serde(default)]
+    pub components: Vec<ShellComponent>,
+}
+
+/// A module's component that the shell places.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellComponent {
+    /// By its module and its name, like `loadouts.LoadoutPill`.
+    pub name: String,
+    /// Whether it's on a monitor, so that it can be kept to some. One placed outside the shell's
+    /// surfaces, like a launcher that makes its own, is only shown or hidden.
+    pub on_monitor: bool,
 }
 
 /// An action a module of the shell, or the shell, declares.

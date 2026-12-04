@@ -26,6 +26,15 @@ pub fn version() -> Result<String, String> {
     }
 }
 
+pub fn monitors() -> Result<Vec<bento_ipc::Monitor>, String> {
+    match request(Request::Get {
+        what: Get::Monitors,
+    })? {
+        Response::Monitors(monitors) => Ok(monitors),
+        _ => Err(String::from("bento sent an unexpected reply")),
+    }
+}
+
 pub fn shell() -> Result<bento_ipc::Shell, String> {
     match request(Request::Get { what: Get::Shell })? {
         Response::Shell(shell) => Ok(shell),

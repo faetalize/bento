@@ -474,6 +474,21 @@ impl SceneHost {
                 .map(|(module, action)| bento_ipc::ShellAction { module, action })
                 .collect(),
             unused,
+            components: self
+                .shell
+                .as_ref()
+                .map(|shell| {
+                    let components = shell.components.borrow();
+                    let components =
+                        components
+                            .iter()
+                            .map(|(name, on_monitor)| bento_ipc::ShellComponent {
+                                name: name.clone(),
+                                on_monitor: *on_monitor,
+                            });
+                    components.collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -3817,6 +3832,55 @@ mod tests {
         settle(&mut host, &mut now);
         assert!(shows(&host, "DP-1", pill));
         assert!(minimap(&host) > 0, "the minimap is back");
+    }
+
+    #[test]
+    fn bentos_settings_hear_which_components_the_shell_places() {
+        let (host, _) = loaded(serde_json::json!({ "gaps": 8 }));
+        let info = host.ipc_info(bento_ipc::ShellSource::BuiltIn {
+            name: String::from("unix"),
+        });
+        let components: Vec<String> = info.components.iter().map(|c| c.name.clone()).collect();
+        for placed in [
+            "workspaces.Workspaces",
+            "workspaces.Minimap",
+            "loadouts.LoadoutPill",
+            "clock.ClockIsland",
+            "control-center.StatusIsland",
+        ] {
+            assert!(
+                components.iter().any(|c| c == placed),
+                "{placed}: {components:?}"
+            );
+        }
+        // Not the widgets everything is built of, nor what modules make inside themselves.
+        assert!(
+            components.iter().all(|c| !c.starts_with("ui.")),
+            "{components:?}"
+        );
+        assert!(
+            !components
+                .iter()
+                .any(|c| c == "control-center.ControlCenter"),
+            "{components:?}"
+        );
+        // And the shell's own block has the setting they're placed with.
+        let unix = info
+            .settings
+            .iter()
+            .find(|block| block.name == "unix")
+            .unwrap();
+        assert!(unix.settings.iter().any(|s| s.name == "placed"));
+        // The launcher makes its own surface, so it's only shown or hidden.
+        let on_monitor = |name: &str| {
+            info.components
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap()
+                .on_monitor
+        };
+        assert!(on_monitor("loadouts.LoadoutPill"));
+        assert!(!on_monitor("launcher.Launcher"));
     }
 
     #[test]

@@ -133,6 +133,11 @@ fn refresh(view: &Rc<View>) {
             let settings = crate::pages::placed(&view.ctx, "shell");
             view.ctx.anchor("shell.settings", &settings);
             view.column.append(&settings);
+            // Where it shows each of its parts.
+            if let Some(components) = super::placements::group(&view.ctx, shell) {
+                view.ctx.anchor("shell.components", &components);
+                view.column.append(&components);
+            }
             if !shell.unused.is_empty() {
                 view.column.append(&problem_group(
                     "Not Used",
