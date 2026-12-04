@@ -476,7 +476,6 @@ fn variable_row(view: &Rc<View>, variable: &Variable) -> adw::ExpanderRow {
         .subtitle(&subtitle)
         .subtitle_lines(1)
         .expanded(view.expanded.borrow().contains(&variable.name))
-        .css_classes(["environment-variable"])
         .build();
     // An expander row puts each suffix before the ones added earlier.
     for entry in variable.entries.iter().rev() {
@@ -502,7 +501,6 @@ fn variable_row(view: &Rc<View>, variable: &Variable) -> adw::ExpanderRow {
             .use_markup(false)
             .title(shown(entry))
             .activatable(true)
-            .css_classes(["environment-value"])
             .build();
         value.add_prefix(&tag(source_name(&entry.source)));
         match entry.source {
