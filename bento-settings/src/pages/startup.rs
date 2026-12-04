@@ -519,7 +519,7 @@ fn remove_button(tooltip: &str) -> gtk::Button {
 fn apps_group(view: &Rc<View>) -> gtk::Widget {
     let group = adw::PreferencesGroup::builder()
         .title("Startup Apps")
-        .description("Started with bento, each the way its subtitle says.")
+        .description("Apps and commands that start when you log in.")
         .build();
     view.ctx.anchor("startup.apps", &group);
 
