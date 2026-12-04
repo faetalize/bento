@@ -138,13 +138,14 @@ fn refresh(view: &Rc<View>) {
                 view.ctx.anchor("shell.components", &components);
                 view.column.append(&components);
             }
-            if !shell.unused.is_empty() {
+            let unused = unknown(&shell.unused, &bentos_own());
+            if !unused.is_empty() {
                 view.column.append(&problem_group(
                     "Not Used",
                     &format!(
-                        "The settings file sets what this shell doesn't use. It stays in the \
-                         file, for a shell that does: {}",
-                        shell.unused.join(", ")
+                        "The settings file sets what nothing in bento has, which may be a typo. \
+                         It stays in the file: {}",
+                        unused.join(", ")
                     ),
                 ));
             }
@@ -154,6 +155,34 @@ fn refresh(view: &Rc<View>) {
             .append(&problem_group("Couldn't Get the Shell's Settings", err)),
     }
     view.shown.replace(Some(shape));
+}
+
+/// The names of bento's own modules and shells, which blocks of the settings file go by, from the
+/// copy of them bento keeps for editors.
+fn bentos_own() -> Vec<String> {
+    let dir = glib::user_data_dir().join("bento/shell");
+    ["modules", "shells"]
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(dir.join(folder)).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
+        .collect()
+}
+
+/// What of `unused` nothing in bento has: a whole block of one of bento's own modules or shells
+/// is another shell's, like the taskbar's pins under the unix shell, kept for when that shell runs.
+/// What a block that's in use sets and doesn't use, like a misspelled setting, still counts.
+fn unknown(unused: &[String], own: &[String]) -> Vec<String> {
+    unused
+        .iter()
+        .filter(|name| name.contains('.') || !own.contains(name))
+        .cloned()
+        .collect()
 }
 
 /// How many actions the shell and its modules have and how many have a bind, or nothing when
@@ -463,4 +492,21 @@ fn problem_group(title: &str, text: &str) -> adw::PreferencesGroup {
         .build();
     group.add(&row);
     group
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_nothing_in_bento_has_is_not_used() {
+        let own = [String::from("taskbar"), String::from("windows")];
+        let unused = [
+            String::from("taskbar"),
+            String::from("windows"),
+            String::from("loadout"),
+            String::from("loadouts.pined"),
+        ];
+        assert_eq!(unknown(&unused, &own), ["loadout", "loadouts.pined"]);
+    }
 }
