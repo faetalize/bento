@@ -3796,6 +3796,8 @@ impl<W: LayoutElement> Layout<W> {
                     .unwrap();
                 ws.set_fullscreen(window, false);
                 ws.set_maximized(window, false);
+                // The engine's window is unfullscreened by the engine, once it hears of it.
+                self.flush_engine();
 
                 let RemovedTile { mut tile, .. } = self
                     .remove_window_inner(window, Transaction::new())

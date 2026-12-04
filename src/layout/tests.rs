@@ -3214,3 +3214,40 @@ proptest! {
         check_ops_with_options(options, ops);
     }
 }
+
+#[test]
+fn interactive_move_of_a_fullscreen_window_maximized_to_edges() {
+    let ops = [
+        Op::AddWindow {
+            params: TestWindowParams {
+                bbox: Rectangle::from_size(Size::from((1, 1))),
+                ..TestWindowParams::new(1)
+            },
+        },
+        Op::AddScaledOutput {
+            id: 3,
+            scale: 1.,
+            layout_config: None,
+        },
+        Op::InteractiveMoveBegin {
+            window: 1,
+            output_idx: 3,
+            px: 0.,
+            py: 0.,
+        },
+        Op::ToggleWindowFloating { id: None },
+        Op::AddOutput(1),
+        Op::FocusOutput(2),
+        Op::FullscreenWindow(1),
+        Op::FocusFloating,
+        Op::MaximizeWindowToEdges { id: None },
+        Op::InteractiveMoveUpdate {
+            window: 1,
+            output_idx: 3,
+            px: 0.,
+            py: 0.,
+        },
+    ];
+
+    check_ops(ops);
+}
