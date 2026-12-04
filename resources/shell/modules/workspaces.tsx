@@ -2,7 +2,7 @@
 // minimap of the one on screen, in a pill.
 
 import { action, outputSize, useOutput, windows, workspaces, type Workspace } from "bento";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { openMenu, type MenuItem } from "bento:modules/menu";
 import { ACTIVE, ISLAND } from "bento:modules/ui";
 import { canEditWorkspaces, openWorkspaceEditor } from "bento:modules/workspace-editor";
@@ -86,6 +86,12 @@ function beside(tiles: any[], side: number) {
     .sort((a, b) => Math.abs(a.y - active.y) - Math.abs(b.y - active.y))[0];
 }
 
+/** Runs `run` as what holds it goes. */
+function WhenGone(props: { run: () => void }) {
+  onCleanup(() => props.run());
+  return null;
+}
+
 /** The tile in `tiles` nearest to the point `x`, `y` on the workspace. */
 function nearest(tiles: any[], x: number, y: number) {
   const away = (tile: any) =>
@@ -99,7 +105,9 @@ function nearest(tiles: any[], x: number, y: number) {
 /** The output's workspace as a track in a pill: its tiles where they sit, with the part the view
  * shows marked, and the focused one lit. The whole height of the island over the pill takes the
  * pointer, so it's scrolled and clicked without aiming: scrolling moves the focus along the
- * columns, and a click focuses the window nearest to it. Without tiles it takes no room. */
+ * columns, and a click focuses the window nearest to it. Without tiles it takes no room, and with
+ * every tile on screen, nothing being past the view to show, it goes too, once the pointer isn't
+ * on it, so that it never goes from under a scroll. */
 export function Minimap() {
   const output = useOutput();
   const tiles = createMemo(() => {
@@ -125,9 +133,22 @@ export function Minimap() {
     return { start, tall, wide, viewWidth, width: (end - start) * wide };
   });
   const [hovered, setHovered] = createSignal(false);
+  // Whether every tile is in the view, as far as a pixel's rounding.
+  const fits = () => {
+    const view = outputSize(output);
+    return (
+      !!view &&
+      tiles().every(
+        (tile) => tile.x >= -0.5 && tile.x + tile.w <= view.width + 0.5
+          && tile.y >= -0.5 && tile.y + tile.h <= view.height + 0.5,
+      )
+    );
+  };
   let scrolled = 0;
   return (
-    <Show when={shape()}>
+    <Show when={shape() && (!fits() || hovered())}>
+      {/* Gone, it doesn't keep the pointer it had, which it won't hear leave. */}
+      <WhenGone run={() => setHovered(false)} />
       {/* What takes the pointer: the island's whole height over the pill. */}
       <box
         style={{

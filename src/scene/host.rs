@@ -3619,6 +3619,26 @@ mod tests {
         assert_eq!(runs(&host), vec![Action::FocusWindow(2)]);
         click(&mut host, "DP-1", above);
         assert_eq!(runs(&host), vec![Action::FocusWindow(3)]);
+
+        // With every tile on screen there's nothing past the view to show, so it goes, but not
+        // from under the pointer: once the pointer leaves it.
+        host.set_windows(serde_json::json!([
+            window(1, 0., true),
+            window(2, 960., false)
+        ]));
+        settle(&mut host, &mut now);
+        assert_eq!(shapes(&host).len(), 3, "kept under the pointer");
+        host.pointer_moved(None);
+        settle(&mut host, &mut now);
+        assert!(shapes(&host).is_empty(), "{:?}", shapes(&host));
+
+        // A tile off the view brings it back.
+        host.set_windows(serde_json::json!([
+            window(1, 0., true),
+            window(2, 1500., false)
+        ]));
+        settle(&mut host, &mut now);
+        assert_eq!(shapes(&host).len(), 3);
     }
 
     #[test]
@@ -3766,11 +3786,14 @@ mod tests {
             (String::from("DP-2"), (1920., 1080.)),
         ];
         host.ensure_loaded(&outputs, None, UNIX, None, serde_json::json!({ "gaps": 8 }));
-        let window = serde_json::json!({
-            "id": 1, "workspace": 7, "output": "DP-1", "active": true, "floating": false,
-            "rect": { "x": 0, "y": 0, "width": 960, "height": 1080 },
-        });
-        host.set_windows(serde_json::json!([window]));
+        // One past the view, for the minimap to have something to show.
+        let window = |id: u64, x: f64| {
+            serde_json::json!({
+                "id": id, "workspace": 7, "output": "DP-1", "active": id == 1, "floating": false,
+                "rect": { "x": x, "y": 0, "width": 960, "height": 1080 },
+            })
+        };
+        host.set_windows(serde_json::json!([window(1, 0.), window(2, 1500.)]));
         settle(&mut host, &mut now);
 
         // The loadouts' pill on DP-2 alone; the workspaces everywhere, but not their minimap.
