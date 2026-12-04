@@ -469,7 +469,12 @@ impl Ui {
             Content::Tabs(tabs) => {
                 let stack = adw::ViewStack::builder().vexpand(true).build();
                 for tab in tabs {
-                    let content = page::frame(&self.page_content(tab));
+                    let content = match &tab.content {
+                        Content::Planned => planned_page(tab),
+                        // Tabs of tabs aren't a thing: say so rather than fail to open the page.
+                        Content::Tabs(_) => planned_page(tab),
+                        _ => page::frame(&self.page_content(tab)),
+                    };
                     stack.add_titled(&content, Some(tab.id), tab.title);
                 }
                 let switcher = adw::InlineViewSwitcher::builder()

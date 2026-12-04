@@ -496,6 +496,16 @@ impl Setting {
         self
     }
 
+    /// Where search jumps to for it: its row's name among every page's.
+    pub fn anchor(&self) -> String {
+        match self.control {
+            // A page's id can be a setting's path too, like `blur`, the Blur & Glass page and the
+            // switch on it.
+            Control::Page { id } => format!("page:{id}"),
+            _ => self.path.to_owned(),
+        }
+    }
+
     pub fn path_parts(&self) -> Vec<&'static str> {
         kdl::split(self.path)
     }
@@ -583,5 +593,19 @@ pub fn color_to_hex(color: Color) -> String {
         format!("#{r:02x}{g:02x}{b:02x}")
     } else {
         format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_to_a_page_doesnt_share_its_anchor_with_a_setting_of_the_same_name() {
+        // Blur & Glass is the page `blur`, and blur's switch on it is the setting `blur`: search
+        // going to one mustn't land on the other.
+        let link = Setting::page("Blur & Glass", "blur");
+        let switch = Setting::switch("Blur", "blur", |_| false);
+        assert_ne!(link.anchor(), switch.anchor());
     }
 }

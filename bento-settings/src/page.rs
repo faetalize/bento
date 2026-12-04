@@ -196,7 +196,9 @@ pub fn setting_row_watched(
 
     let (row, show): (adw::PreferencesRow, Box<dyn Fn()>) = match &setting.control {
         Control::Page { id } => {
+            // Titles are plain text, not markup, which an `&` breaks.
             let row = adw::ActionRow::builder()
+                .use_markup(false)
                 .title(setting.title)
                 .activatable(true)
                 .action_name("win.open-page")
@@ -206,13 +208,16 @@ pub fn setting_row_watched(
                 row.add_suffix(&planned_badge());
             }
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            ctx.anchor(setting.path, &row);
+            ctx.anchor(&setting.anchor(), &row);
             return row.upcast();
         }
         Control::Planned => {
-            let row = adw::ActionRow::builder().title(setting.title).build();
+            let row = adw::ActionRow::builder()
+                .use_markup(false)
+                .title(setting.title)
+                .build();
             row.add_suffix(&planned_badge());
-            ctx.anchor(setting.path, &row);
+            ctx.anchor(&setting.anchor(), &row);
             return row.upcast();
         }
         Control::Switch { get, inverted, .. } if !setting.children.is_empty() => {
@@ -356,7 +361,7 @@ pub fn setting_row_watched(
             (row.upcast(), Box::new(show))
         }
     };
-    ctx.anchor(setting.path, &row);
+    ctx.anchor(&setting.anchor(), &row);
 
     let refresh = move || {
         // A change still on its way to the config would be undone by showing the old value.

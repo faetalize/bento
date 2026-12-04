@@ -80,7 +80,7 @@ fn index_setting(entries: &mut Vec<Entry>, category: usize, context: &str, setti
     keywords.push(setting.path.replace('.', " "));
     entries.push(Entry {
         category,
-        anchor: Some(setting.path.to_owned()),
+        anchor: Some(setting.anchor()),
         title: setting.title.to_owned(),
         context: context.to_owned(),
         keywords,

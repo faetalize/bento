@@ -495,6 +495,15 @@ impl Document {
         self.edit_found(found, name, f);
     }
 
+    /// The name and first string argument of each top-level node, in order, like `include` and
+    /// the file it names.
+    pub fn heads(&self) -> Vec<(String, Option<String>)> {
+        self.nodes()
+            .into_iter()
+            .map(|node| (node.name, node.arg))
+            .collect()
+    }
+
     /// The contents of the first top-level `name` block whose argument `matches`, as a document
     /// of its own, like the `output "DP-2"` that bento uses for a monitor: where several match,
     /// bento uses the first.
@@ -565,10 +574,17 @@ impl Document {
             }
             Some(node) => {
                 let outer = indent_at(&self.text, node.start).to_owned();
-                // Indented like its children are, with tabs if they have them.
+                // Indented like its children are, with tabs if they have them, when they're on
+                // lines of their own.
                 let indent = match node.children.first() {
-                    Some(child) => indent_at(&self.text, child.start).to_owned(),
-                    None => format!("{outer}    "),
+                    Some(child)
+                        if self.text[line_start(&self.text, child.start)..child.start]
+                            .trim()
+                            .is_empty() =>
+                    {
+                        indent_at(&self.text, child.start).to_owned()
+                    }
+                    _ => format!("{outer}    "),
                 };
                 let body = indented(contents, &indent);
                 match node.braces {
@@ -1195,6 +1211,22 @@ mod tests {
             )
         });
         assert_eq!(out.trim(), "");
+
+        // A block on one line has its contents indented on lines of their own.
+        let out = edit("output \"DP-1\" { scale 1; }\n", |doc| {
+            doc.edit_named_block(
+                "output",
+                |name| name == "DP-1",
+                "DP-1",
+                |block| {
+                    block.set(&["transform"], vec![Value::Str(String::from("90"))]);
+                },
+            )
+        });
+        assert_eq!(
+            out,
+            "output \"DP-1\" {\n    scale 1;\n\n    transform \"90\"\n}\n"
+        );
 
         // A node without a block gets one.
         let out = edit("output \"DP-1\"\n", |doc| {

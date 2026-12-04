@@ -7,6 +7,7 @@
 //! show, asks to be kept, and goes back to what it was if it isn't within a few seconds.
 
 use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,6 +21,7 @@ use niri_ipc::Transform;
 use crate::kdl::{Document, Value};
 use crate::model::Category;
 use crate::page::{self, PageContext};
+use crate::store::File;
 
 /// How long a change that asks to be kept waits before going back.
 const KEEP_SECONDS: u32 = 20;
@@ -114,6 +116,29 @@ struct Display {
     scale: f64,
     transform: Transform,
     focus_at_startup: bool,
+    /// The mode the config asks of it, for one that's off, by its place in `modes`.
+    configured_mode: Option<usize>,
+    /// What a new `output` block for it is called.
+    block_arg: String,
+    /// Whether its block is told apart by its connector alone, rather than the way bento does.
+    by_connector: bool,
+}
+
+/// Tells the `output` block of a display from the others.
+#[derive(Clone)]
+struct Matcher {
+    name: OutputName,
+    by_connector: bool,
+}
+
+impl Matcher {
+    fn matches(&self, block: &str) -> bool {
+        if self.by_connector {
+            block.eq_ignore_ascii_case(&self.name.connector)
+        } else {
+            self.name.matches(block)
+        }
+    }
 }
 
 impl Display {
@@ -143,7 +168,13 @@ impl Display {
             scale: monitor.scale.unwrap_or(1.),
             transform: monitor.transform.unwrap_or(Transform::Normal),
             focus_at_startup: false,
+            configured_mode: None,
+            block_arg: String::new(),
+            by_connector: false,
         };
+        display.block_arg = display
+            .output_name()
+            .format_make_model_serial_or_connector();
         if let Some(output) = config.outputs.find(&display.output_name()) {
             display.vrr = if output.is_vrr_on_demand() {
                 Vrr::OnDemand
@@ -157,6 +188,10 @@ impl Display {
                 // Off: what the config asks of it, which shows when it's turned on.
                 display.scale = output.scale.map_or(1., |scale| scale.0);
                 display.transform = output.transform;
+                display.configured_mode = output.mode.and_then(|mode| {
+                    let mode = mode.mode;
+                    configured_mode(&display.modes, (mode.width, mode.height), mode.refresh)
+                });
             }
         }
         display
@@ -204,12 +239,40 @@ impl Display {
         }
     }
 
+    fn matcher(&self) -> Matcher {
+        Matcher {
+            name: self.output_name(),
+            by_connector: self.by_connector,
+        }
+    }
+
     /// The mode it shows, or would show when it's on.
     fn mode(&self) -> Option<Mode> {
         self.current_mode
+            .or(self.configured_mode)
             .and_then(|idx| self.modes.get(idx).copied())
             .or_else(|| self.modes.iter().find(|mode| mode.preferred).copied())
             .or_else(|| self.modes.first().copied())
+    }
+}
+
+/// The place in `modes` of the mode at `size` the config asks for: the one nearest `refresh`, in
+/// hertz, or the fastest without one, as bento picks it.
+fn configured_mode(modes: &[Mode], size: (u16, u16), refresh: Option<f64>) -> Option<usize> {
+    let at_size = modes
+        .iter()
+        .enumerate()
+        .filter(|(_, mode)| (mode.width, mode.height) == size);
+    match refresh {
+        Some(hz) => at_size
+            .min_by(|(_, a), (_, b)| {
+                let off = |mode: &Mode| (f64::from(mode.refresh_rate) / 1000. - hz).abs();
+                off(a).total_cmp(&off(b))
+            })
+            .map(|(idx, _)| idx),
+        None => at_size
+            .max_by_key(|(_, mode)| mode.refresh_rate)
+            .map(|(idx, _)| idx),
     }
 }
 
@@ -374,7 +437,8 @@ fn build(ctx: &PageContext) -> gtk::Widget {
         ctx.store.subscribe(move || {
             let weak = weak.clone();
             glib::timeout_add_local_once(Duration::from_millis(600), move || {
-                if let Some(view) = weak.upgrade() {
+                // Asking bento is for the page showing, not for changes made on other pages.
+                if let Some(view) = weak.upgrade().filter(|view| view.column.is_mapped()) {
                     refresh(&view, false);
                 }
             });
@@ -406,6 +470,7 @@ fn read(ctx: &PageContext) -> Result<Vec<Display>, String> {
         .into_iter()
         .map(|monitor| Display::new(monitor, &config))
         .collect();
+    name_blocks(&mut displays);
     // Left to right, then top to bottom, as the arrangement shows them, and those that are off
     // after.
     displays.sort_by(|a, b| match (a.rect, b.rect) {
@@ -451,16 +516,26 @@ fn refresh(view: &Rc<View>, force: bool) {
     view.selected
         .replace(Some(displays[selected].connector.clone()));
 
+    let mut arranged = false;
     if displays.len() > 1 {
         let on: Vec<&Display> = displays.iter().filter(|d| d.enabled()).collect();
         if on.len() > 1 {
             view.column.append(&arrangement(view, &displays, selected));
+            arranged = true;
         }
         view.column.append(&picker(view, &displays, selected));
         view.column.append(&startup_group(view, &displays));
     }
-    view.column
-        .append(&display_group(view, &displays, selected));
+    let group = display_group(view, &displays, selected);
+    // Search offers these whatever the displays, so without them it goes to the display's
+    // settings, not to rows that are gone.
+    if !arranged {
+        view.ctx.anchor("displays.arrangement", &group);
+    }
+    if displays.len() < 2 {
+        view.ctx.anchor("displays.focused-at-startup", &group);
+    }
+    view.column.append(&group);
     view.column.append(&advanced_group());
 }
 
@@ -484,16 +559,93 @@ fn edit(
     what: &str,
     f: impl FnOnce(&mut Document) + Send + 'static,
 ) {
-    let name = display.output_name();
-    // A block of its own goes by make, model and serial where the monitor gives them, so it
-    // follows the monitor to another port.
-    let arg = name.format_make_model_serial_or_connector();
-    ctx.store.edit(
-        &format!("output.{}.{what}", display.connector),
-        move |doc| {
-            doc.edit_named_block("output", |n| name.matches(n), &arg, f);
-        },
-    );
+    edit_file(ctx, display, what, move |doc, matcher, arg| {
+        doc.edit_named_block("output", |n| matcher.matches(n), arg, f);
+    });
+}
+
+/// Names each display's `output` block. A new block goes by make, model and serial where the
+/// display gives them, so it follows the display to another port. Two displays that give the
+/// same ones, like identical monitors without serials, would share it, so they go by their
+/// connectors instead.
+fn name_blocks(displays: &mut [Display]) {
+    let names: Vec<String> = displays
+        .iter()
+        .map(|display| {
+            display
+                .output_name()
+                .format_make_model_serial_or_connector()
+        })
+        .collect();
+    for (idx, display) in displays.iter_mut().enumerate() {
+        let shared = names
+            .iter()
+            .enumerate()
+            .any(|(other, name)| other != idx && *name == names[idx]);
+        display.by_connector = shared;
+        display.block_arg = if shared {
+            display.connector.clone()
+        } else {
+            names[idx].clone()
+        };
+    }
+}
+
+/// The file with the `output` block bento uses for the display `matcher` tells, in a config at
+/// `main`: the config itself if no file has one.
+fn output_file(main: &Path, matcher: &Matcher) -> PathBuf {
+    output_file_in(main, matcher, 0).unwrap_or_else(|| main.to_owned())
+}
+
+/// The file with the first `output` block `matcher` takes, in `file` or the files it includes,
+/// read in the order bento reads them.
+fn output_file_in(file: &Path, matcher: &Matcher, depth: u32) -> Option<PathBuf> {
+    // As deep as bento follows includes.
+    if depth > 10 {
+        return None;
+    }
+    let doc = Document::parse(std::fs::read_to_string(file).ok()?).ok()?;
+    for (name, arg) in doc.heads() {
+        match (name.as_str(), arg) {
+            ("output", Some(arg)) if matcher.matches(&arg) => return Some(file.to_owned()),
+            ("include", Some(arg)) => {
+                let included = include_path(file, &arg);
+                if let Some(found) = output_file_in(&included, matcher, depth + 1) {
+                    return Some(found);
+                }
+            }
+            _ => (),
+        }
+    }
+    None
+}
+
+/// The file an `include` in `from` names: from the home folder for `~`, or from `from`'s folder.
+fn include_path(from: &Path, name: &str) -> PathBuf {
+    match Path::new(name).strip_prefix("~") {
+        Ok(rest) => glib::home_dir().join(rest),
+        Err(_) => from.parent().unwrap_or(Path::new("")).join(name),
+    }
+}
+
+/// Changes the file with the display's `output` block: `f` gets the file, how to tell the block,
+/// and what a new one is called. `what` names the change, so a newer change of the same thing
+/// replaces one not saved yet.
+fn edit_file(
+    ctx: &PageContext,
+    display: &Display,
+    what: &str,
+    f: impl FnOnce(&mut Document, &Matcher, &str) + Send + 'static,
+) {
+    let matcher = display.matcher();
+    let arg = display.block_arg.clone();
+    let key = format!("output.{}.{what}", display.connector);
+    let edit = move |doc: &mut Document| f(doc, &matcher, &arg);
+    let main = ctx.store.config_path().to_owned();
+    match output_file(&main, &display.matcher()) {
+        file if file == main => ctx.store.edit(&key, edit),
+        file => ctx.store.edit_in(File::Included(file), &key, edit),
+    }
 }
 
 /// Makes a change that could leave a monitor unusable, then asks to keep it. If it isn't kept
@@ -512,14 +664,10 @@ fn edit_and_ask(
     let before: Arc<Mutex<Option<Option<String>>>> = Arc::default();
     {
         let before = before.clone();
-        let name = display.output_name();
-        view.ctx.store.edit(
-            &format!("output.{}.before", display.connector),
-            move |doc| {
-                let block = doc.named_block("output", |n| name.matches(n));
-                *before.lock().unwrap() = Some(block.map(|block| block.text().to_owned()));
-            },
-        );
+        edit_file(&view.ctx, display, "before", move |doc, matcher, _| {
+            let block = doc.named_block("output", |n| matcher.matches(n));
+            *before.lock().unwrap() = Some(block.map(|block| block.text().to_owned()));
+        });
     }
     edit(&view.ctx, display, what, f);
 
@@ -561,29 +709,24 @@ fn edit_and_ask(
             return;
         }
         let before = before.clone();
-        let name = display.output_name();
-        let arg = name.format_make_model_serial_or_connector();
-        view.ctx.store.edit(
-            &format!("output.{}.revert", display.connector),
-            move |doc| {
-                let Some(old) = before.lock().unwrap().clone() else {
-                    return;
-                };
-                let Ok(old) = Document::parse(old.unwrap_or_default()) else {
-                    return;
-                };
-                doc.edit_named_block(
-                    "output",
-                    |n| name.matches(n),
-                    &arg,
-                    |block| {
-                        *block = old;
-                    },
-                );
-            },
-        );
-        // Show the old values again right away; bento's catch up a moment later.
-        refresh(&view, true);
+        edit_file(&view.ctx, &display, "revert", move |doc, matcher, arg| {
+            let Some(old) = before.lock().unwrap().clone() else {
+                return;
+            };
+            let Ok(old) = Document::parse(old.unwrap_or_default()) else {
+                return;
+            };
+            doc.edit_named_block(
+                "output",
+                |n| matcher.matches(n),
+                arg,
+                |block| {
+                    *block = old;
+                },
+            );
+        });
+        // The page shows the old values once bento has them again, as it catches up with the
+        // config.
     });
     dialog.present(Some(anchor));
 }
@@ -846,9 +989,10 @@ fn startup_group(view: &Rc<View>, displays: &[Display]) -> gtk::Widget {
 /// The settings of one display.
 fn display_group(view: &Rc<View>, displays: &[Display], selected: usize) -> gtk::Widget {
     let display = &displays[selected];
+    // A group's title and description are markup, which an `&` in a name breaks.
     let group = adw::PreferencesGroup::builder()
-        .title(display.title())
-        .description(display.subtitle())
+        .title(glib::markup_escape_text(&display.title()))
+        .description(glib::markup_escape_text(&display.subtitle()))
         .build();
 
     if displays.len() > 1 {
@@ -1095,6 +1239,115 @@ mod tests {
         assert!(x == 3840. || y == 1080. || y == -1080., "{x}, {y}");
         let placed = rect(x, y, 1920., 1080.);
         assert!(!placed.overlaps(&a) && !placed.overlaps(&b));
+    }
+
+    fn monitor(name: &str, make: &str, model: &str, serial: Option<&str>) -> Monitor {
+        let mode = |width, height, refresh_rate, preferred| Mode {
+            width,
+            height,
+            refresh_rate,
+            preferred,
+        };
+        Monitor {
+            name: name.to_owned(),
+            make: make.to_owned(),
+            model: model.to_owned(),
+            serial: serial.map(str::to_owned),
+            physical_size: None,
+            modes: vec![
+                mode(3840, 2160, 60000, true),
+                mode(1920, 1080, 60000, false),
+                mode(1920, 1080, 144000, false),
+            ],
+            current_mode: Some(0),
+            custom_mode: false,
+            vrr_supported: false,
+            vrr_enabled: false,
+            max_bpc: None,
+            enabled: true,
+            position: Some(bento_ipc::Point { x: 0., y: 0. }),
+            size: Some(bento_ipc::Size { w: 3840., h: 2160. }),
+            scale: Some(1.),
+            transform: Some(Transform::Normal),
+            working_area: None,
+            workspaces: Vec::new(),
+            active_workspace: None,
+            focused: false,
+            current: false,
+        }
+    }
+
+    #[test]
+    fn identical_displays_without_serials_get_a_block_each() {
+        let config = niri_config::Config::default();
+        let mut displays = vec![
+            Display::new(monitor("DP-1", "Dell", "U2720Q", None), &config),
+            Display::new(monitor("DP-2", "Dell", "U2720Q", None), &config),
+            Display::new(monitor("HDMI-A-1", "Dell", "U2720Q", Some("ABC")), &config),
+        ];
+        name_blocks(&mut displays);
+
+        // Made, model and serial name both the first two, so each goes by its connector.
+        assert_eq!(displays[0].block_arg, "DP-1");
+        assert_eq!(displays[1].block_arg, "DP-2");
+        assert!(!displays[1].matcher().matches("DP-1"));
+        assert!(!displays[0].matcher().matches("Dell U2720Q Unknown"));
+        // The third has a serial of its own.
+        assert_eq!(displays[2].block_arg, "Dell U2720Q ABC");
+        assert!(displays[2].matcher().matches("HDMI-A-1"));
+    }
+
+    #[test]
+    fn the_block_bento_uses_can_be_in_an_included_file() {
+        let root = std::env::temp_dir().join(format!("bento-displays-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("parts")).unwrap();
+        let main = root.join("config.kdl");
+        let write = |path: &Path, text: &str| std::fs::write(path, text).unwrap();
+        write(
+            &main,
+            "include \"parts/outputs.kdl\"\noutput \"DP-1\" { scale 2; }\n",
+        );
+        write(
+            &root.join("parts/outputs.kdl"),
+            "include \"more.kdl\"\noutput \"DP-1\" { scale 1; }\n",
+        );
+        write(&root.join("parts/more.kdl"), "output \"DP-2\" { off; }\n");
+
+        let config = niri_config::Config::default();
+        let matcher = |name| Display::new(monitor(name, "Dell", "U2720Q", None), &config).matcher();
+        // DP-1's first block is the included one, which bento uses: the later one in the config
+        // doesn't count.
+        assert_eq!(
+            output_file(&main, &matcher("DP-1")),
+            root.join("parts/outputs.kdl")
+        );
+        // An include's include is relative to its own folder.
+        assert_eq!(
+            output_file(&main, &matcher("DP-2")),
+            root.join("parts/more.kdl")
+        );
+        // A display with no block gets one in the config.
+        assert_eq!(output_file(&main, &matcher("HDMI-A-1")), main);
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_display_thats_off_shows_the_mode_the_config_asks_of_it() {
+        let config = niri_config::Config::parse_mem(
+            "output \"DP-1\" {\n    off\n    mode \"1920x1080@144\"\n}\n",
+        )
+        .unwrap();
+        let mut off = monitor("DP-1", "Dell", "U2720Q", None);
+        off.enabled = false;
+        off.current_mode = None;
+        let display = Display::new(off, &config);
+        let mode = display.mode().unwrap();
+        assert_eq!(
+            (mode.width, mode.height, mode.refresh_rate),
+            (1920, 1080, 144000)
+        );
     }
 
     #[test]

@@ -386,8 +386,9 @@ fn refresh(view: &Rc<View>) {
         let group = match groups.iter().find(|(s, _)| *s == entry.section) {
             Some((_, group)) => group.clone(),
             None => {
+                // A group's title is markup, which an `&` like "Screenshots & Casting" breaks.
                 let group = adw::PreferencesGroup::builder()
-                    .title(section_title(&entry.section))
+                    .title(glib::markup_escape_text(&section_title(&entry.section)))
                     .build();
                 if let Some(tab_view) = view.tabs.iter().find(|t| t.tab == tab) {
                     tab_view.sections.append(&group);
