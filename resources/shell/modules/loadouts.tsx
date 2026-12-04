@@ -70,15 +70,22 @@ type Place = { workspace: string; monitor: string };
 /** The saved loadouts, in order. */
 export const loadouts = (): Loadout[] => settings.saved;
 
-const save = (list: Loadout[]) =>
-  setSetting(
-    "saved",
-    list.map((one) => ({
-      name: one.name,
-      pinned: one.pinned,
-      places: one.places.map((place) => ({ workspace: place.workspace, monitor: place.monitor })),
-    })),
-  );
+/** Writes `list` as the saved loadouts. bento refuses while the file's list has a mistake, which
+ * would read as none, rather than lose the rest: it says why, for it to be fixed. */
+function save(list: Loadout[]) {
+  try {
+    setSetting(
+      "saved",
+      list.map((one) => ({
+        name: one.name,
+        pinned: one.pinned,
+        places: one.places.map((place) => ({ workspace: place.workspace, monitor: place.monitor })),
+      })),
+    );
+  } catch (err) {
+    notify("Loadouts aren't saved", String((err as Error)?.message ?? err), "dialog-warning-symbolic");
+  }
+}
 
 const same = (a: string | null | undefined, b: string) => (a ?? "").toLowerCase() === b.toLowerCase();
 
@@ -183,14 +190,15 @@ function capture(name: string): Place[] {
   });
 }
 
-/** Saves what the monitors show now as a new loadout, and gives its place in the list. */
-export function saveCurrent(): number {
+/** Saves what the monitors show now as a new loadout, and gives its place in the list, or null when
+ * it isn't saved. */
+export function saveCurrent(): number | null {
   const list = loadouts();
   let n = list.length + 1;
   while (list.some((one) => same(one.name, `Loadout ${n}`))) n++;
   const name = `Loadout ${n}`;
   save([...list, { name, pinned: false, places: capture(name) }]);
-  return list.length;
+  return loadouts().length > list.length ? list.length : null;
 }
 
 /** Changes the loadout at `index`. */

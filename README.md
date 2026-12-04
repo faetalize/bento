@@ -341,7 +341,7 @@ overview {
 
 Modules and shells declare their settings and actions in their `meta`, the way engines do, with their defaults. What you change is kept in the shell's file: `~/.config/bento/shell.kdl` for bento's own shells, shared by them, or the one the config names for a shell of your own. It has a block for each module and shell by its name, with its settings, and its binds in a `binds {}` that names its actions directly. Settings show in bento Settings only when they name its page, like the taskbar's height on the Shell page; pins and records are changed where they are.
 
-Besides the types engines' settings have (see the engine's settings below), a module's setting can be a list of records: things with fields of their own, like the loadouts. It declares the name of each one's node, `item`, and its `fields`, declared as settings are, which can be records too. Each record is written as a child named `item`, with its fields of one value as properties and the others as children, written as settings are; a field that isn't written is its default, a record field is empty, and one without a default has to be written. The module reads them as a list of objects, and writes them back the same way:
+Besides the types engines' settings have (see the engine's settings below), a module's setting can be a list of records: things with fields of their own, like the loadouts. It declares the name of each one's node, `item`, and its `fields`, declared as settings are, which can be records too. Each record is written as a child named `item`, with its fields of one value as properties and the others as children, written as settings are; a field that isn't written is its default, a record field is empty, and one without a default has to be written. The module reads them as a list of objects, and writes them back the same way. A list with a mistake in the file, like a misspelt field in one record, reads as its default, so `setSetting` refuses to write over it, and says why, until it's fixed, rather than lose the rest:
 
 ```ts
 places: {
@@ -380,7 +380,7 @@ What a shell can use, an editor shows: bento keeps a copy of its modules, its sh
 }
 ```
 
-Every shell, bento's own and yours, also has `placed` in its block: where it shows modules' components, which bento keeps for every module without the module or the shell doing anything. A component goes by its module and its name, like `loadouts.LoadoutPill` or `workspaces.Minimap`, as the module exports it; `monitors` keeps it to some monitors, all of them unless it names some, and `shown=false` hides it everywhere. Hiding one doesn't stop its module: its binds still work. For the unix shell:
+Every shell, bento's own and yours, also has `placed` in its block: where it shows modules' components, which bento keeps for every module without the module or the shell doing anything. A component goes by its module and its name, like `loadouts.LoadoutPill` or `workspaces.Minimap`, as the module exports it; `monitors` keeps it to some monitors, all of them unless it names some, and `shown=false` hides it everywhere. Hiding one doesn't stop its module: its binds still work. A shell written with a setting of its own called `placed` keeps it, and goes without bento's. For the unix shell:
 
 ```kdl
 // ~/.config/bento/shell.kdl
@@ -396,7 +396,7 @@ unix {
 
 A component on no monitor, like the launcher, which follows the focus, is only shown or hidden.
 
-Settings → Shell → Components does the same: it lists the components the running shell places, each with a switch to show or hide it and, with more than one monitor, the monitors it shows on. It lists what the shell shows as it loads, the parts of other parts too, like the tray and the output switcher in the unix shell's status island, but not what only comes as a panel opens; the widgets everything is built of, `bento:modules/ui`'s, aren't listed, though `placed` can still place them. A component outside the shell's surfaces is on the monitor it's given, as the windows shell gives each monitor's toasts theirs, and the launcher, which follows the focus, is only shown or hidden.
+Settings → Shell → Components does the same: it lists the components the running shell places, each with a switch to show or hide it and, with more than one monitor, the monitors it shows on. It lists what the shell shows as it loads, the parts of other parts too, like the tray and the output switcher in the unix shell's status island, but not what only comes as a panel opens; the widgets everything is built of, `bento:modules/ui`'s, aren't listed, though `placed` can still place them. A component outside the shell's surfaces is on the monitor it's given, as the windows shell gives each monitor's toasts theirs, and the launcher, which follows the focus, is only shown or hidden. What `placed` names that the shell doesn't show now, like the tray while the status island holding it is hidden, is listed too, so that it can be shown again. While `placed` has something the page can't read, the page leaves it as it is and says so.
 
 `bento msg shell` prints the running shell's settings and actions.
 

@@ -329,6 +329,13 @@ impl SettingMeta {
                 values.iter().map(|v| self.convert_record(v)).collect();
             return records.map(serde_json::Value::Array);
         }
+        // The shell's file reads every child that isn't a pin as a record, before it's known
+        // which settings take them; only records do.
+        if self.r#type != ValueType::Pins
+            && values.iter().any(|v| matches!(v, TilingOption::Record(_)))
+        {
+            return Err(String::from("takes its values as arguments, not children"));
+        }
         if self.is_list() {
             let values: Result<Vec<_>, _> = values.iter().map(|v| self.convert_one(v)).collect();
             return values.map(serde_json::Value::Array);

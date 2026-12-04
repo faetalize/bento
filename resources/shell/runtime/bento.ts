@@ -328,6 +328,9 @@ const PLACED = {
 // The running shell's settings, with its placements, once it's declared them.
 let shellSettings: any = null;
 
+// Whether bento places the running shell's components: not when it has a `placed` of its own.
+let bentoPlaces = true;
+
 /** The components that modules export, by their function, as `module.Component`. */
 const placeable = new Map<unknown, string>();
 
@@ -383,6 +386,7 @@ function placedComponent(Comp: any, props: any) {
   if (key === undefined) return createComponent(Comp, props);
   const given = untrack(() => props?.output);
   const output = useContext(OutputContext) ?? (typeof given === "string" ? given : null);
+  if (!bentoPlaces) return createComponent(Comp, props);
   if (loading && !key.startsWith("ui.")) place(key, output !== null);
   return createComponent(Show as any, {
     get when() {
@@ -400,10 +404,13 @@ export function useModule(
 ) {
   const name = module.name;
   const own = meta.settings ?? {};
+  // A shell with a `placed` of its own, written before bento had placements, keeps it, and goes
+  // without bento's.
   if (name === SHELL && "placed" in own) {
-    throw new Error(`${name} declares a setting "placed", which bento has for every shell`);
+    console.warn(`${name} has a setting "placed" of its own, so bento doesn't place its components`);
+    bentoPlaces = false;
   }
-  const all = name === SHELL ? { ...own, ...PLACED } : own;
+  const all = name === SHELL && bentoPlaces ? { ...own, ...PLACED } : own;
   const settings = checkSettings("setting", all, SHELL_VALUE_TYPES);
   const actions = checkActions(meta.actions);
   const declared = native.declare(name, JSON.stringify(settings), JSON.stringify(actions));

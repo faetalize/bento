@@ -194,8 +194,8 @@ rather than by the modules or the shells: every shell, bento's own and one's own
 since a module can export several, like the workspaces and the minimap; and it's the shell's,
 since which monitor something shows on is how that shell lays itself out. Hiding a component
 doesn't stop its module: its binds and actions still work. bento's settings list the components the
-shell shows as it loads, parts of other parts too, on the Shell page, each shown or hidden and kept
-to some monitors.
+shell shows as it loads, parts of other parts too, and those `placed` names that it doesn't show
+now, on the Shell page, each shown or hidden and kept to some monitors.
 
 ## Materials
 

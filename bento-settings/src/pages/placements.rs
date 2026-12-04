@@ -1,7 +1,8 @@
 //! Where the running shell shows each module's component: on which monitors, or not at all. bento
 //! says which components the shell places, and whether each is on a monitor; what's set for each is
 //! the shell's `placed` setting, records in its block of the settings file, which this reads and
-//! writes. One left as it shows by default, everywhere, stays out of the file.
+//! writes whole. One left as it shows by default, everywhere, stays out of the file; one the file
+//! names that the shell doesn't place now is listed too, to stay reachable.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -50,25 +51,44 @@ fn block(shell: &Shell) -> String {
 }
 
 /// The placements the settings file has for the shell's block, the last of a name counting.
-fn read(ctx: &PageContext, block: &str) -> Vec<Placement> {
-    placements_in(&ctx.store.shell_settings(), block)
+fn read(ctx: &PageContext, block: &str) -> Result<Vec<Placement>, String> {
+    let file = ctx
+        .store
+        .shell_settings_read()
+        .map_err(|_| String::from("The shell's settings file has a mistake"))?;
+    placements_in(&file, block)
 }
 
-/// The placements `file` has for `block`.
-fn placements_in(file: &niri_config::ShellSettings, block: &str) -> Vec<Placement> {
+/// The placements `file` has for `block`, or what's wrong with them when it has one this page
+/// can't read. The page writes them back whole, so it then leaves them as they are rather than
+/// lose that one.
+fn placements_in(file: &niri_config::ShellSettings, block: &str) -> Result<Vec<Placement>, String> {
     let Some((_, values)) = file
         .of(block)
         .into_iter()
         .rev()
         .find(|(name, _)| name == "placed")
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
+    let wrong = |what: &str| Err(format!("`{block}.placed` has {what}"));
     let mut placements: Vec<Placement> = Vec::new();
     for value in values {
         let TilingOption::Record(record) = value else {
-            continue;
+            return wrong("a value that isn't a `component`");
         };
+        if record.item != "component" {
+            return wrong(&format!("`{}`, where it takes `component`s", record.item));
+        }
+        if let Some((field, _)) = record
+            .fields
+            .iter()
+            .find(|(field, _)| !["name", "monitors", "shown"].contains(&field.as_str()))
+        {
+            return wrong(&format!(
+                "a `component` with `{field}`, which it doesn't have"
+            ));
+        }
         let field = |name: &str| {
             record
                 .fields
@@ -79,17 +99,20 @@ fn placements_in(file: &niri_config::ShellSettings, block: &str) -> Vec<Placemen
         };
         let name = match field("name").as_deref() {
             Some([TilingOption::String(name)]) => name.clone(),
-            _ => continue,
+            _ => return wrong("a `component` without a `name`"),
         };
-        let monitors = field("monitors")
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|value| match value {
-                TilingOption::String(monitor) => Some(monitor),
-                _ => None,
-            })
-            .collect();
-        let shown = !matches!(field("shown").as_deref(), Some([TilingOption::Bool(false)]));
+        let mut monitors = Vec::new();
+        for value in field("monitors").unwrap_or_default() {
+            match value {
+                TilingOption::String(monitor) => monitors.push(monitor),
+                _ => return wrong(&format!("monitors for {name} that aren't names")),
+            }
+        }
+        let shown = match field("shown").as_deref() {
+            None => true,
+            Some([TilingOption::Bool(shown)]) => *shown,
+            Some(_) => return wrong(&format!("a `shown` for {name} that isn't true or false")),
+        };
         placements.retain(|p| p.name != name);
         placements.push(Placement {
             name,
@@ -97,7 +120,7 @@ fn placements_in(file: &niri_config::ShellSettings, block: &str) -> Vec<Placemen
             shown,
         });
     }
-    placements
+    Ok(placements)
 }
 
 /// Writes `placements` as the shell's `placed`, leaving out what's as it is by default.
@@ -169,6 +192,42 @@ fn summary(placement: &Placement) -> String {
     }
 }
 
+/// The components to list, each with whether the shell places it now: those it does, then those
+/// the file places that it doesn't, as when what holds one is hidden, for them to stay reachable.
+fn listed(components: &[ShellComponent], placements: &[Placement]) -> Vec<(ShellComponent, bool)> {
+    let mut listed: Vec<(ShellComponent, bool)> =
+        components.iter().map(|c| (c.clone(), true)).collect();
+    for placement in placements {
+        if !components.iter().any(|c| c.name == placement.name) {
+            let component = ShellComponent {
+                name: placement.name.clone(),
+                on_monitor: !placement.monitors.is_empty(),
+            };
+            listed.push((component, false));
+        }
+    }
+    listed
+}
+
+/// Whether a component that's only shown or hidden here shows: one on a monitor shows only on
+/// those it names, and so not when none of them is connected.
+fn shows_here(placement: &Placement, on_monitor: bool, connected: &[String]) -> bool {
+    placement.shown
+        && (!on_monitor
+            || placement.monitors.is_empty()
+            || placement.monitors.iter().any(|m| connected.contains(m)))
+}
+
+/// A component that's only shown or hidden here, shown again: on the monitors connected too, when
+/// it names none of them, keeping the ones it names.
+fn shown_again(mut placement: Placement, on_monitor: bool, connected: &[String]) -> Placement {
+    placement.shown = true;
+    if !shows_here(&placement, on_monitor, connected) {
+        placement.monitors.extend(connected.iter().cloned());
+    }
+    placement
+}
+
 /// The page's state: what the file has, which every row changes and writes back whole.
 struct State {
     ctx: PageContext,
@@ -202,43 +261,75 @@ pub fn group(ctx: &PageContext, shell: &Shell) -> Option<adw::PreferencesGroup> 
         return None;
     }
     let block = block(shell);
+    let read = read(ctx, &block);
     let state = Rc::new(State {
         ctx: ctx.clone(),
-        placements: RefCell::new(read(ctx, &block)),
+        placements: RefCell::new(read.clone().unwrap_or_default()),
         block,
     });
     let monitors = crate::ipc::monitors().unwrap_or_default();
+    let connected: Vec<String> = monitors.iter().map(|m| m.name.clone()).collect();
 
+    let description = match &read {
+        Ok(_) => String::from(
+            "Where this shell shows each of its parts. Hidden ones still work, like their binds.",
+        ),
+        Err(problem) => format!("{problem}, so these stay as they are until it's fixed there."),
+    };
     let group = adw::PreferencesGroup::builder()
         .title("Components")
-        .description(
-            "Where this shell shows each of its parts. Hidden ones still work, like their binds.",
-        )
+        .description(description)
+        .sensitive(read.is_ok())
         .build();
-    for component in &shell.components {
+    let placements = state.placements.borrow().clone();
+    for (component, now) in listed(&shell.components, &placements) {
         // Kept to monitors only where there's more than one to choose from.
-        if component.on_monitor && monitors.len() > 1 {
-            group.add(&monitors_row(&state, component, &monitors));
+        if now && component.on_monitor && monitors.len() > 1 {
+            group.add(&monitors_row(&state, &component, &monitors));
         } else {
-            group.add(&shown_row(&state, component));
+            group.add(&shown_row(&state, &component, now, &connected));
         }
     }
     Some(group)
 }
 
-/// A component that's only shown or hidden.
-fn shown_row(state: &Rc<State>, component: &ShellComponent) -> adw::SwitchRow {
+/// A component that's only shown or hidden: on one monitor, or outside them, or one the shell
+/// doesn't place now, as when what holds it is hidden.
+fn shown_row(
+    state: &Rc<State>,
+    component: &ShellComponent,
+    now: bool,
+    connected: &[String],
+) -> adw::SwitchRow {
+    let on_monitor = component.on_monitor;
+    let subtitle = if now {
+        component.name.clone()
+    } else {
+        format!(
+            "{}, not in the shell now: what holds it may be hidden",
+            component.name
+        )
+    };
     let row = adw::SwitchRow::builder()
         .use_markup(false)
         .title(title(&component.name))
-        .subtitle(&component.name)
-        .active(state.get(&component.name).shown)
+        .subtitle(subtitle)
+        .active(shows_here(
+            &state.get(&component.name),
+            on_monitor,
+            connected,
+        ))
         .build();
     let state = Rc::clone(state);
     let name = component.name.clone();
+    let connected = connected.to_vec();
     row.connect_active_notify(move |row| {
         let mut placement = state.get(&name);
-        placement.shown = row.is_active();
+        if row.is_active() {
+            placement = shown_again(placement, on_monitor, &connected);
+        } else {
+            placement.shown = false;
+        }
         state.set(placement);
     });
     row
@@ -360,11 +451,62 @@ mod tests {
         let mut doc = crate::kdl::Document::parse(String::from("unix {\n}\n")).unwrap();
         doc.set_with_children(&["unix", "placed"], Vec::new(), &children(&placements));
         let file = niri_config::ShellSettings::parse(doc.text()).unwrap();
-        assert_eq!(placements_in(&file, "unix"), placements);
+        assert_eq!(placements_in(&file, "unix"), Ok(placements));
 
         // As it is by default, it isn't written.
         let everywhere = [Placement::everywhere("clock.ClockIsland")];
         assert!(children(&everywhere).is_empty());
+    }
+
+    #[test]
+    fn placements_that_dont_all_read_are_left_as_they_are() {
+        // A component without its name, which the page can't show, so it'd write the rest back
+        // without it.
+        let text =
+            "unix {\n    placed {\n        component name=\"tray.Tray\" shown=false\n        \
+                    component shown=false\n    }\n}\n";
+        let file = niri_config::ShellSettings::parse(text).unwrap();
+        assert!(placements_in(&file, "unix").is_err());
+    }
+
+    #[test]
+    fn components_the_file_places_are_listed_though_the_shell_shows_them_not() {
+        // The tray's in the status island, which is hidden, so the shell doesn't say of it.
+        let shell = [ShellComponent {
+            name: String::from("control-center.StatusIsland"),
+            on_monitor: true,
+        }];
+        let mut island = Placement::everywhere("control-center.StatusIsland");
+        island.shown = false;
+        let mut tray = Placement::everywhere("tray.Tray");
+        tray.shown = false;
+        let names: Vec<(String, bool)> = listed(&shell, &[island, tray])
+            .into_iter()
+            .map(|(c, now)| (c.name, now))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (String::from("control-center.StatusIsland"), true),
+                (String::from("tray.Tray"), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_component_on_a_monitor_thats_gone_is_hidden_until_shown_here() {
+        let connected = [String::from("eDP-1")];
+        let mut pill = Placement::everywhere("loadouts.LoadoutPill");
+        pill.monitors = vec![String::from("DP-3")];
+        assert!(!shows_here(&pill, true, &connected));
+        // Outside a monitor, monitors don't count.
+        assert!(shows_here(&pill, false, &connected));
+
+        // Shown here, it's on this monitor too, and on DP-3 still.
+        pill.shown = false;
+        let shown = shown_again(pill, true, &connected);
+        assert!(shows_here(&shown, true, &connected));
+        assert_eq!(shown.monitors, ["DP-3", "eDP-1"]);
     }
 
     #[test]

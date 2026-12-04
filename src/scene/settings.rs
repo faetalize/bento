@@ -398,6 +398,18 @@ impl Settings {
             );
             bail!("the settings file has an error, so it's left as it is");
         }
+        // A list is written whole from what was read of it, so one the file has that doesn't read,
+        // which reads as the default, isn't written over: the rest of it would be lost.
+        if declared.is_list() {
+            let file = ShellSettings::parse(&text)?;
+            let written = file.of(name).into_iter().rev().find(|(s, _)| s == setting);
+            if let Some(Err(problem)) = written.map(|(_, values)| declared.convert(&values)) {
+                bail!(
+                    "{name}'s setting {setting:?} in the settings file {problem}, so it's left as \
+                     it is until that's fixed"
+                );
+            }
+        }
         let mut doc = Document::parse(text)?;
         if is_default {
             doc.remove(&path);
@@ -749,6 +761,42 @@ mod tests {
         assert!(settings.declare("loadouts", nameless, "[]").is_err());
         let empty = r#"[{ "name": "saved", "type": "record", "item": "loadout", "default": [] }]"#;
         assert!(settings.declare("loadouts", empty, "[]").is_err());
+    }
+
+    #[test]
+    fn a_list_that_doesnt_read_isnt_written_over() {
+        // One loadout with a typo makes the whole list read as none, the default.
+        let text = "loadouts {\n    saved {\n        loadout name=\"main\"\n        loadout \
+                    name=\"chat\" {\n            places {\n                place \
+                    workspace=\"x\" monitr=\"DP-2\"\n            }\n        }\n    }\n}\n";
+        let mut settings = Settings::from_text(text);
+        let values = settings.declare("loadouts", LOADOUTS, "[]").unwrap();
+        assert_eq!(values["saved"], json!([]));
+        // Saving what it read with one more would lose the rest, so it isn't written.
+        let one = json!([{ "name": "new", "pinned": false, "places": [] }]).to_string();
+        assert!(settings.set("loadouts", "saved", &one).is_err());
+        assert_eq!(settings.text, text);
+
+        // A single value is written over all the same: what's written doesn't come from it.
+        const CLOCK: &str = r#"[{ "name": "format", "type": "string", "default": "%H:%M" }]"#;
+        let mut settings = Settings::from_text("clock {\n    format 12\n}\n");
+        settings.declare("clock", CLOCK, "[]").unwrap();
+        settings.set("clock", "format", r#""%H""#).unwrap();
+        assert_eq!(settings.text, "clock {\n    format \"%H\"\n}\n");
+    }
+
+    #[test]
+    fn a_setting_with_children_says_it_takes_arguments() {
+        const CLOCK: &str = r#"[{ "name": "format", "type": "string", "default": "%H:%M" }]"#;
+        let text = "clock {\n    format {\n        \"%H:%M\"\n    }\n}\n";
+        let mut settings = Settings::from_text(text);
+        settings.declare("clock", CLOCK, "[]").unwrap();
+        let (_, wrong) = settings.problems();
+        assert_eq!(wrong.len(), 1, "{wrong:?}");
+        assert!(
+            wrong[0].contains("takes its values as arguments, not children"),
+            "{wrong:?}"
+        );
     }
 
     #[test]

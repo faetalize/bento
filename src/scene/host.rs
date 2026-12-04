@@ -3834,6 +3834,57 @@ mod tests {
         assert!(minimap(&host) > 0, "the minimap is back");
     }
 
+    /// Shells written before bento had placements may have a setting of that name: theirs counts,
+    /// and bento's placements are left out of that shell.
+    #[test]
+    fn a_shell_with_a_placed_of_its_own_keeps_it() {
+        let dir = std::env::temp_dir().join(format!("bento-placed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("main.tsx");
+        std::fs::write(
+            &main,
+            "import { Surface, useModule } from \"bento\";\n\
+             import { Minimap } from \"bento:modules/workspaces\";\n\
+             const { settings } = useModule(import.meta, {\n\
+             settings: { placed: { type: \"string\", default: \"top\" } },\n\
+             });\n\
+             export default () => (\n\
+             <Surface output=\"DP-1\" anchor={[\"top\", \"left\"]}>\n\
+             <text>{`placed ${settings.placed}`}</text>\n\
+             <Minimap />\n\
+             </Surface>\n);\n",
+        )
+        .unwrap();
+        let mut host = SceneHost::default();
+        let outputs = [(String::from("DP-1"), (1920., 1080.))];
+        let entry = main.to_string_lossy().into_owned();
+        host.ensure_loaded(
+            &outputs,
+            None,
+            &entry,
+            None,
+            serde_json::json!({ "gaps": 8 }),
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(host.load_error, None);
+        let mut now = Instant::now();
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "placed top"));
+        // Nothing to place it with, so bento's settings aren't told of what it shows.
+        let info = host.ipc_info(bento_ipc::ShellSource::File {
+            path: entry.clone(),
+        });
+        assert!(info.components.is_empty(), "{:?}", info.components);
+        // Its block has its own setting alone.
+        let block = info.settings.iter().find(|b| b.name == "main").unwrap();
+        let declared: Vec<_> = block.settings.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(declared, ["placed"]);
+        assert_eq!(
+            block.settings[0].r#type,
+            niri_ipc::LayoutEngineOptionType::String
+        );
+    }
+
     #[test]
     fn a_component_given_its_monitor_is_on_it_outside_a_surface_too() {
         super::super::modules::TEST_ENTRY

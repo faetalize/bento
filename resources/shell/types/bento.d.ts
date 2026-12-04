@@ -663,7 +663,7 @@ declare module "bento" {
   //       }
   //   }
   //
-  // A shell can't declare a setting of its own called `placed`.
+  // A shell with a setting of its own called `placed` keeps it, and bento doesn't place its components.
   // ---------------------------------------------------------------------------------------------
 
   /** The pages of bento's settings a setting can show on, by their id. bento fills this in for
@@ -799,8 +799,10 @@ declare module "bento" {
   /** Hands bento what `meta` declares for the module `module` is, which is `import.meta`: its
    * settings and actions. Gives a store of the settings' values, which changes as the file does,
    * and what writes one to the file, as it's written there, like `"50%"` for a size; a setting
-   * written as its default leaves the file. A module in place of bento's module of its name has
-   * its settings. */
+   * written as its default leaves the file. `setSetting` throws when it isn't written: a value
+   * that doesn't fit, a file with an error, or a list whose value in the file has a mistake,
+   * which reads as its default and would lose the rest. A module in place of bento's module of its
+   * name has its settings. */
   export function useModule<M extends Meta>(
     module: ImportMeta,
     meta: M,
