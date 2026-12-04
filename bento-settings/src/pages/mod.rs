@@ -14,6 +14,7 @@ mod control_center;
 mod declared;
 mod displays;
 mod engine;
+mod environment;
 mod input;
 mod layout;
 mod layouts;

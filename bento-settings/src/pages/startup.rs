@@ -37,11 +37,7 @@ pub fn category() -> Category {
             "Startup Apps",
             &["autostart", "login", "start", "add"],
         )
-        .search_item(
-            "startup.environment",
-            "Environment",
-            &["variables", "env", "export"],
-        )
+        .subpage(super::environment::category())
 }
 
 /// How something starts with bento.
@@ -504,7 +500,22 @@ fn refresh(view: &Rc<View>) {
         view.column.remove(&child);
     }
     view.column.append(&apps_group(view));
-    view.column.append(&environment_group(view));
+    view.column.append(&environment_link(view));
+}
+
+/// The row that opens the Environment Variables page.
+fn environment_link(view: &Rc<View>) -> gtk::Widget {
+    let row = adw::ActionRow::builder()
+        .title("Environment Variables")
+        .activatable(true)
+        .action_name("win.open-page")
+        .action_target(&"environment".to_variant())
+        .build();
+    row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    view.ctx.anchor("startup.environment", &row);
+    let group = adw::PreferencesGroup::new();
+    group.add(&row);
+    group.upcast()
 }
 
 fn remove_button(tooltip: &str) -> gtk::Button {
@@ -823,124 +834,6 @@ fn free_path(dir: &Path, name: &str) -> PathBuf {
         n += 1;
     }
     path
-}
-
-/// Whether `name` can be an environment variable's name.
-fn variable_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-fn environment_group(view: &Rc<View>) -> gtk::Widget {
-    let group = adw::PreferencesGroup::builder()
-        .title("Environment")
-        .description("Variables set for everything bento starts.")
-        .build();
-    view.ctx.anchor("startup.environment", &group);
-
-    let variables = view.ctx.store.config().environment.0.clone();
-    for variable in variables {
-        let name = variable.name.clone();
-        let remove = remove_button("Remove");
-        let row: adw::PreferencesRow = match &variable.value {
-            Some(value) => {
-                let row = adw::EntryRow::builder()
-                    .use_markup(false)
-                    .title(&name)
-                    .text(value)
-                    .show_apply_button(true)
-                    .build();
-                let weak = Rc::downgrade(view);
-                let name = name.clone();
-                row.connect_apply(move |row| {
-                    let Some(view) = weak.upgrade() else { return };
-                    let (name, value) = (name.clone(), row.text().to_string());
-                    let main = view.ctx.store.config_path().to_owned();
-                    view.edit(&main, "environment", move |doc| {
-                        doc.set(&["environment", &name], vec![Value::Str(value)])
-                    });
-                });
-                row.add_suffix(&remove);
-                row.upcast()
-            }
-            // `NAME null` takes a variable away from what bento starts.
-            None => {
-                let row = adw::ActionRow::builder()
-                    .use_markup(false)
-                    .title(&name)
-                    .subtitle("Unset")
-                    .build();
-                row.add_suffix(&remove);
-                row.upcast()
-            }
-        };
-        let weak = Rc::downgrade(view);
-        remove.connect_clicked(move |_| {
-            let Some(view) = weak.upgrade() else { return };
-            let name = name.clone();
-            let main = view.ctx.store.config_path().to_owned();
-            view.edit(&main, "environment", move |doc| {
-                doc.remove(&["environment", &name]);
-            });
-        });
-        group.add(&row);
-    }
-
-    let add = adw::ButtonRow::builder()
-        .title("Add Variable…")
-        .start_icon_name("list-add-symbolic")
-        .build();
-    let weak = Rc::downgrade(view);
-    add.connect_activated(move |row| {
-        if let Some(view) = weak.upgrade() {
-            variable_dialog(&view, row);
-        }
-    });
-    group.add(&add);
-    group.upcast()
-}
-
-fn variable_dialog(view: &Rc<View>, parent: &impl IsA<gtk::Widget>) {
-    let name = adw::EntryRow::builder().title("Name").build();
-    let value = adw::EntryRow::builder().title("Value").build();
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["boxed-list"])
-        .build();
-    list.append(&name);
-    list.append(&value);
-
-    let dialog = adw::AlertDialog::builder()
-        .heading("Add Variable")
-        .extra_child(&list)
-        .close_response("cancel")
-        .default_response("add")
-        .build();
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("add", "Add");
-    dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
-    dialog.set_response_enabled("add", false);
-    {
-        let dialog = dialog.downgrade();
-        name.connect_changed(move |name| {
-            if let Some(dialog) = dialog.upgrade() {
-                dialog.set_response_enabled("add", variable_name(name.text().trim()));
-            }
-        });
-    }
-    let weak = Rc::downgrade(view);
-    dialog.connect_response(Some("add"), move |_, _| {
-        let Some(view) = weak.upgrade() else { return };
-        let (name, value) = (name.text().trim().to_owned(), value.text().to_string());
-        let main = view.ctx.store.config_path().to_owned();
-        view.edit(&main, "environment", move |doc| {
-            doc.set(&["environment", &name], vec![Value::Str(value)])
-        });
-    });
-    dialog.present(Some(parent));
 }
 
 #[cfg(test)]
