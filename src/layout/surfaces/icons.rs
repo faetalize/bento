@@ -34,6 +34,33 @@ struct Index {
 }
 
 impl ThemeDir {
+    /// How far its icons are from `size` logical pixels, whatever its scale, 0 for an exact fit.
+    fn logical_distance(&self, size: u32) -> u32 {
+        let (min, max) = self.logical_range();
+        if size < min {
+            min - size
+        } else {
+            size.saturating_sub(max)
+        }
+    }
+
+    /// The most physical pixels its icons have.
+    fn largest(&self) -> u32 {
+        self.logical_range().1 * self.scale
+    }
+
+    /// The smallest and largest logical size of its icons.
+    fn logical_range(&self) -> (u32, u32) {
+        match self.kind {
+            DirKind::Fixed => (self.size, self.size),
+            DirKind::Scalable => (self.min_size, self.max_size),
+            DirKind::Threshold => (
+                self.size.saturating_sub(self.threshold),
+                self.size + self.threshold,
+            ),
+        }
+    }
+
     /// How far its icons are from `size` physical pixels, 0 for an exact fit.
     fn distance(&self, size: u32) -> u32 {
         let scaled = |value: u32| value * self.scale;
@@ -322,6 +349,35 @@ fn cached_theme(base_dirs: &[PathBuf], theme: &str) -> Option<Arc<ThemeFiles>> {
     }
 }
 
+/// Which of an icon's files to draw `size` physical pixels large, shown `logical` logical pixels
+/// large.
+///
+/// The one made for the logical size wins, at the scale nearest the physical one: a theme's
+/// icons for other sizes aren't always the same drawing larger. Papirus's 24 pixel symbolic icons
+/// are its 16 pixel ones with room around them, so drawn for a 16 pixel icon at 150% they'd look a
+/// third smaller. Only a PNG with fewer pixels than it's drawn at, which blurs, gives way to the
+/// one nearest the physical size.
+fn pick<'a>(
+    dirs: &[ThemeDir],
+    found: &'a [(usize, PathBuf)],
+    size: u32,
+    logical: u32,
+) -> Option<&'a PathBuf> {
+    let scale = size.div_ceil(logical.max(1)).max(1);
+    let (dir, file) = found.iter().min_by_key(|(dir, _)| {
+        let dir = &dirs[*dir];
+        (dir.logical_distance(logical), dir.scale.abs_diff(scale))
+    })?;
+    let bitmap = file.extension().is_none_or(|ext| ext != "svg");
+    if bitmap && dirs[*dir].largest() < size {
+        let nearest = found
+            .iter()
+            .min_by_key(|(dir, _)| dirs[*dir].distance(size));
+        return nearest.map(|(_, file)| file);
+    }
+    Some(file)
+}
+
 /// Reads `theme` and the themes it inherits from on another thread, so that the first icons
 /// looked up in it don't wait for the disk.
 pub fn warm(theme: &str) {
@@ -329,25 +385,31 @@ pub fn warm(theme: &str) {
     let spawned = std::thread::Builder::new()
         .name(String::from("icon theme reader"))
         .spawn(move || {
-            find(&theme, "", 0);
+            find(&theme, "", 0, 0);
         });
     if let Err(err) = spawned {
         warn!("error starting to read the icon theme: {err:?}");
     }
 }
 
-/// The file of the icon `name` that best fits `size` physical pixels, from `theme` or the themes
-/// it inherits from, with `hicolor` as the last resort.
-pub fn find(theme: &str, name: &str, size: u32) -> Option<PathBuf> {
+/// The file of the icon `name` that best fits `size` physical pixels, shown `logical` logical
+/// pixels large, from `theme` or the themes it inherits from, with `hicolor` as the last resort.
+pub fn find(theme: &str, name: &str, size: u32, logical: u32) -> Option<PathBuf> {
     let base_dirs = base_dirs();
-    find_with(&base_dirs, theme, name, size, |theme| {
+    find_with(&base_dirs, theme, name, size, logical, |theme| {
         cached_theme(&base_dirs, theme)
     })
 }
 
 #[cfg(test)]
-fn find_in(base_dirs: &[PathBuf], theme: &str, name: &str, size: u32) -> Option<PathBuf> {
-    find_with(base_dirs, theme, name, size, |theme| {
+fn find_in(
+    base_dirs: &[PathBuf],
+    theme: &str,
+    name: &str,
+    size: u32,
+    logical: u32,
+) -> Option<PathBuf> {
+    find_with(base_dirs, theme, name, size, logical, |theme| {
         list_theme(base_dirs, theme).map(Arc::new)
     })
 }
@@ -357,6 +419,7 @@ fn find_with(
     theme: &str,
     name: &str,
     size: u32,
+    logical: u32,
     mut read: impl FnMut(&str) -> Option<Arc<ThemeFiles>>,
 ) -> Option<PathBuf> {
     let mut visited = HashSet::new();
@@ -376,14 +439,10 @@ fn find_with(
             continue;
         };
 
-        let best = files
-            .files
-            .get(name)
-            .into_iter()
-            .flatten()
-            .min_by_key(|(dir, _)| files.index.dirs[*dir].distance(size));
-        if let Some((_, file)) = best {
-            return Some(file.clone());
+        if let Some(found) = files.files.get(name) {
+            if let Some(file) = pick(&files.index.dirs, found, size, logical) {
+                return Some(file.clone());
+            }
         }
 
         queue.extend(files.index.inherits.iter().cloned());
@@ -533,33 +592,33 @@ MaxSize=512
         let dirs = [root.clone()];
 
         assert_eq!(
-            find_in(&dirs, "child", "small", 20),
+            find_in(&dirs, "child", "small", 20, 20),
             Some(root.join("child/16/small.png"))
         );
         assert_eq!(
-            find_in(&dirs, "child", "small", 40),
+            find_in(&dirs, "child", "small", 40, 40),
             Some(root.join("child/48/small.png"))
         );
         assert_eq!(
-            find_in(&dirs, "child", "inherited", 16),
+            find_in(&dirs, "child", "inherited", 16, 16),
             Some(root.join("parent/48/inherited.png"))
         );
         assert_eq!(
-            find_in(&dirs, "child", "fallback", 16),
+            find_in(&dirs, "child", "fallback", 16, 16),
             Some(root.join("hicolor/16/fallback.png"))
         );
         assert_eq!(
-            find_in(&dirs, "child", "loose", 16),
+            find_in(&dirs, "child", "loose", 16, 16),
             Some(root.join("loose.png"))
         );
         assert_eq!(
-            find_in(&dirs, "child", "loose-vector", 16),
+            find_in(&dirs, "child", "loose-vector", 16, 16),
             Some(root.join("loose-vector.svg"))
         );
-        assert_eq!(find_in(&dirs, "child", "missing", 16), None);
+        assert_eq!(find_in(&dirs, "child", "missing", 16, 16), None);
         // A theme that isn't installed still falls back to hicolor.
         assert_eq!(
-            find_in(&dirs, "nope", "fallback", 16),
+            find_in(&dirs, "nope", "fallback", 16, 16),
             Some(root.join("hicolor/16/fallback.png"))
         );
 
@@ -594,24 +653,70 @@ MaxSize=512
 
         // Only an SVG, for any size in its range.
         assert_eq!(
-            find_in(&dirs, "theme", "vector", 100),
+            find_in(&dirs, "theme", "vector", 100, 100),
             Some(root.join("theme/scalable/vector.svg"))
         );
         // Both fit 32 pixels, and the fixed directory comes first.
         assert_eq!(
-            find_in(&dirs, "theme", "both", 32),
+            find_in(&dirs, "theme", "both", 32, 32),
             Some(root.join("theme/32/both.png"))
         );
         // The scalable one fits a size that the fixed one doesn't.
         assert_eq!(
-            find_in(&dirs, "theme", "both", 128),
+            find_in(&dirs, "theme", "both", 128, 128),
             Some(root.join("theme/scalable/both.svg"))
         );
         // In one directory, the PNG is the one.
         assert_eq!(
-            find_in(&dirs, "theme", "both-in-one", 64),
+            find_in(&dirs, "theme", "both-in-one", 64, 64),
             Some(root.join("theme/scalable/both-in-one.png"))
         );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_svg_is_the_one_drawn_for_the_size_it_shows_at_whatever_the_scale() {
+        // Like Papirus: its 22 and 24 pixel symbolic icons are its 16 pixel ones with room
+        // around them, for panels of those sizes, and it has 16 pixel ones at scale 2.
+        let root = env::temp_dir().join(format!("bento-icons-scale-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write(
+            "theme/index.theme",
+            "[Icon Theme]\nDirectories=16,16@2,22,24,png16,png24\n\
+             [16]\nSize=16\nType=Fixed\n[16@2]\nSize=16\nScale=2\nType=Fixed\n\
+             [22]\nSize=22\nType=Fixed\n[24]\nSize=24\nType=Fixed\n\
+             [png16]\nSize=16\nType=Fixed\n[png24]\nSize=24\nType=Fixed\n",
+        );
+        for dir in ["16", "16@2", "22", "24"] {
+            write(&format!("theme/{dir}/vector.svg"), "");
+        }
+        write("theme/png16/bitmap.png", "");
+        write("theme/png24/bitmap.png", "");
+        let dirs = [root.clone()];
+        let find = |name: &str, size: u32, logical: u32| {
+            let found = find_in(&dirs, "theme", name, size, logical).unwrap();
+            found.strip_prefix(root.join("theme")).unwrap().to_owned()
+        };
+
+        // 16 logical pixels at 100%, 125%, 150%, 175% and 200%: the 16 pixel drawing, at scale 2
+        // once there's more than one physical pixel to a logical one.
+        assert_eq!(find("vector", 16, 16), Path::new("16/vector.svg"));
+        assert_eq!(find("vector", 20, 16), Path::new("16@2/vector.svg"));
+        assert_eq!(find("vector", 24, 16), Path::new("16@2/vector.svg"));
+        assert_eq!(find("vector", 28, 16), Path::new("16@2/vector.svg"));
+        assert_eq!(find("vector", 32, 16), Path::new("16@2/vector.svg"));
+        // Asked for at 24 logical pixels, it's the 24 pixel one.
+        assert_eq!(find("vector", 36, 24), Path::new("24/vector.svg"));
+
+        // A PNG made larger blurs, so one with enough pixels wins.
+        assert_eq!(find("bitmap", 16, 16), Path::new("png16/bitmap.png"));
+        assert_eq!(find("bitmap", 24, 16), Path::new("png24/bitmap.png"));
 
         fs::remove_dir_all(&root).unwrap();
     }
@@ -631,7 +736,7 @@ MaxSize=512
         }
 
         assert_eq!(
-            find_in(std::slice::from_ref(&root), "a", "missing", 16),
+            find_in(std::slice::from_ref(&root), "a", "missing", 16, 16),
             None
         );
         fs::remove_dir_all(&root).unwrap();

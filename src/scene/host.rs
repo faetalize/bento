@@ -982,7 +982,8 @@ impl SceneHost {
         // What the script says it will show is loaded before it does.
         let preloads = std::mem::take(&mut shell.scene.borrow_mut().preloads);
         for (source, size) in preloads {
-            vk.preload(source, (f64::from(size) * scale).round().max(1.) as u32);
+            let physical = (f64::from(size) * scale).round().max(1.) as u32;
+            vk.preload(source, physical, size.round().max(1.) as u32);
         }
 
         let scene = shell.scene.borrow();
