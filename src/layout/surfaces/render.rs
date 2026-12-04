@@ -155,7 +155,10 @@ struct CachedText {
 #[derive(Debug, PartialEq)]
 struct ImageKey {
     name: String,
+    /// In physical pixels.
     size: u32,
+    /// In logical pixels.
+    logical: u32,
     theme: String,
 }
 
@@ -671,6 +674,7 @@ fn draw_image<R: NiriRenderer>(
     let key = ImageKey {
         name: name.clone(),
         size: (rect.size.w.max(rect.size.h) * target.scale).round() as u32,
+        logical: rect.size.w.max(rect.size.h).round().max(1.) as u32,
         theme: target.icon_theme.to_owned(),
     };
 
@@ -807,7 +811,7 @@ fn load_image(key: &ImageKey) -> anyhow::Result<MemoryBuffer> {
     let path = if Path::new(&key.name).is_absolute() {
         PathBuf::from(&key.name)
     } else {
-        icons::find(&key.theme, &key.name, key.size)
+        icons::find(&key.theme, &key.name, key.size, key.logical)
             .with_context(|| format!("no icon named {:?} in the icon theme", key.name))?
     };
 

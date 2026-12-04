@@ -66,11 +66,13 @@ struct Glyph {
     top: i32,
 }
 
-/// An icon or image at a size, in physical pixels.
+/// An icon or image at a size, in physical pixels, and the size it shows at in logical pixels,
+/// which picks the icon theme's drawing for it.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ImageKey {
     source: ImageSource,
     size: u32,
+    logical: u32,
 }
 
 /// The atlas icons and images are drawn from, in colour.
@@ -96,7 +98,12 @@ const SIZE_STEP: f32 = 1.25;
 const ICONS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/shell_icons.rs"));
 
 /// An icon's or an image's pixels, premultiplied RGBA, fitted into `size` pixels square.
-fn load_image(source: &ImageSource, size: u32, theme: &str) -> Option<(Vec<u8>, u32, u32)> {
+fn load_image(
+    source: &ImageSource,
+    size: u32,
+    logical: u32,
+    theme: &str,
+) -> Option<(Vec<u8>, u32, u32)> {
     if let ImageSource::Icon(name) = source {
         if let Some((_, svg)) = ICONS.iter().find(|(icon, _)| icon == name) {
             let raster = crate::layout::surfaces::svg::rasterize(svg, size, 1024).ok()?;
@@ -105,7 +112,9 @@ fn load_image(source: &ImageSource, size: u32, theme: &str) -> Option<(Vec<u8>, 
     }
     let path = match source {
         ImageSource::Icon(name) if name.starts_with('/') => std::path::PathBuf::from(name),
-        ImageSource::Icon(name) => crate::layout::surfaces::icons::find(theme, name, size)?,
+        ImageSource::Icon(name) => {
+            crate::layout::surfaces::icons::find(theme, name, size, logical)?
+        }
         ImageSource::File(path) => std::path::PathBuf::from(path),
     };
     let bytes = std::fs::read(&path).ok()?;
@@ -250,7 +259,7 @@ impl Loader {
                         };
                         let done = match job {
                             Job::Image(key, theme) => {
-                                let pixels = load_image(&key.source, key.size, &theme);
+                                let pixels = load_image(&key.source, key.size, key.logical, &theme);
                                 Done::Image(key, pixels)
                             }
                             Job::Glyphs { font, coords, keys } => {
@@ -779,9 +788,14 @@ impl Renderer {
         self.loader.epoch
     }
 
-    /// Asks for an icon or image to be loaded ahead of its first use, at `size` physical pixels.
-    pub fn preload(&mut self, source: ImageSource, size: u32) {
-        let key = ImageKey { source, size };
+    /// Asks for an icon or image to be loaded ahead of its first use, at `size` physical pixels,
+    /// shown `logical` logical pixels large.
+    pub fn preload(&mut self, source: ImageSource, size: u32, logical: u32) {
+        let key = ImageKey {
+            source,
+            size,
+            logical,
+        };
         if !self.loader.loaded.contains_key(&key) && self.loader.pending.insert(key.clone()) {
             let job = Job::Image(key, self.icon_theme.clone());
             let _ = self.loader.jobs.send(job);
@@ -977,6 +991,7 @@ impl Renderer {
                     let key = ImageKey {
                         source: source.clone(),
                         size,
+                        logical: (rect[2].max(rect[3]) / by).round().max(1.) as u32,
                     };
                     let Some((at, [w, h])) = self.image(key) else {
                         continue;
@@ -1736,7 +1751,7 @@ mod tests {
     fn the_shells_own_icons_load_whatever_the_icon_theme() {
         for (name, _) in ICONS {
             let source = ImageSource::Icon(String::from(*name));
-            let (data, width, height) = load_image(&source, 32, "no-such-theme").unwrap();
+            let (data, width, height) = load_image(&source, 32, 32, "no-such-theme").unwrap();
             assert_eq!((width, height), (32, 32), "{name}");
             let drawn = data.chunks_exact(4).filter(|px| px[3] > 200).count();
             assert!(drawn > 50, "{name} has {drawn} pixels drawn");
