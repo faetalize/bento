@@ -32,7 +32,51 @@ impl Section {
     }
 }
 
+/// Where a page is: in the sidebar, or under another page as a subpage or a tab.
+#[derive(Clone, Copy)]
+pub struct Place<'a> {
+    pub category: &'a Category,
+    /// The index of the page it's under, in the same list.
+    pub parent: Option<usize>,
+    /// Whether it's a tab of its parent rather than a subpage.
+    pub tab: bool,
+}
+
+/// Every page: the sidebar's first, in its order, so a page's index is its sidebar row's, then
+/// the pages under them.
+pub fn places(sections: &[Section]) -> Vec<Place<'_>> {
+    let mut places: Vec<Place> = sections
+        .iter()
+        .flat_map(|section| &section.categories)
+        .map(|category| Place {
+            category,
+            parent: None,
+            tab: false,
+        })
+        .collect();
+    let mut idx = 0;
+    while idx < places.len() {
+        let category = places[idx].category;
+        if let Content::Tabs(tabs) = &category.content {
+            places.extend(tabs.iter().map(|category| Place {
+                category,
+                parent: Some(idx),
+                tab: true,
+            }));
+        }
+        places.extend(category.subpages.iter().map(|category| Place {
+            category,
+            parent: Some(idx),
+            tab: false,
+        }));
+        idx += 1;
+    }
+    places
+}
+
 pub struct Category {
+    /// What links, search and settings files name the page by. It stays the same when the page
+    /// is renamed or moved, so that what names it keeps working.
     pub id: &'static str,
     pub title: &'static str,
     pub icon: &'static str,
@@ -41,6 +85,9 @@ pub struct Category {
     /// Builds the category's sidebar row in place of its icon and title.
     pub sidebar_row: Option<fn() -> gtk::Widget>,
     pub content: Content,
+    /// Pages this one opens, from rows made with [`Setting::page`], like GNOME's System page
+    /// opening About. They aren't in the sidebar.
+    pub subpages: Vec<Category>,
 }
 
 pub enum Content {
@@ -51,7 +98,9 @@ pub enum Content {
         build: fn(&crate::page::PageContext) -> gtk::Widget,
         search: Vec<SearchItem>,
     },
-    /// A page that isn't in the app yet.
+    /// Pages shown as tabs of this one, like Mouse and Touchpad.
+    Tabs(Vec<Category>),
+    /// A page that isn't in the app yet. It's in the sidebar, saying so.
     Planned,
 }
 
@@ -71,6 +120,7 @@ impl Category {
             keywords: &[],
             sidebar_row: None,
             content,
+            subpages: Vec::new(),
         }
     }
 
@@ -95,6 +145,20 @@ impl Category {
 
     pub fn planned(id: &'static str, title: &'static str) -> Self {
         Self::new(id, title, Content::Planned)
+    }
+
+    pub fn tabs(id: &'static str, title: &'static str, tabs: Vec<Category>) -> Self {
+        Self::new(id, title, Content::Tabs(tabs))
+    }
+
+    /// Adds a page that a [`Setting::page`] row on this one opens.
+    pub fn subpage(mut self, page: Category) -> Self {
+        self.subpages.push(page);
+        self
+    }
+
+    pub fn is_planned(&self) -> bool {
+        matches!(self.content, Content::Planned)
     }
 
     pub fn icon(mut self, icon: &'static str) -> Self {
@@ -234,6 +298,12 @@ pub enum Control {
     Color {
         get: Getter<Color>,
     },
+    /// A row that opens the page with this id.
+    Page {
+        id: &'static str,
+    },
+    /// A setting that isn't in the app yet: a row that says so, and does nothing.
+    Planned,
 }
 
 /// The value a row hands back to its setting.
@@ -326,6 +396,16 @@ impl Setting {
         Self::new(title, path, Control::Color { get })
     }
 
+    /// A row that opens the page `id`, a subpage of the page it's on.
+    pub fn page(title: &'static str, id: &'static str) -> Self {
+        Self::new(title, id, Control::Page { id })
+    }
+
+    /// A setting that isn't in the app yet, at the config path it'll write.
+    pub fn planned(title: &'static str, path: &'static str) -> Self {
+        Self::new(title, path, Control::Planned)
+    }
+
     pub fn keywords(mut self, keywords: &'static [&'static str]) -> Self {
         self.keywords = keywords;
         self
@@ -416,6 +496,16 @@ impl Setting {
         self
     }
 
+    /// Where search jumps to for it: its row's name among every page's.
+    pub fn anchor(&self) -> String {
+        match self.control {
+            // A page's id can be a setting's path too, like `blur`, the Blur & Glass page and the
+            // switch on it.
+            Control::Page { id } => format!("page:{id}"),
+            _ => self.path.to_owned(),
+        }
+    }
+
     pub fn path_parts(&self) -> Vec<&'static str> {
         kdl::split(self.path)
     }
@@ -503,5 +593,19 @@ pub fn color_to_hex(color: Color) -> String {
         format!("#{r:02x}{g:02x}{b:02x}")
     } else {
         format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_to_a_page_doesnt_share_its_anchor_with_a_setting_of_the_same_name() {
+        // Blur & Glass is the page `blur`, and blur's switch on it is the setting `blur`: search
+        // going to one mustn't land on the other.
+        let link = Setting::page("Blur & Glass", "blur");
+        let switch = Setting::switch("Blur", "blur", |_| false);
+        assert_ne!(link.anchor(), switch.anchor());
     }
 }

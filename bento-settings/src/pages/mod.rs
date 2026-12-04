@@ -12,12 +12,14 @@ mod blur_preview;
 mod chord_line;
 mod control_center;
 mod declared;
+mod displays;
 mod engine;
 mod input;
 mod layout;
 mod layouts;
 mod location;
 mod migrate;
+mod multitasking;
 mod placements;
 mod planned;
 mod preview;
@@ -30,55 +32,54 @@ mod wallpaper;
 
 pub use declared::{placed, search_index};
 
-use crate::model::{Content, Section};
+use crate::model::{Category, Section};
 
 pub fn sections() -> Vec<Section> {
-    let sections = vec![
+    vec![
         Section::untitled(vec![account::category()]),
+        Section::new(
+            "Personalization",
+            vec![appearance::category(), layout::category()],
+        ),
         Section::new(
             "Desktop",
             vec![
-                appearance::category(),
-                layout::category(),
                 engine::category(),
+                multitasking::category(),
                 control_center::category(),
-                planned::workspaces(),
-                planned::window_rules(),
             ],
         ),
         Section::new(
-            "Input",
+            "Devices",
             vec![
+                displays::category(),
                 input::keyboard(),
-                input::mouse(),
-                input::touchpad(),
-                planned::gestures(),
                 binds::category(),
+                mouse_and_touchpad(),
+                planned::tablet(),
             ],
         ),
         Section::new(
-            "General",
+            "System",
             vec![
-                planned::displays(),
                 planned::startup(),
                 location::category(),
                 system::category(),
                 about::category(),
             ],
         ),
-    ];
+    ]
+}
 
-    // Pages that aren't ready stay out of the sidebar and search until they work.
-    sections
-        .into_iter()
-        .map(|mut section| {
-            section
-                .categories
-                .retain(|category| !matches!(category.content, Content::Planned));
-            section
-        })
-        .filter(|section| !section.categories.is_empty())
-        .collect()
+/// One page with a tab for each, like GNOME's. Each tab keeps its own id, which settings name.
+fn mouse_and_touchpad() -> Category {
+    Category::tabs(
+        "mouse-and-touchpad",
+        "Mouse & Touchpad",
+        vec![input::mouse(), input::touchpad()],
+    )
+    .icon("ph-mouse-simple-symbolic")
+    .keywords(&["pointer", "trackpad", "cursor"])
 }
 
 #[cfg(test)]
@@ -87,9 +88,10 @@ mod tests {
 
     #[test]
     fn every_page_a_setting_can_name_is_a_page_of_the_app() {
-        let ids: Vec<&str> = sections()
+        let sections = sections();
+        let ids: Vec<&str> = crate::model::places(&sections)
             .iter()
-            .flat_map(|section| section.categories.iter().map(|category| category.id))
+            .map(|place| place.category.id)
             .collect();
         for page in niri_config::SETTINGS_PAGES {
             assert!(ids.contains(page), "the app has no page {page:?}");

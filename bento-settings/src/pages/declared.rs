@@ -109,7 +109,10 @@ pub fn search_index(sections: &[Section]) -> Vec<Entry> {
 /// for each declared setting on a page it shows on.
 fn index_with(sections: &[Section], declared: Vec<Item>) -> Vec<Entry> {
     let mut entries = crate::search::index(sections);
-    let categories: Vec<_> = sections.iter().flat_map(|s| &s.categories).collect();
+    let categories: Vec<_> = crate::model::places(sections)
+        .into_iter()
+        .map(|place| place.category)
+        .collect();
     for page in SETTINGS_PAGES {
         let Some(category) = categories.iter().position(|c| c.id == *page) else {
             continue;
@@ -290,10 +293,9 @@ mod tests {
             item(taskbar(), "pinned", None, None),
         ];
         let entries = index_with(&sections, items);
-        let shell = sections
+        let shell = crate::model::places(&sections)
             .iter()
-            .flat_map(|s| &s.categories)
-            .position(|c| c.id == "shell")
+            .position(|place| place.category.id == "shell")
             .unwrap();
         let best = |query: &str| {
             let hits = crate::search::search(&entries, query);

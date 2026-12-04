@@ -26,12 +26,12 @@ use super::bind_list::{
 };
 use crate::ipc;
 use crate::kdl::{ActionNode, BindNode, Value};
-use crate::model::Category;
+use crate::model::{Category, Group, Setting};
 use crate::page::PageContext;
 use crate::store::{File, Store};
 
 pub fn category() -> Category {
-    Category::custom("binds", "Binds", build)
+    Category::settings("binds", "Binds")
         .icon("ph-command-symbolic")
         .keywords(&[
             "shortcuts",
@@ -41,7 +41,36 @@ pub fn category() -> Category {
             "keys",
             "chords",
         ])
-        .search_item("binds.list", "Binds", &["add bind", "reset", "actions"])
+        .group(
+            Group::untitled().setting(
+                Setting::planned("Modifier Key", "input.mod-key")
+                    .keywords(&["mod", "super", "alt", "logo"]),
+            ),
+        )
+        .group(
+            Group::new("Binds Overlay")
+                .setting(
+                    Setting::switch("Show at Login", "hotkey-overlay.skip-at-startup", |c| {
+                        c.hotkey_overlay.skip_at_startup
+                    })
+                    .inverted()
+                    .keywords(&[
+                        "hotkey overlay",
+                        "keybinds",
+                        "shortcuts",
+                        "cheat sheet",
+                    ]),
+                )
+                .setting(
+                    Setting::planned("Hide Unbound", "hotkey-overlay.hide-not-bound")
+                        .keywords(&["hotkey overlay", "cheat sheet"]),
+                ),
+        )
+        .group(Group::custom(build).search_item(
+            "binds.list",
+            "Binds",
+            &["add bind", "reset", "actions"],
+        ))
 }
 
 /// The anchor of `tab`, which links to the page open it on.
@@ -357,8 +386,9 @@ fn refresh(view: &Rc<View>) {
         let group = match groups.iter().find(|(s, _)| *s == entry.section) {
             Some((_, group)) => group.clone(),
             None => {
+                // A group's title is markup, which an `&` like "Screenshots & Casting" breaks.
                 let group = adw::PreferencesGroup::builder()
-                    .title(section_title(&entry.section))
+                    .title(glib::markup_escape_text(&section_title(&entry.section)))
                     .build();
                 if let Some(tab_view) = view.tabs.iter().find(|t| t.tab == tab) {
                     tab_view.sections.append(&group);

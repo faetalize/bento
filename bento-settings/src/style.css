@@ -35,6 +35,30 @@ statuspage.compact > scrolledwindow > viewport > box {
   padding-bottom: 6px;
 }
 
+/* What isn't in the app yet. */
+.planned-badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px dashed alpha(currentColor, 0.4);
+  color: alpha(currentColor, 0.6);
+  font-weight: bold;
+}
+
+/* Displays' arrangement: a tile for each display, the one whose settings show picked out. */
+.display-tile {
+  border-radius: 6px;
+  background-color: alpha(currentColor, 0.12);
+}
+
+.display-tile.selected {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
+.tab-switcher {
+  margin-top: 12px;
+}
+
 .dialog-content {
   margin: 12px;
 }

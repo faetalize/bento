@@ -31,7 +31,7 @@ struct Edit {
 }
 
 /// Which file an edit goes to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum File {
     /// bento's `config.kdl`.
     Main,
@@ -40,6 +40,9 @@ pub enum File {
     /// The shell's file, with its settings and binds: `shell.kdl` next to the config for bento's
     /// own shells, and the one the config names for a shell file.
     ShellSettings,
+    /// A file the config includes, which has a section bento uses, like a monitor's `output`
+    /// block.
+    Included(PathBuf),
 }
 
 #[derive(Clone)]
@@ -376,9 +379,78 @@ impl Store {
     }
 }
 
-/// Applies edits to the config and the engine's file and writes them, if bento accepts the result.
-/// Runs off the main thread.
+/// Applies edits to the config, the files it includes, the engine's file and the shell's, and
+/// writes them, if bento accepts the result. Runs off the main thread.
 fn save(path: &Path, edits: Vec<Edit>) -> Result<Saved, String> {
+    let (included_edits, edits): (Vec<_>, Vec<_>) = edits
+        .into_iter()
+        .partition(|edit| matches!(edit.file, File::Included(_)));
+    // Included files are read from disk as the config is checked, so they're written first, and
+    // put back if the config doesn't check out.
+    let included = write_included(included_edits)?;
+    match save_files(path, edits) {
+        Ok(mut saved) => {
+            let written = included.into_iter().map(|(path, _, text)| (path, text));
+            saved.written.extend(written);
+            Ok(saved)
+        }
+        Err(err) => {
+            put_back(&included);
+            Err(err)
+        }
+    }
+}
+
+/// An included file written: its path, its text before, if it was there, and its text now.
+type Included = (PathBuf, Option<String>, String);
+
+/// Applies and writes the edits to included files, each file once with its edits in order.
+fn write_included(edits: Vec<Edit>) -> Result<Vec<Included>, String> {
+    let mut by_file: Vec<(PathBuf, Vec<Edit>)> = Vec::new();
+    for edit in edits {
+        let File::Included(path) = edit.file.clone() else {
+            continue;
+        };
+        match by_file.iter_mut().find(|(file, _)| *file == path) {
+            Some((_, list)) => list.push(edit),
+            None => by_file.push((path, vec![edit])),
+        }
+    }
+    let mut written = Vec::new();
+    for (path, edits) in by_file {
+        let before = fs::read_to_string(&path).ok();
+        let result = apply(&path, edits).and_then(|text| write(&path, &text).map(|()| text));
+        match result {
+            Ok(text) => written.push((path, before, text)),
+            Err(err) => {
+                put_back(&written);
+                return Err(err);
+            }
+        }
+    }
+    Ok(written)
+}
+
+/// Puts included files back the way they were.
+fn put_back(written: &[Included]) {
+    for (path, before, _) in written {
+        let result = match before {
+            Some(text) => write(path, text),
+            None => fs::remove_file(path).map_err(|err| err.to_string()),
+        };
+        if let Err(err) = result {
+            glib::g_warning!(
+                "bento-settings",
+                "couldn't put {} back: {err}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// Applies edits to the config, the engine's file and the shell's, and writes them, if bento
+/// accepts the result.
+fn save_files(path: &Path, edits: Vec<Edit>) -> Result<Saved, String> {
     let (shell_edits, edits): (Vec<_>, Vec<_>) = edits
         .into_iter()
         .partition(|edit| edit.file == File::ShellSettings);
@@ -592,6 +664,49 @@ mod tests {
             store.flush();
             assert_eq!(fs::read_to_string(&config_path).unwrap(), before);
             assert!(store.status().write_error.is_some());
+
+            fs::remove_dir_all(&dir).unwrap();
+        });
+    }
+
+    #[test]
+    fn edits_to_an_included_file_land_there_and_go_back_if_the_config_breaks() {
+        on_own_context(|| {
+            let dir = std::env::temp_dir()
+                .join(format!("bento-settings-included-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            let config_path = dir.join("config.kdl");
+            let outputs = dir.join("outputs.kdl");
+            fs::write(&config_path, "include \"outputs.kdl\"\n").unwrap();
+            let before = "output \"DP-1\" {\n    scale 1\n}\n";
+            fs::write(&outputs, before).unwrap();
+
+            let store = Store::load_from(config_path.clone());
+            let included = File::Included(outputs.clone());
+            store.edit_in(included.clone(), "scale", |doc| {
+                doc.edit_named_block(
+                    "output",
+                    |name| name == "DP-1",
+                    "DP-1",
+                    |block| block.set(&["scale"], vec![Value::Float(1.5)]),
+                )
+            });
+            store.flush();
+            assert!(fs::read_to_string(&outputs).unwrap().contains("scale 1.5"));
+            assert_eq!(
+                fs::read_to_string(&config_path).unwrap(),
+                "include \"outputs.kdl\"\n"
+            );
+            assert_eq!(store.config().outputs.0[0].scale.map(|s| s.0), Some(1.5));
+
+            // One that leaves the config invalid isn't kept.
+            let written = fs::read_to_string(&outputs).unwrap();
+            store.edit_in(included, "bad", |doc| {
+                doc.set(&["no-such-setting"], Vec::new())
+            });
+            store.flush();
+            assert!(store.status().write_error.is_some());
+            assert_eq!(fs::read_to_string(&outputs).unwrap(), written);
 
             fs::remove_dir_all(&dir).unwrap();
         });

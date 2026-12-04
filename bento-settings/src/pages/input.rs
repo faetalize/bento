@@ -95,6 +95,10 @@ pub fn mouse() -> Category {
                     .keywords(&["sensitivity", "dpi"]),
                 )
                 .setting(
+                    Setting::planned("Scroll Speed", "input.mouse.scroll-factor")
+                        .keywords(&["scroll factor", "wheel"]),
+                )
+                .setting(
                     Setting::choice("Acceleration", "input.mouse.accel-profile", |c| {
                         accel_profile(c.input.mouse.accel_profile)
                     })
@@ -128,33 +132,25 @@ pub fn mouse() -> Category {
                 ),
         )
         .group(
-            Group::new("Cursor")
-                .setting(
-                    Setting::text("Theme", "cursor.xcursor-theme", |c| {
-                        c.cursor.xcursor_theme.clone()
-                    })
-                    .keywords(&["xcursor"]),
-                )
-                .setting(
-                    Setting::number("Size", "cursor.xcursor-size", |c| {
-                        c.cursor.xcursor_size.into()
-                    })
-                    .range(8., 255., 1.)
-                    .keywords(&["big", "large", "accessibility"]),
-                )
+            Group::new("Pointer")
                 .setting(Setting::switch(
                     "Hide While Typing",
                     "cursor.hide-when-typing",
                     |c| c.cursor.hide_when_typing,
                 ))
                 .setting(
-                    Setting::switch(
-                        "Move to Focused Monitor",
-                        "input.warp-mouse-to-focused-monitor",
-                        |c| c.input.warp_mouse_to_focused_monitor,
-                    )
-                    .keywords(&["warp", "teleport", "pointer", "mouse"]),
+                    Setting::planned("Hide After Inactivity", "cursor.hide-after-inactive-ms")
+                        .keywords(&["idle", "cursor"]),
                 ),
+        )
+        .group(
+            Group::new("Clicking").setting(
+                Setting::switch("Middle-Click Paste", "clipboard.disable-primary", |c| {
+                    c.clipboard.disable_primary
+                })
+                .inverted()
+                .keywords(&["primary selection", "clipboard"]),
+            ),
         )
 }
 
@@ -191,6 +187,14 @@ pub fn touchpad() -> Category {
                     .option(Some("clickfinger"), "Two Fingers")
                     .option(Some("button-areas"), "Corner")
                     .keywords(&["right click", "click method"]),
+                )
+                .setting(
+                    Setting::planned("Two-Finger Tap", "input.touchpad.tap-button-map")
+                        .keywords(&["right click", "middle click", "tap button map"]),
+                )
+                .setting(
+                    Setting::planned("Middle-Click Emulation", "input.touchpad.middle-emulation")
+                        .keywords(&["middle button"]),
                 ),
         )
         .group(
@@ -217,6 +221,14 @@ pub fn touchpad() -> Category {
                     .option(Some("on-button-down"), "Button")
                     .option(Some("no-scroll"), "Off")
                     .keywords(&["two finger", "edge scrolling"]),
+                )
+                .setting(
+                    Setting::planned("Scroll Speed", "input.touchpad.scroll-factor")
+                        .keywords(&["scroll factor"]),
+                )
+                .setting(
+                    Setting::planned("Pinch Sensitivity", "input.touchpad.pinch-sensitivity")
+                        .keywords(&["zoom", "gesture"]),
                 ),
         )
         .group(
@@ -245,6 +257,10 @@ pub fn touchpad() -> Category {
                     })
                     .style(BoolStyle::Presence)
                     .keywords(&["palm", "dwt"]),
+                )
+                .setting(
+                    Setting::planned("Disable While Using Trackpoint", "input.touchpad.dwtp")
+                        .keywords(&["trackpoint", "dwtp"]),
                 )
                 .setting(
                     Setting::switch(

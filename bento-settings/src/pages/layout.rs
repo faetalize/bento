@@ -39,9 +39,10 @@ fn rounded_corners() -> Setting {
 }
 
 pub fn category() -> Category {
-    Category::settings("layout", "Layout")
-        .icon("ph-squares-four-symbolic")
-        .keywords(&["windows", "tiling", "spacing", "decorations"])
+    // Its id stays `layout`, which settings name.
+    Category::settings("layout", "Windows")
+        .icon("ph-app-window-symbolic")
+        .keywords(&["layout", "spacing", "decorations", "borders"])
         .group(Group::custom(super::preview::build).search_item(
             "layout.preview",
             "Preview",
@@ -143,22 +144,13 @@ pub fn category() -> Category {
                 ),
         )
         .group(
-            Group::new("Overview")
-                .setting(
-                    Setting::number("Workspace Size", "overview.zoom", |c| c.overview.zoom)
-                        .range(0.1, 0.75, 0.05)
-                        .digits(2)
-                        .slider()
-                        .format(|x| format!("{:.0}%", x * 100.))
-                        .keywords(&["zoom", "expose", "mission control", "scale"]),
-                )
-                .setting(
-                    Setting::color("Backdrop", "overview.backdrop-color", |c| {
-                        c.overview.backdrop_color
-                    })
-                    .keywords(&["expose", "background", "color"]),
-                ),
+            Group::new("Fullscreen").setting(
+                Setting::planned("Backdrop Color", "layout.fullscreen-backdrop-color")
+                    .keywords(&["background", "letterbox"]),
+            ),
         )
+        .group(Group::untitled().setting(Setting::page("Window Rules", "window-rules")))
+        .subpage(super::planned::window_rules())
 }
 
 #[cfg(test)]
