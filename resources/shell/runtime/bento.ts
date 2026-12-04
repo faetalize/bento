@@ -22,6 +22,7 @@ import {
   onCleanup,
   untrack,
   useContext,
+  Show,
 } from "solid-js";
 // Shared with engines' prelude, so that engines and shells declare alike.
 import { SHELL_VALUE_TYPES, checkActions, checkSettings } from "./declare.js";
@@ -294,16 +295,95 @@ export function stored<T>(key: string, fallback: T): [() => T, (value: T) => voi
 // store that the settings file keeps up to date.
 const settingStores = new Map<string, (values: any) => void>();
 
+// ------------------------------------------------------------------------------------------------
+// Placements: where the running shell shows each module's components. Every shell has them, in its
+// own block of the settings file, whoever wrote it and whatever modules it uses.
+// ------------------------------------------------------------------------------------------------
+
+/** The running shell's name, which its block in the settings file goes by. */
+const SHELL: string = native.shell ?? "";
+
+/** The setting bento declares in the running shell's block, besides its own. */
+const PLACED = {
+  placed: {
+    type: "record",
+    item: "component",
+    description: "Where the shell shows modules' components: on which monitors, or not at all.",
+    fields: {
+      name: {
+        type: "string",
+        description: 'The component, by its module and its name, like "loadouts.LoadoutPill".',
+      },
+      monitors: {
+        type: "string",
+        list: true,
+        default: [],
+        description: "The monitors it shows on, by their connectors; all of them if it names none.",
+      },
+      shown: { type: "boolean", default: true, description: "Whether it shows at all." },
+    },
+  },
+};
+
+// The running shell's settings, with its placements, once it's declared them.
+let shellSettings: any = null;
+
+/** The components that modules export, by their function, as `module.Component`. */
+const placeable = new Map<unknown, string>();
+
+/** Takes what a module exports, which bento's compiler hands here at the end of every script with
+ * JSX. What's exported again elsewhere keeps its first name, its own module's. */
+export function __placeable(meta: { name: string }, exports: Record<string, unknown>) {
+  for (const [name, value] of Object.entries(exports)) {
+    if (typeof value === "function" && !placeable.has(value)) {
+      placeable.set(value, `${meta.name}.${name}`);
+    }
+  }
+}
+
+/** Whether the component `key` shows on `output`, or anywhere, outside a surface. The last
+ * placement written for it counts. */
+function placedHere(key: string, output: string | null) {
+  const placements: any[] = shellSettings?.placed ?? [];
+  let placement: any = null;
+  for (const one of placements) if (one.name === key) placement = one;
+  if (!placement) return true;
+  if (!placement.shown) return false;
+  return output === null || placement.monitors.length === 0 || placement.monitors.includes(output);
+}
+
+/** What compiled JSX makes a component with: a module's component shows where the running shell's
+ * placements say, and goes while they say it doesn't; the rest are made as they are. */
+function placedComponent(Comp: any, props: any) {
+  const key = placeable.get(Comp);
+  if (key === undefined) return createComponent(Comp, props);
+  const output = useContext(OutputContext) ?? null;
+  return createComponent(Show as any, {
+    get when() {
+      return placedHere(key, output);
+    },
+    get children() {
+      return createComponent(Comp, props);
+    },
+  });
+}
+
 export function useModule(
   module: { name: string },
   meta: { settings?: Record<string, any>; actions?: Record<string, any> },
 ) {
   const name = module.name;
-  const settings = checkSettings("setting", meta.settings, SHELL_VALUE_TYPES);
+  const own = meta.settings ?? {};
+  if (name === SHELL && "placed" in own) {
+    throw new Error(`${name} declares a setting "placed", which bento has for every shell`);
+  }
+  const all = name === SHELL ? { ...own, ...PLACED } : own;
+  const settings = checkSettings("setting", all, SHELL_VALUE_TYPES);
   const actions = checkActions(meta.actions);
   const declared = native.declare(name, JSON.stringify(settings), JSON.stringify(actions));
   const [values, setValues] = keyed<any>(read(declared, {}));
   settingStores.set(name, setValues);
+  if (name === SHELL) shellSettings = values;
   const setSetting = (setting: string, value: unknown) => {
     // bento checks it, writes it to the file, and says what the settings are now.
     setValues(read(native.setSetting(name, setting, JSON.stringify(value ?? null)), {}));
@@ -1070,7 +1150,7 @@ export const {
   applyRef,
   ref,
 } = renderer;
-export { createComponent };
+export { placedComponent as createComponent };
 export { For, Show, Switch, Match, Repeat, Errored, Loading, Reveal } from "solid-js";
 
 // ------------------------------------------------------------------------------------------------
@@ -1238,6 +1318,8 @@ function makeInput(node: Node) {
 const world = new Node("#world", "");
 
 export function __mount(Shell: any) {
+  // A shell that declares nothing of its own still has its placements.
+  if (shellSettings === null && SHELL !== "") useModule({ name: SHELL }, {});
   render(() => createComponent(Shell, {}), world);
   flush();
 }

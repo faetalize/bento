@@ -465,6 +465,12 @@ impl Shell {
                 })
                 .map_err(js)?,
             )?;
+            // The running shell's name, which its block in the settings file goes by.
+            let shell = sources
+                .resolve("main.js", entry)
+                .map(|resolved| super::modules::module_name(&resolved))
+                .unwrap_or_default();
+            native.set("shell", shell)?;
             ctx.globals().set("__bento", native)?;
 
             // The shell's root component, mounted by bento's renderer.

@@ -646,6 +646,23 @@ declare module "bento" {
   //
   // What a shell places a module with, its props, is the shell's own and not a setting; how a
   // module's props and settings go together is the module's to say.
+  //
+  // Where a shell shows a module's components is every module's, without either of them doing
+  // anything: bento declares `placed` in the running shell's own block, a record of components by
+  // their module and their name, like `loadouts.LoadoutPill`, with the monitors they show on, all
+  // of them unless it names some, and whether they show at all. A component placed outside a
+  // surface, like a launcher that makes its own, shows or doesn't, on whatever monitor:
+  //
+  //   unix {
+  //       placed {
+  //           component name="loadouts.LoadoutPill" {
+  //               monitors "DP-3"
+  //           }
+  //           component name="workspaces.Minimap" shown=false
+  //       }
+  //   }
+  //
+  // A shell can't declare a setting of its own called `placed`.
   // ---------------------------------------------------------------------------------------------
 
   /** The pages of bento's settings a setting can show on, by their id. bento fills this in for

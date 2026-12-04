@@ -187,6 +187,14 @@ never makes one. What pages there are is in the types an editor gets, so naming 
 there is an error there. Settings that nothing declares
 stay in the file, and bento says so rather than failing, so that switching shells loses nothing.
 
+Where a shell shows each module's components is part of every module's contract, kept by bento
+rather than by the modules or the shells: every shell, bento's own and one's own alike, has a
+`placed` setting in its block, which shows a component, by its module and its name like
+`loadouts.LoadoutPill`, only on some monitors, or not at all. It's a component's, not a module's,
+since a module can export several, like the workspaces and the minimap; and it's the shell's,
+since which monitor something shows on is how that shell lays itself out. Hiding a component
+doesn't stop its module: its binds and actions still work.
+
 ## Materials
 
 Each shape has a material, as on Windows:

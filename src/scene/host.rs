@@ -3753,6 +3753,50 @@ mod tests {
     }
 
     #[test]
+    fn the_shell_shows_a_modules_component_where_its_placement_says() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        let settings = host.settings.clone().unwrap();
+        settings.borrow_mut().write_file(
+            "unix {\n    placed {\n        component name=\"loadouts.LoadoutPill\" {\n            \
+             monitors \"DP-2\"\n        }\n        component name=\"workspaces.Minimap\" \
+             shown=false\n    }\n}\n",
+        );
+        let outputs = [
+            (String::from("DP-1"), (1920., 1080.)),
+            (String::from("DP-2"), (1920., 1080.)),
+        ];
+        host.ensure_loaded(&outputs, None, UNIX, None, serde_json::json!({ "gaps": 8 }));
+        let window = serde_json::json!({
+            "id": 1, "workspace": 7, "output": "DP-1", "active": true, "floating": false,
+            "rect": { "x": 0, "y": 0, "width": 960, "height": 1080 },
+        });
+        host.set_windows(serde_json::json!([window]));
+        settle(&mut host, &mut now);
+
+        // The loadouts' pill on DP-2 alone; the workspaces everywhere, but not their minimap.
+        let pill = "ph-squares-four-symbolic";
+        assert!(!shows(&host, "DP-1", pill));
+        assert!(shows(&host, "DP-2", pill));
+        assert!(shows(&host, "DP-1", "1"));
+        let minimap = |host: &SceneHost| {
+            let scene = host.shell.as_ref().unwrap().scene.borrow();
+            scene
+                .draw_all("DP-1")
+                .into_iter()
+                .filter(|item| matches!(item, Item::Shape { rect, .. } if rect[3] <= 14. && rect[0] < 600.))
+                .count()
+        };
+        assert_eq!(minimap(&host), 0, "the minimap is hidden");
+
+        // Taken out of the file, they're everywhere again.
+        settings.borrow_mut().write_file("");
+        host.ensure_loaded(&outputs, None, UNIX, None, serde_json::json!({ "gaps": 8 }));
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", pill));
+        assert!(minimap(&host) > 0, "the minimap is back");
+    }
+
+    #[test]
     fn a_menu_is_at_a_depth_of_its_own_over_the_islands() {
         let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
         let workspace = middle_of(&host, "DP-1", "1");

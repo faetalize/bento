@@ -91,6 +91,8 @@ impl Sources {
         match name {
             "solid-js" | "solid-js/store" => return stock("vendor/solid"),
             "bento" | "bento/jsx-runtime" => return stock("runtime/bento"),
+            // A module's own exports, which bento's compiler hands to the runtime.
+            "bento:self" => return Ok(String::from(base)),
             _ => (),
         }
         if let Some(rest) = name.strip_prefix("bento:") {
@@ -214,6 +216,12 @@ fn scripts_in(dir: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
+/// What ends every script with JSX: it hands the runtime its exports, so that where a shell shows
+/// the components among them follows the shell's `placed` setting, whoever's they are.
+const PLACEABLE: &str = "\nimport * as __bentoExports from \"bento:self\";\n\
+                         import { __placeable } from \"bento\";\n\
+                         __placeable(import.meta, __bentoExports);\n";
+
 /// Compiles the script `name` to JavaScript: its JSX with Solid's compiler for bento's renderer,
 /// then its TypeScript taken out.
 pub fn compile(name: &str, source: &str) -> anyhow::Result<String> {
@@ -234,9 +242,11 @@ pub fn compile(name: &str, source: &str) -> anyhow::Result<String> {
             generate: solidjs_compiler::Generate::Universal,
             ..Default::default()
         };
-        solidjs_compiler::compile(source, &options)
+        let mut code = solidjs_compiler::compile(source, &options)
             .map_err(|err| anyhow!("{err}"))?
-            .code
+            .code;
+        code.push_str(PLACEABLE);
+        code
     } else {
         String::from(source)
     };

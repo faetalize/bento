@@ -380,6 +380,22 @@ What a shell can use, an editor shows: bento keeps a copy of its modules, its sh
 }
 ```
 
+Every shell, bento's own and yours, also has `placed` in its block: where it shows modules' components, which bento keeps for every module without the module or the shell doing anything. A component goes by its module and its name, like `loadouts.LoadoutPill` or `workspaces.Minimap`, as the module exports it; `monitors` keeps it to some monitors, all of them unless it names some, and `shown=false` hides it everywhere. Hiding one doesn't stop its module: its binds still work. For the unix shell:
+
+```kdl
+// ~/.config/bento/shell.kdl
+unix {
+    placed {
+        component name="loadouts.LoadoutPill" {
+            monitors "DP-3"
+        }
+        component name="workspaces.Minimap" shown=false
+    }
+}
+```
+
+A component that makes its own surfaces, like the launcher, is only shown or hidden.
+
 `bento msg shell` prints the running shell's settings and actions.
 
 A call the shell spends more than 200 ms of CPU time on, like a script stuck in a loop, is cut off, and bento starts the shell over, since the call left it half-way through; time a busy machine keeps bento waiting doesn't count. `reload-shell`, on <kbd>Mod</kbd><kbd>Shift</kbd><kbd>Escape</kbd>, starts it over when you ask, and lets go of the keyboard should the shell ever keep it; it's `bento msg action reload-shell` from a terminal.
