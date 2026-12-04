@@ -36,4 +36,6 @@ pub fn category() -> Category {
                     .keywords(&["failed", "warning"]),
                 ),
         )
+        .group(Group::untitled().setting(Setting::page("Environment Variables", "environment")))
+        .subpage(super::environment::category())
 }

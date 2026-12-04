@@ -37,7 +37,6 @@ pub fn category() -> Category {
             "Startup Apps",
             &["autostart", "login", "start", "add"],
         )
-        .subpage(super::environment::category())
 }
 
 /// How something starts with bento.
@@ -500,22 +499,6 @@ fn refresh(view: &Rc<View>) {
         view.column.remove(&child);
     }
     view.column.append(&apps_group(view));
-    view.column.append(&environment_link(view));
-}
-
-/// The row that opens the Environment Variables page.
-fn environment_link(view: &Rc<View>) -> gtk::Widget {
-    let row = adw::ActionRow::builder()
-        .title("Environment Variables")
-        .activatable(true)
-        .action_name("win.open-page")
-        .action_target(&"environment".to_variant())
-        .build();
-    row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-    view.ctx.anchor("startup.environment", &row);
-    let group = adw::PreferencesGroup::new();
-    group.add(&row);
-    group.upcast()
 }
 
 fn remove_button(tooltip: &str) -> gtk::Button {

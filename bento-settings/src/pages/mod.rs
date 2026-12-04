@@ -34,15 +34,11 @@ mod wallpaper;
 
 pub use declared::{placed, search_index};
 
-use crate::model::{Category, Section};
+use crate::model::{Category, Group, Section, Setting};
 
 pub fn sections() -> Vec<Section> {
     vec![
         Section::untitled(vec![account::category()]),
-        Section::new(
-            "Personalization",
-            vec![appearance::category(), layout::category()],
-        ),
         Section::new(
             "Desktop",
             vec![
@@ -50,6 +46,10 @@ pub fn sections() -> Vec<Section> {
                 multitasking::category(),
                 control_center::category(),
             ],
+        ),
+        Section::new(
+            "Personalization",
+            vec![appearance::category(), layout::category()],
         ),
         Section::new(
             "Devices",
@@ -62,15 +62,24 @@ pub fn sections() -> Vec<Section> {
             ],
         ),
         Section::new(
-            "System",
+            "General",
             vec![
-                startup::category(),
+                apps(),
                 location::category(),
                 system::category(),
                 about::category(),
             ],
         ),
     ]
+}
+
+/// What apps do with bento, each a page of its own: what starts at login, for now.
+fn apps() -> Category {
+    Category::settings("apps", "Apps")
+        .icon("ph-squares-four-symbolic")
+        .keywords(&["applications", "programs"])
+        .group(Group::untitled().setting(Setting::page("Startup Apps", "startup")))
+        .subpage(startup::category())
 }
 
 /// One page with a tab for each, like GNOME's. Each tab keeps its own id, which settings name.
