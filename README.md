@@ -380,7 +380,7 @@ What a shell can use, an editor shows: bento keeps a copy of its modules, its sh
 }
 ```
 
-Every shell, bento's own and yours, also has `placed` in its block: where it shows modules' components, which bento keeps for every module without the module or the shell doing anything. A component goes by its module and its name, like `loadouts.LoadoutPill` or `workspaces.Minimap`, as the module exports it; `monitors` keeps it to some monitors, all of them unless it names some, and `shown=false` hides it everywhere. Hiding one doesn't stop its module: its binds still work. A shell written with a setting of its own called `placed` keeps it, and goes without bento's. For the unix shell:
+Every shell, bento's own and yours, also has `placed` in its block: where it shows modules' components, which bento keeps for every module without the module or the shell doing anything. A component goes by its module and its name, like `loadouts.LoadoutPill` or `workspaces.Minimap`, as the module exports it; `monitors` keeps it to some monitors, all of them unless it names some, and `shown=false` hides it everywhere. Hiding one takes it out of the shell, along with what it opens, like the launcher; its module's actions that need nothing shown still work, like `load-loadout` with the loadouts' pill hidden. A shell written with a setting of its own called `placed` keeps it, and goes without bento's. For the unix shell:
 
 ```kdl
 // ~/.config/bento/shell.kdl

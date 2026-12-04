@@ -193,9 +193,11 @@ rather than by the modules or the shells: every shell, bento's own and one's own
 `loadouts.LoadoutPill`, only on some monitors, or not at all. It's a component's, not a module's,
 since a module can export several, like the workspaces and the minimap; and it's the shell's,
 since which monitor something shows on is how that shell lays itself out. Hiding a component
-doesn't stop its module: its binds and actions still work. bento's settings list the components the
-shell shows as it loads, parts of other parts too, and those `placed` names that it doesn't show
-now, on the Shell page, each shown or hidden and kept to some monitors.
+takes it out of the shell, along with what it opens, like the launcher; its module's actions that
+need nothing shown still work, like loading a loadout with the loadouts' pill hidden. bento's
+settings list the components the shell shows as it loads, parts of other parts too, and those
+`placed` names that it doesn't show now, on the Shell page, each shown or hidden and kept to some
+monitors.
 
 ## Materials
 

@@ -272,7 +272,8 @@ pub fn group(ctx: &PageContext, shell: &Shell) -> Option<adw::PreferencesGroup> 
 
     let description = match &read {
         Ok(_) => String::from(
-            "Where this shell shows each of its parts. Hidden ones still work, like their binds.",
+            "Where this shell shows each of its parts. A hidden one is gone with what it opens, \
+             but actions that show nothing, like loading a loadout, still work.",
         ),
         Err(problem) => format!("{problem}, so these stay as they are until it's fixed there."),
     };
