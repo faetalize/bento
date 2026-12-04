@@ -3713,6 +3713,43 @@ mod tests {
         ));
         settle(&mut host, &mut now);
         assert!(shows(&host, "DP-1", "play"));
+        // Swapped, it's still known as itself, with a mark, and a right click puts it back.
+        host.set_workspaces(serde_json::json!({
+            "DP-1": [
+                { "index": 0, "name": "web", "active": true, "focused": true, "id": 8 },
+                { "index": 1, "name": null, "active": false, "focused": false, "id": 11 },
+            ],
+            "DP-2": [
+                { "index": 0, "name": "code", "active": true, "focused": false, "id": 7 },
+                { "index": 1, "name": null, "active": false, "focused": false, "id": 10 },
+            ],
+        }));
+        host.pointer_moved(None);
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "work"));
+        assert!(shows(&host, "DP-1", "object-flip-horizontal-symbolic"));
+        host.take_actions();
+        let pill = middle_of(&host, "DP-1", "work");
+        host.press(3, 3, SceneHost::at("DP-1", pill));
+        host.release(3, 3, SceneHost::at("DP-1", pill));
+        let moved: Vec<(String, serde_json::Value)> = host
+            .take_actions()
+            .into_iter()
+            .filter(|a| a["name"] == "move-workspace-to-monitor")
+            .map(|a| {
+                (
+                    a["args"][0].as_str().unwrap().to_owned(),
+                    a["workspace"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            moved,
+            [
+                (String::from("DP-2"), serde_json::json!(8)),
+                (String::from("DP-1"), serde_json::json!(7)),
+            ]
+        );
     }
 
     #[test]

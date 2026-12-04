@@ -7,7 +7,8 @@
 // In the bar they're one pill, which names the loadout on screen. The pointer on it brings out the
 // pinned ones beside it, to load with a click, and a click on the pill opens all of them, where
 // they're saved, renamed, pinned and taken away. A right click loads one with its workspaces
-// swapped across its monitors. A bind loads one by its name: `load-loadout "Work"`.
+// swapped across its monitors; one showing swapped is still known as itself, with a mark, and a
+// right click on the pill puts it back. A bind loads one by its name: `load-loadout "Work"`.
 
 import {
   action, after, currentOutput, notify, onAction, outputs, useModule, windows, workspaces,
@@ -104,26 +105,33 @@ function placesOf(loadout: Loadout): Place[] {
   return [...byMonitor.values()];
 }
 
-/** Whether its workspaces are the ones its monitors show. */
-export function showing(loadout: Loadout) {
+/** Its places, or with `swapped`, its workspaces the other way around across its monitors. */
+function arranged(loadout: Loadout, swapped: boolean): Place[] {
   const places = placesOf(loadout);
-  return (
-    places.length > 0 &&
-    places.every((place) =>
-      workspaces(place.monitor).some((ws) => ws.active && same(ws.name, place.workspace)),
-    )
+  if (!swapped) return places;
+  const names = places.map((place) => place.workspace).reverse();
+  return places.map((place, index) => ({ ...place, workspace: names[index] }));
+}
+
+const shows = (places: Place[]) =>
+  places.length > 0 &&
+  places.every((place) =>
+    workspaces(place.monitor).some((ws) => ws.active && same(ws.name, place.workspace)),
   );
+
+/** How its monitors show it: as it's saved, swapped, or not at all. One with a single monitor is
+ * never swapped. */
+export function showing(loadout: Loadout): "saved" | "swapped" | null {
+  if (shows(arranged(loadout, false))) return "saved";
+  if (placesOf(loadout).length > 1 && shows(arranged(loadout, true))) return "swapped";
+  return null;
 }
 
 /** Shows `loadout`: each of its workspaces on its monitor, the missing ones made, and the focus
  * left on `output`, the current one unless it says. `swapped` puts its workspaces the other way
  * around across its monitors. */
 export function load(loadout: Loadout, options: { swapped?: boolean; output?: OutputName | null } = {}) {
-  let places = placesOf(loadout);
-  if (options.swapped) {
-    const names = places.map((place) => place.workspace).reverse();
-    places = places.map((place, index) => ({ ...place, workspace: names[index] }));
-  }
+  const places = arranged(loadout, options.swapped ?? false);
   const connected = outputs();
   const away = places.filter((place) => !connected.includes(place.monitor));
   if (away.length > 0) {
@@ -256,7 +264,11 @@ const LINGER = 350;
 export function LoadoutPill(props: { output: OutputName; open?: boolean; onOpen: () => void }) {
   const [near, setNear] = createSignal(false);
   let leaving: (() => void) | null = null;
-  const shown = () => loadouts().find(showing);
+  const shown = () => loadouts().find((loadout) => showing(loadout) !== null);
+  const swapped = () => {
+    const loadout = shown();
+    return loadout !== undefined && showing(loadout) === "swapped";
+  };
   const others = () => loadouts().filter((loadout) => loadout.pinned && loadout !== shown());
   const out = () => near() && !props.open && others().length > 0;
   return (
@@ -280,14 +292,18 @@ export function LoadoutPill(props: { output: OutputName; open?: boolean; onOpen:
           setNear(false);
           props.onOpen();
         }}
+        // The other way around from how it shows: swapped, or back as it's saved.
         onRightClick={() => {
           const loadout = shown();
-          if (loadout) load(loadout, { swapped: true, output: props.output });
+          if (loadout) load(loadout, { swapped: !swapped(), output: props.output });
         }}
       >
         <image icon="ph-squares-four-symbolic" style={{ color: shown() ? "fg" : "fg/0.6" }} />
         <Show when={shown()}>
           <text style={{ fontWeight: 600, lineClamp: 1 }}>{shown()!.name}</text>
+        </Show>
+        <Show when={swapped()}>
+          <image icon="object-flip-horizontal-symbolic" size={14} style={{ color: "fg/0.7" }} />
         </Show>
         <image icon="pan-down-symbolic" size={12} style={{ color: "fg/0.6" }} />
       </box>
@@ -377,9 +393,20 @@ export function LoadoutsPanel(props: { output: OutputName; onLoaded?: () => void
                 <Show
                   when={renaming() === index()}
                   fallback={
-                    <text style={{ fontWeight: showing(loadout) ? 700 : 600, lineClamp: 1 }}>
-                      {loadout.name}
-                    </text>
+                    <box style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
+                      <box style={{ flexShrink: 1, minWidth: 0 }}>
+                        <text style={{ fontWeight: showing(loadout) ? 700 : 600, lineClamp: 1 }}>
+                          {loadout.name}
+                        </text>
+                      </box>
+                      <Show when={showing(loadout) === "swapped"}>
+                        <image
+                          icon="object-flip-horizontal-symbolic"
+                          size={14}
+                          style={{ color: "fg/0.7", flexShrink: 0 }}
+                        />
+                      </Show>
+                    </box>
                   }
                 >
                   <box style={{ padding: [2, 8], margin: [0, -8], borderRadius: 8, background: "fg/0.08" }}>
