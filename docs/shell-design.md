@@ -229,6 +229,12 @@ shell sends them up off the screen, and the pointer coming near the top edge bri
   icons; quick things, like the sound output switcher and the clipboard's button; and the status
   icons (network, sound, battery and the like), which open the control center.
 
+The islands and everything else of this shell's are at depths of their own in the overlay layer,
+under other programs' overlays: each depth is drawn over the ones behind it, and glass melts only
+with the glass at its depth, blurring what's behind it, the shell's own depths too. The bars, their
+panels and what comes out of them are at one depth, so they melt together; menus are at one in
+front of it, apart, blurring what they're over.
+
 They don't show the focused window or a taskbar. Where one grows near another they melt together, as one piece
 of glass.
 

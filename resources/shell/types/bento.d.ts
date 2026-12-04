@@ -77,7 +77,7 @@ declare module "bento" {
    * - `acrylic`: what's behind, blurred and tinted;
    * - `glass`: what's behind, blurred and refracted through a bezel.
    * Shapes of glass, acrylic or mica that come close melt together, as one piece, when they're
-   * in surfaces of the same layer and the same side of `z`. */
+   * in surfaces of the same layer and the same `z`, its depth. */
   export type Material = "none" | "solid" | "mica" | "acrylic" | "glass";
 
   export type Align = "start" | "center" | "end" | "stretch" | "baseline";
@@ -396,7 +396,12 @@ declare module "bento" {
     layer?: Layer;
     /** Where it goes in its layer: other programs' surfaces there are at 0, so it's below them
      * with a negative `z` and above them otherwise; among the shell's own, higher is in front,
-     * and the same `z` goes in the order they came. 1 unless it says. */
+     * and the same `z` goes in the order they came. 1 unless it says.
+     *
+     * Each `z` is a depth of its own, drawn over the depths behind it: its glass melts only with
+     * the glass at its depth, and blurs what's behind it, the shell's own depths too, as a menu
+     * over a bar blurs the bar. What should melt together, like a bar and what comes out of it,
+     * goes at one `z`; `bento:modules/ui` names the depths its shells use, `DEPTH`. */
     z?: number;
     /** The edges it's held to, at its margins from them. Held to two opposite edges, it
      * stretches between them unless its style gives its size; else it's as big as what it

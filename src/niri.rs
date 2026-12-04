@@ -5737,42 +5737,52 @@ impl Niri {
                             &mut |elem| push(OutputRenderElements::ShellCopy(elem)),
                         );
                     }
-                    scene.render_content(&output_name, $band, None, &mut |elem| {
-                        push(OutputRenderElements::Scene(elem))
-                    });
-                    scene.render_glass(
-                        &output_name,
-                        $band,
-                        None,
-                        output_scale.x,
-                        scene_blur,
-                        self.glass_frame(output),
-                        &mut |elem| push(LayerSurfaceRenderElement::BackgroundEffect(elem).into()),
-                    );
+                    // Each depth over its glass, from the front: the glass of one blurs the depths
+                    // behind it.
+                    for depth in scene.depths(&output_name, $band) {
+                        scene.render_content(&output_name, depth, None, &mut |elem| {
+                            push(OutputRenderElements::Scene(elem))
+                        });
+                        scene.render_glass(
+                            &output_name,
+                            depth,
+                            None,
+                            output_scale.x,
+                            scene_blur,
+                            self.glass_frame(output),
+                            &mut |elem| {
+                                push(LayerSurfaceRenderElement::BackgroundEffect(elem).into())
+                            },
+                        );
+                    }
                 }
             }};
             ($band:expr, $ns:expr, $geo:expr) => {{
                 if let Some(scene) = &self.scene {
-                    scene.render_content(&output_name, $band, $ns, &mut |elem| {
-                        if let Some(elem) = scale_relocate_crop(elem, output_scale, zoom, $geo) {
-                            push(elem.into());
-                        }
-                    });
-                    scene.render_glass(
-                        &output_name,
-                        $band,
-                        $ns,
-                        output_scale.x,
-                        scene_blur,
-                        self.glass_frame(output),
-                        &mut |elem| {
-                            let elem = LayerSurfaceRenderElement::BackgroundEffect(elem);
+                    for depth in scene.depths(&output_name, $band) {
+                        scene.render_content(&output_name, depth, $ns, &mut |elem| {
                             if let Some(elem) = scale_relocate_crop(elem, output_scale, zoom, $geo)
                             {
                                 push(elem.into());
                             }
-                        },
-                    );
+                        });
+                        scene.render_glass(
+                            &output_name,
+                            depth,
+                            $ns,
+                            output_scale.x,
+                            scene_blur,
+                            self.glass_frame(output),
+                            &mut |elem| {
+                                let elem = LayerSurfaceRenderElement::BackgroundEffect(elem);
+                                if let Some(elem) =
+                                    scale_relocate_crop(elem, output_scale, zoom, $geo)
+                                {
+                                    push(elem.into());
+                                }
+                            },
+                        );
+                    }
                 }
             }};
         }

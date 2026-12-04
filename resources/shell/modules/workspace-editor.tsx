@@ -6,7 +6,7 @@ import {
   Surface, action, focusedOutput, onAction, outputs, useModule, workspaces, type Meta, type Workspace,
 } from "bento";
 import { createSignal, onCleanup, Show } from "solid-js";
-import { Button, grows, growsWith, popup } from "bento:modules/ui";
+import { Button, DEPTH, grows, growsWith, popup } from "bento:modules/ui";
 
 export const meta = {
   actions: {
@@ -87,7 +87,7 @@ function Editor(props: { edit: { output: string; id: number; index: number; orig
     <Surface
       output={edit.output}
       layer="overlay"
-      z={-1}
+      z={DEPTH.shell}
       keyboard="exclusive"
       onEscape={close}
       onOutside={close}

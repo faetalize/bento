@@ -15,6 +15,13 @@ export const ISLAND = 36;
 /** The room on either side of an icon that's a button, inside its hover. */
 export const ICON_ROOM = 6;
 
+/** The shell's depths in the overlay layer, as surfaces' `z`: under other programs' overlays,
+ * which are at 0, like a screenshot tool's. Each `z` is a depth of its own, whose glass melts
+ * only with the glass at its depth and blurs what's behind it. The bars, their panels and what
+ * comes out of them, like toasts, are at `shell`, so they melt together; menus are at `menu`,
+ * over them and apart. */
+export const DEPTH = { shell: -2, menu: -1 } as const;
+
 // ------------------------------------------------------------------------------------------------
 // What's open over the desktop: one panel, launcher or editor at a time, by a key of its own, and
 // what's open over it that came out of it, like a menu over the rest of the tray.
@@ -650,8 +657,9 @@ export interface FlyoutProps {
   at?: { x: number; y: number };
   /** The keys it has while it takes them, before Escape closes it: `true` when one was used. */
   onKey?: (event: KeyEvent) => boolean | void;
-  /** The layer it's in, and its place there, the top layer over the shell's bars unless it
-   * says, as a menu goes over the shell in the overlay layer. */
+  /** The layer it's in, and its depth there: the top layer at the depth of a bar there, 1,
+   * unless it says, so that its glass melts out of the bar's, as a menu goes over the shell at a
+   * depth of its own in the overlay layer. */
   layer?: "background" | "bottom" | "top" | "overlay";
   z?: number;
   children?: JSX.Element;
@@ -709,7 +717,7 @@ export function Flyout(props: FlyoutProps) {
     <Surface
       output={props.output}
       layer={props.layer ?? "top"}
-      z={props.z ?? 2}
+      z={props.z ?? 1}
       attach={props.from || props.at ? {
         to: props.from ?? props.at!, side: side(), align: props.align ?? "center",
         gap: props.gap ?? 12,

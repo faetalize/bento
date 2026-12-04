@@ -22,7 +22,7 @@ use smithay::utils::{Buffer, Physical, Rectangle, Scale, Transform};
 use super::script::{self, Shell};
 use super::settings::Settings;
 use super::vk::{Renderer, Target};
-use super::{Band, Item, Material, NodeId, Theme, CLICK};
+use super::{Band, Depth, Item, Material, NodeId, Theme, CLICK};
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
 use crate::render_helpers::background_effect::BackgroundEffectElement;
 use crate::render_helpers::framebuffer_effect::FramebufferEffect;
@@ -267,8 +267,8 @@ pub struct SceneHost {
     wrote_reference: bool,
     renderer: Option<Renderer>,
     renderer_failed: bool,
-    /// Each output's scene, by band.
-    outputs: HashMap<(String, Band), OutputScene>,
+    /// Each output's scene, by depth.
+    outputs: HashMap<(String, Depth), OutputScene>,
     last_advance: Option<Instant>,
     /// Goes up whenever the scene changed or moved.
     generation: u64,
@@ -971,19 +971,25 @@ impl SceneHost {
         }
 
         let scene = shell.scene.borrow();
-        // Each band with surfaces is drawn; one whose last surface went is drawn empty once, to
-        // let its pictures go.
-        let mut bands = scene.bands(output);
-        for (name, band) in self.outputs.keys() {
-            if name == output && !bands.contains(band) {
-                bands.push(*band);
+        // Each depth with surfaces is drawn; one whose last surface went is drawn empty once, to
+        // let its pictures go, and then forgotten.
+        let mut depths = scene.depths(output);
+        self.outputs.retain(|(name, depth), state| {
+            name != output
+                || depths.contains(depth)
+                || state.shown.is_some()
+                || !state.targets.is_empty()
+        });
+        for (name, depth) in self.outputs.keys() {
+            if name == output && !depths.contains(depth) {
+                depths.push(*depth);
             }
         }
-        for band in bands {
-            let items = scene.draw(output, band);
+        for depth in depths {
+            let items = scene.draw_depth(output, depth);
             let state = self
                 .outputs
-                .entry((String::from(output), band))
+                .entry((String::from(output), depth))
                 .or_insert_with(|| OutputScene {
                     targets: Vec::new(),
                     next: 0,
@@ -1006,16 +1012,29 @@ impl SceneHost {
         self.renderer.as_ref().is_some_and(Renderer::loading)
     }
 
-    /// Pushes what output `output`'s surfaces in `band` show, over their glass. Bands under the
-    /// windows are pushed once with each workspace, `ns` being which.
+    /// The depths of output `output`'s surfaces in `band` that are drawn, from the front to the
+    /// back, the order they're pushed in: each one's content, then its glass.
+    pub fn depths(&self, output: &str, band: Band) -> Vec<Depth> {
+        let mut depths: Vec<Depth> = self
+            .outputs
+            .keys()
+            .filter(|(name, depth)| name == output && depth.band == band)
+            .map(|(_, depth)| *depth)
+            .collect();
+        depths.sort_by(|a, b| b.cmp(a));
+        depths
+    }
+
+    /// Pushes what output `output`'s surfaces at `depth` show, over their glass. Depths under
+    /// the windows are pushed once with each workspace, `ns` being which.
     pub fn render_content(
         &self,
         output: &str,
-        band: Band,
+        depth: Depth,
         ns: Option<usize>,
         push: &mut dyn FnMut(SceneElement),
     ) {
-        let Some(state) = self.outputs.get(&(String::from(output), band)) else {
+        let Some(state) = self.outputs.get(&(String::from(output), depth)) else {
             return;
         };
         let Some(buffer) = &state.shown else {
@@ -1050,19 +1069,19 @@ impl SceneHost {
             .unwrap_or_default()
     }
 
-    /// Pushes the glass under output `output`'s surfaces in `band`.
+    /// Pushes the glass under output `output`'s surfaces at `depth`.
     #[allow(clippy::too_many_arguments)]
     pub fn render_glass(
         &self,
         output: &str,
-        band: Band,
+        depth: Depth,
         ns: Option<usize>,
         scale: f64,
         blur: niri_config::Blur,
         frame: GlassFrame,
         push: &mut dyn FnMut(BackgroundEffectElement),
     ) {
-        let Some(state) = self.outputs.get(&(String::from(output), band)) else {
+        let Some(state) = self.outputs.get(&(String::from(output), depth)) else {
             return;
         };
         if !state.glass.is_empty() {
@@ -3694,6 +3713,35 @@ mod tests {
         ));
         settle(&mut host, &mut now);
         assert!(shows(&host, "DP-1", "play"));
+    }
+
+    #[test]
+    fn a_menu_is_at_a_depth_of_its_own_over_the_islands() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        let workspace = middle_of(&host, "DP-1", "1");
+        right_click(&mut host, workspace);
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "Rename"));
+        let item = middle_of(&host, "DP-1", "Rename");
+
+        // The frontmost depth with glass at a point.
+        let glass_at = |point: [f32; 2]| {
+            let scene = host.shell.as_ref().unwrap().scene.borrow();
+            scene.depths("DP-1").into_iter().rev().find(|depth| {
+                scene.draw_depth("DP-1", *depth).iter().any(|item| {
+                    matches!(item, Item::Shape { rect, material: Material::Glass, .. }
+                        if point[0] >= rect[0] && point[0] <= rect[0] + rect[2]
+                            && point[1] >= rect[1] && point[1] <= rect[1] + rect[3])
+                })
+            })
+        };
+        let island = glass_at(workspace).expect("the island is glass");
+        let menu = glass_at(item).expect("the menu is glass");
+        // Apart, its glass doesn't melt into the islands', and blurs them; it's in front, but
+        // in the same band, under other programs' overlays.
+        assert_ne!(menu, island);
+        assert!(menu > island, "{menu:?} {island:?}");
+        assert_eq!(menu.band, Band::OverlayBelow);
     }
 
     #[test]

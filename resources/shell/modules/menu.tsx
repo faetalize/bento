@@ -5,7 +5,7 @@
 
 import { mountApart, type Edge, type KeyEvent, type OutputName, type SceneNode } from "bento";
 import { createSignal, For, Show } from "solid-js";
-import { Flyout, popup } from "bento:modules/ui";
+import { DEPTH, Flyout, popup } from "bento:modules/ui";
 
 /** An item of a menu: what it says, what it does, and a menu of its own, or a line between
  * groups of items. */
@@ -78,10 +78,11 @@ function Menus() {
             padding={6}
             radius={12}
             keyboard
-            // Over the shell, apart from its glass, but under other programs' overlays, like a
-            // screenshot tool's, and the lock screen.
+            // Over the shell at a depth of its own, its glass apart from the shell's and blurring
+            // it, but under other programs' overlays, like a screenshot tool's, and the lock
+            // screen.
             layer="overlay"
-            z={-1}
+            z={DEPTH.menu}
             onKey={(event) => keys.current?.(event)}
           >
             <Pages items={menu.items} />

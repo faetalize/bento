@@ -180,7 +180,7 @@ The config names the shell, and bento starts it, and starts it again if it exits
 shell "bento-shell"
 ```
 
-bento hands it a Wayland connection of its own, through `WAYLAND_SOCKET`. On that connection only, the `bento_shell_v1` protocol (`resources/bento-shell-v1.xml`) gives the shell the `shell-action` binds, like `toggle-launcher`, and glass: the shell gives bento rounded shapes for each of its surfaces, and bento refracts, blurs and lights what's behind them, melting shapes that come close into one piece.
+bento hands it a Wayland connection of its own, through `WAYLAND_SOCKET`. On that connection only, the `bento_shell_v1` protocol (`resources/bento-shell-v1.xml`) gives the shell the `shell-action` binds, like `toggle-launcher`, and glass: the shell gives bento rounded shapes for each of its surfaces, and bento refracts, blurs and lights what's behind them, melting shapes that come close into one piece. bento's own built-in shell draws its surfaces at depths: each surface's `z` is one, drawn over those behind it, its glass melting only with the glass at its depth and blurring what's behind it, so a menu over the bar is apart from the bar's glass and blurs it.
 Without a `shell` line, bento starts no shell.
 
 ### Other desktop shells

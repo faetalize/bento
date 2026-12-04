@@ -9,7 +9,7 @@ import {
   Surface, after, bentoStyle, focusedOutput, fullscreen, outputs, useOutput,
 } from "bento";
 import { createSignal, For } from "solid-js";
-import { Divider, ISLAND, Island, popup } from "bento:modules/ui";
+import { DEPTH, Divider, ISLAND, Island, popup } from "bento:modules/ui";
 import { Minimap, Workspaces } from "bento:modules/workspaces";
 import { LoadoutPill, LoadoutsPanel } from "bento:modules/loadouts";
 import { ClockIsland } from "bento:modules/clock";
@@ -35,7 +35,7 @@ export default function Unix() {
             output={output}
             anchor={["top", "left", "right"]}
             layer="overlay"
-            z={-1}
+            z={DEPTH.shell}
             reserve={bentoStyle().gaps + ISLAND}
             keyboard={busy(output) ? "exclusive" : "none"}
             onEscape={() => popup.close()}
