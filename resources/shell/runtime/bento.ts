@@ -394,10 +394,6 @@ function placedComponent(Comp: any, props: any) {
   });
 }
 
-/** What a bento from before compiled the shell's own file against, which a session that started
- * with one still does until it's logged into again. */
-export const __placingComponent = placedComponent;
-
 export function useModule(
   module: { name: string },
   meta: { settings?: Record<string, any>; actions?: Record<string, any> },
