@@ -321,28 +321,26 @@ impl WifiService {
         self.with_bus(async move |bus, this| {
             let reply = match known {
                 Some(connection) => {
-                    let args = (object(&connection), object(&device), object("/"));
                     dbus::call(
                         &bus,
                         SERVICE,
                         MANAGER_PATH,
                         MANAGER,
                         "ActivateConnection",
-                        Some(args.to_variant()),
+                        Some(activate_args(&connection, &device)),
                     )
                     .await
                     .map(|_| None)
                 }
                 None => {
                     let settings = new_connection(&ssid, secure.then_some(password).flatten());
-                    let args = Variant::tuple_from_iter([settings, object(&device), object("/")]);
                     dbus::call(
                         &bus,
                         SERVICE,
                         MANAGER_PATH,
                         MANAGER,
                         "AddAndActivateConnection",
-                        Some(args),
+                        Some(add_and_activate_args(settings, &device)),
                     )
                     .await
                     .map(|reply| reply.child_value(0).str().map(String::from))
@@ -385,6 +383,18 @@ impl WifiService {
             let _ = dbus::call(&bus, SERVICE, &connection, CONNECTION, "Delete", None).await;
         });
     }
+}
+
+/// `ActivateConnection`'s arguments, `(ooo)`: the saved `connection` on `device`, on whichever
+/// access point it names. A Rust tuple of variants would make each one a `v` instead.
+fn activate_args(connection: &str, device: &str) -> Variant {
+    Variant::tuple_from_iter([object(connection), object(device), object("/")])
+}
+
+/// `AddAndActivateConnection`'s arguments, `(a{sa{sv}}oo)`: the new connection's `settings` on
+/// `device`, on whichever access point they name.
+fn add_and_activate_args(settings: Variant, device: &str) -> Variant {
+    Variant::tuple_from_iter([settings, object(device), object("/")])
 }
 
 fn object(path: &str) -> Variant {
@@ -611,5 +621,23 @@ mod tests {
         );
         let wireless = section(&secure, "802-11-wireless").unwrap();
         assert_eq!(dbus::lookup::<Vec<u8>>(&wireless, "ssid").unwrap(), b"home");
+    }
+
+    #[test]
+    fn a_saved_connection_is_activated_by_three_object_paths() {
+        let args = activate_args(
+            "/org/freedesktop/NetworkManager/Settings/4",
+            "/org/freedesktop/NetworkManager/Devices/3",
+        );
+        assert_eq!(args.type_().as_str(), "(ooo)");
+    }
+
+    #[test]
+    fn a_new_connection_is_added_with_its_settings_and_two_object_paths() {
+        let args = add_and_activate_args(
+            new_connection("cafe", Some(String::from("hunter22"))),
+            "/org/freedesktop/NetworkManager/Devices/3",
+        );
+        assert_eq!(args.type_().as_str(), "(a{sa{sv}}oo)");
     }
 }
