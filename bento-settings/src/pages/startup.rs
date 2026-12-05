@@ -7,8 +7,8 @@
 //! - Bento autostart: the config's `spawn-at-startup` lines, which run a program directly.
 //! - Bento shell autostart: its `spawn-sh-at-startup` lines, which run a line through `sh`.
 //!
-//! A line pasted from somewhere, like one a program's docs give for niri or Hyprland, is read for
-//! what it runs and which kind it is.
+//! A `spawn-at-startup` or `spawn-sh-at-startup` line pasted from a program's docs for niri is
+//! read for what it runs and which kind it is.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -174,7 +174,7 @@ struct Pasted {
 }
 
 /// Reads a pasted line: one from a niri or bento config, like `spawn-at-startup "qs" "-c"
-/// "noctalia-shell"`, a Hyprland `exec-once = …`, a Sway or i3 `exec …`, or a command.
+/// "noctalia-shell"`, or a command.
 fn read_pasted(text: &str) -> Option<Pasted> {
     let line = text
         .lines()
@@ -206,36 +206,6 @@ fn read_pasted(text: &str) -> Option<Pasted> {
                 kind: Some(kind),
                 from: Some("a niri or bento config"),
             });
-        }
-    }
-
-    // Hyprland's `exec-once = …` and `exec = …`.
-    for keyword in ["exec-once", "exec"] {
-        if let Some(rest) = line.strip_prefix(keyword) {
-            if let Some(rest) = rest.trim_start().strip_prefix('=') {
-                let command = Command::from_text(rest)?;
-                return Some(Pasted {
-                    kind: Some(command.bento_kind()),
-                    command,
-                    from: Some("a Hyprland config"),
-                });
-            }
-        }
-    }
-
-    // Sway's and i3's `exec …` and `exec_always …`.
-    for keyword in ["exec_always", "exec"] {
-        if let Some(rest) = line.strip_prefix(keyword) {
-            if rest.starts_with(char::is_whitespace) {
-                let rest = rest.trim_start();
-                let rest = rest.strip_prefix("--no-startup-id").unwrap_or(rest);
-                let command = Command::from_text(rest)?;
-                return Some(Pasted {
-                    kind: Some(command.bento_kind()),
-                    command,
-                    from: Some("a Sway or i3 config"),
-                });
-            }
         }
     }
 
@@ -965,23 +935,6 @@ mod tests {
                 command: Command::Line(String::from("swaybg -i ~/bg.png")),
                 kind: Some(Kind::BentoShell),
                 from: Some("a niri or bento config"),
-            })
-        );
-        // Hyprland's, which run through a shell there, so one that needs it stays a line.
-        assert_eq!(
-            read_pasted("exec-once = waybar & hyprpaper"),
-            Some(Pasted {
-                command: Command::Line(String::from("waybar & hyprpaper")),
-                kind: Some(Kind::BentoShell),
-                from: Some("a Hyprland config"),
-            })
-        );
-        assert_eq!(
-            read_pasted("exec --no-startup-id nm-applet --indicator"),
-            Some(Pasted {
-                command: words(&["nm-applet", "--indicator"]),
-                kind: Some(Kind::Bento),
-                from: Some("a Sway or i3 config"),
             })
         );
         // A comment above it is skipped.
