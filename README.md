@@ -221,7 +221,7 @@ binds {
 }
 ```
 
-The volume, brightness and media keys run bento's own actions, `volume-up`, `volume-down`, `toggle-mute`, `toggle-mic-mute`, `brightness-up`, `brightness-down`, `media-play-pause`, `media-next`, `media-previous` and `media-stop`, which need nothing else installed and work on the lock screen.
+The volume, brightness and media keys run bento's own actions, `volume-up`, `volume-down`, `toggle-mute`, `toggle-mic-mute`, `brightness-up`, `brightness-down`, `media-play-pause`, `media-next`, `media-previous` and `media-stop`, which need nothing else installed; their default binds work on the lock screen too.
 The brightness keys change the focused monitor, or the laptop's panel where that monitor can't be set, and the media keys work the player that's playing, or the first, as the control center shows it.
 A volume or brightness key goes 5% at a time, and `step=10` changes it: `XF86AudioRaiseVolume { volume-up step=10; }`.
 

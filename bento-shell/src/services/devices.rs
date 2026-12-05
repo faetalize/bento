@@ -3,8 +3,9 @@
 //! PulseAudio server.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use libpulse_binding::callbacks::ListResult;
 use libpulse_binding::context::subscribe::InterestMaskSet;
@@ -114,7 +115,7 @@ pub struct Devices {
 }
 
 /// Which of the two lists a device is in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Output,
     Input,
@@ -135,7 +136,13 @@ pub struct DeviceService {
     on_change: Box<dyn Fn(&Devices)>,
     /// Others that hear the devices changed, after `on_change`.
     listeners: RefCell<Vec<Box<dyn Fn()>>>,
+    /// What was set on devices that the sound server hasn't said yet, by device: when, the
+    /// volume and whether it's muted.
+    taken: RefCell<HashMap<(Kind, String), (Instant, Option<f64>, Option<bool>)>>,
 }
+
+/// How long a volume or mute just set counts, if the sound server doesn't say it.
+const TAKEN_FOR: Duration = Duration::from_secs(1);
 
 /// What a read of the devices has gathered so far.
 #[derive(Default)]
@@ -164,6 +171,7 @@ impl DeviceService {
             stale: Cell::new(false),
             on_change: Box::new(on_change),
             listeners: RefCell::default(),
+            taken: RefCell::default(),
         });
         (this.on_change)(&this.state.borrow());
         let weak = Rc::downgrade(&this);
@@ -406,10 +414,11 @@ impl DeviceService {
         } else {
             0.
         };
-        let volume = Volume((volume * f64::from(Volume::NORMAL.0)).round() as u32);
-        if volumes.scale(volume).is_none() {
+        let level = Volume((volume * f64::from(Volume::NORMAL.0)).round() as u32);
+        if volumes.scale(level).is_none() {
             return;
         }
+        self.took(kind, name, Some(volume), None);
         let name = self.volume_of(kind, name);
         if let Some(context) = self.context.borrow_mut().as_mut() {
             let mut introspect = context.introspect();
@@ -470,16 +479,6 @@ impl DeviceService {
         self.state.borrow().on_pipewire
     }
 
-    /// The default device of `kind`, if there's one.
-    pub fn active(&self, kind: Kind) -> Option<Device> {
-        let state = self.state.borrow();
-        let list = match kind {
-            Kind::Output => &state.outputs,
-            Kind::Input => &state.inputs,
-        };
-        list.iter().find(|device| device.active).cloned()
-    }
-
     /// The volume of the device named `name`, as it shows.
     pub fn volume(&self, kind: Kind, name: &str) -> Option<f64> {
         self.find(kind, name).map(|device| device.volume)
@@ -492,6 +491,7 @@ impl DeviceService {
     }
 
     pub fn set_muted(&self, kind: Kind, name: &str, muted: bool) {
+        self.took(kind, name, None, Some(muted));
         let name = self.volume_of(kind, name);
         if let Some(context) = self.context.borrow_mut().as_mut() {
             let mut introspect = context.introspect();
@@ -500,6 +500,38 @@ impl DeviceService {
                 Kind::Input => introspect.set_source_mute_by_name(&name, muted, None),
             };
         }
+    }
+
+    /// The device named `name` was set to `volume` or `muted`, which [`active`](Self::active)
+    /// gives until the sound server says so, or for a second, so a key pressed again before then
+    /// steps from there.
+    fn took(&self, kind: Kind, name: &str, volume: Option<f64>, muted: Option<bool>) {
+        let mut taken = self.taken.borrow_mut();
+        let entry = taken
+            .entry((kind, name.to_owned()))
+            .or_insert((Instant::now(), None, None));
+        entry.0 = Instant::now();
+        entry.1 = volume.or(entry.1);
+        entry.2 = muted.or(entry.2);
+    }
+
+    /// The default device of `kind`, with what was just set on it and the sound server hasn't
+    /// said yet.
+    pub fn active(&self, kind: Kind) -> Option<Device> {
+        let state = self.state.borrow();
+        let list = match kind {
+            Kind::Output => &state.outputs,
+            Kind::Input => &state.inputs,
+        };
+        let mut device = list.iter().find(|device| device.active).cloned()?;
+        let taken = self.taken.borrow();
+        if let Some((at, volume, muted)) = taken.get(&(kind, device.name.clone())) {
+            if at.elapsed() < TAKEN_FOR {
+                device.volume = volume.unwrap_or(device.volume);
+                device.muted = muted.unwrap_or(device.muted);
+            }
+        }
+        Some(device)
     }
 
     fn find(&self, kind: Kind, name: &str) -> Option<Device> {
@@ -848,6 +880,23 @@ impl DeviceService {
     }
 
     fn publish(&self, devices: Devices) {
+        // What was set and is now said, or was set long enough ago, is the server's again.
+        self.taken
+            .borrow_mut()
+            .retain(|(kind, name), (at, volume, muted)| {
+                let list = match kind {
+                    Kind::Output => &devices.outputs,
+                    Kind::Input => &devices.inputs,
+                };
+                let said = list
+                    .iter()
+                    .find(|device| &device.name == name)
+                    .is_some_and(|device| {
+                        volume.is_none_or(|volume| (device.volume - volume).abs() < 0.005)
+                            && muted.is_none_or(|muted| device.muted == muted)
+                    });
+                !said && at.elapsed() < TAKEN_FOR
+            });
         if *self.state.borrow() == devices {
             return;
         }

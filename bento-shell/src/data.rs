@@ -656,23 +656,51 @@ fn action_command(
         .filter(|by| by.is_finite())
         .unwrap_or(0.);
     match command["cmd"].as_str().unwrap_or_default() {
-        // The output's display, or the first, which is a laptop's own panel where there's one.
+        // The output's display, as Settings → Displays finds it, or a laptop's own panel where
+        // that one can't be set.
         "brightness-step" => {
             let displays = brightness.displays();
-            let output = command["output"].as_str();
-            let display = displays
-                .iter()
-                .find(|display| Some(display.id.as_str()) == output)
-                .or(displays.first());
+            let text = |key: &str| command[key].as_str();
+            let index = text("output").and_then(|output| {
+                bento_brightness::display_for(
+                    output,
+                    text("model"),
+                    text("serial"),
+                    displays
+                        .iter()
+                        .map(|d| (d.id.as_str(), d.model.as_deref(), d.serial.as_deref())),
+                )
+            });
+            // A monitor plugged in since they were looked for is found for a later press. Looking
+            // asks every monitor over its cable, so it's not more than once a minute, for a
+            // monitor that can't be set.
+            let output = text("output").unwrap_or_default();
+            if index.is_none() && !bento_brightness::built_in(output) && brightness.detected() {
+                thread_local! {
+                    static LOOKED: std::cell::Cell<Option<std::time::Instant>> =
+                        const { std::cell::Cell::new(None) };
+                }
+                let now = std::time::Instant::now();
+                let recent = LOOKED
+                    .get()
+                    .is_some_and(|at| now - at < std::time::Duration::from_secs(60));
+                if !recent {
+                    LOOKED.set(Some(now));
+                    brightness.detect();
+                }
+            }
+            let display = index
+                .map(|index| &displays[index])
+                .or_else(|| displays.iter().find(|d| d.id.starts_with("backlight-")));
             if let Some(display) = display {
-                let value = (display.value + by).clamp(0., 1.);
-                brightness.set(&display.id, value);
-                say(&json!({
-                    "type": "brightness-stepped",
-                    "id": display.id,
-                    "label": display.label,
-                    "value": value,
-                }));
+                if let Some(value) = brightness.step(&display.id, by) {
+                    say(&json!({
+                        "type": "brightness-stepped",
+                        "id": display.id,
+                        "label": display.label,
+                        "value": value,
+                    }));
+                }
             }
         }
         "volume-step" | "mute-toggle" => {

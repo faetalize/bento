@@ -157,6 +157,29 @@ impl BrightnessService {
         });
     }
 
+    /// Makes the display `id` brighter or dimmer by `by`, from what it's at now, and gives what
+    /// it's set to. A backlight is read again first, since something else may have set it, like
+    /// Settings or another program, unless a value set here is still on its way.
+    pub fn step(self: &Rc<Self>, id: &str, by: f64) -> Option<f64> {
+        let display = self
+            .displays
+            .borrow()
+            .iter()
+            .find(|d| d.id == id)
+            .cloned()?;
+        let mut now = display.value;
+        if let How::Backlight(name) = &display.how {
+            if !self.setting.borrow().contains_key(id) {
+                if let Some((raw, max)) = read_backlight(name) {
+                    now = f64::from(raw) / f64::from(max);
+                }
+            }
+        }
+        let value = (now + by).clamp(0., 1.);
+        self.set(id, value);
+        Some(value)
+    }
+
     /// Sets the display `id` to `value`, from 0 to 1.
     pub fn set(self: &Rc<Self>, id: &str, value: f64) {
         let value = if value.is_finite() {
@@ -308,6 +331,45 @@ fn parse_vcp(text: &str) -> Option<(u32, u32)> {
     let current = words.next()?.parse().ok()?;
     let max: u32 = words.next()?.parse().ok()?;
     (max > 0).then_some((current, max))
+}
+
+/// Whether a connector is a laptop's own panel, set by its backlight rather than over DDC/CI.
+pub fn built_in(connector: &str) -> bool {
+    ["eDP", "LVDS", "DSI"]
+        .iter()
+        .any(|kind| connector.starts_with(kind))
+}
+
+/// Which of `displays`, each its id, model and serial number, sets the brightness of the output
+/// `connector`, with `model` and `serial`. A laptop's panel goes by its backlight, whose name says
+/// nothing of the panel. A monitor goes by its connector, or, where ddcutil didn't say the output,
+/// like with NVIDIA's driver, by its model and serial number, if no other one could be it.
+pub fn display_for<'a>(
+    connector: &str,
+    model: Option<&str>,
+    serial: Option<&str>,
+    displays: impl IntoIterator<Item = (&'a str, Option<&'a str>, Option<&'a str>)>,
+) -> Option<usize> {
+    let displays: Vec<_> = displays.into_iter().collect();
+    if built_in(connector) {
+        return displays
+            .iter()
+            .position(|(id, ..)| id.starts_with("backlight-"));
+    }
+    if let Some(index) = displays.iter().position(|(id, ..)| *id == connector) {
+        return Some(index);
+    }
+    let same = |(id, found_model, found_serial): &(&str, Option<&str>, Option<&str>)| {
+        id.starts_with("i2c-")
+            && model.is_some()
+            && *found_model == model
+            && (found_serial.is_none() || serial.is_none() || *found_serial == serial)
+    };
+    let mut candidates = (0..displays.len()).filter(|&i| same(&displays[i]));
+    match (candidates.next(), candidates.next()) {
+        (Some(one), None) => Some(one),
+        _ => None,
+    }
 }
 
 fn backlight_dir() -> PathBuf {

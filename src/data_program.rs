@@ -62,6 +62,10 @@ impl Drop for DataProgram {
 impl Niri {
     /// Starts the data program, or starts it over when bento's own shell was turned on or off.
     pub fn update_data_program(&mut self) {
+        // Tests reload the config without a data program.
+        if cfg!(test) {
+            return;
+        }
         let no_shell = !self
             .config
             .borrow()
@@ -91,11 +95,19 @@ impl Niri {
         let _ = writeln!(running.stdin, "{command}");
     }
 
-    /// Changes the focused monitor's brightness by `by`, from -1 to 1.
+    /// Changes the focused monitor's brightness by `by`, from -1 to 1. Its model and serial
+    /// number find it where ddcutil doesn't say its connector.
     pub fn step_brightness(&mut self, by: f64) {
-        let output = self.current_output().map(|o| o.name());
+        let name = self
+            .current_output()
+            .and_then(|o| o.user_data().get::<niri_config::OutputName>())
+            .cloned();
         self.data_command(&serde_json::json!({
-            "cmd": "brightness-step", "output": output, "by": by,
+            "cmd": "brightness-step",
+            "output": name.as_ref().map(|n| &n.connector),
+            "model": name.as_ref().and_then(|n| n.model.as_ref()),
+            "serial": name.as_ref().and_then(|n| n.serial.as_ref()),
+            "by": by,
         }));
     }
 
@@ -122,6 +134,15 @@ impl Niri {
         }
         let mut child = match command.spawn() {
             Ok(child) => child,
+            // Without bento-shell installed there's nothing to start again: the config's next
+            // reload tries once more.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                warn!(
+                    "bento-shell isn't installed: the volume, brightness and media actions do \
+                     nothing without its data program"
+                );
+                return;
+            }
             Err(err) => {
                 warn!("error starting the data program: {err:?}");
                 self.retry_data_program();
@@ -131,6 +152,7 @@ impl Niri {
         let (Some(stdout), Some(stdin)) = (child.stdout.take(), child.stdin.take()) else {
             let _ = child.kill();
             let _ = child.wait();
+            self.retry_data_program();
             return;
         };
         // A file reads from a shared reference, which the event loop gives.
@@ -181,6 +203,7 @@ impl Niri {
                 warn!("error reading the data program: {err:?}");
                 let _ = child.kill();
                 let _ = child.wait();
+                self.retry_data_program();
                 return;
             }
         };
@@ -227,7 +250,8 @@ impl Niri {
     }
 
     /// A line the data program said: what bento's actions changed goes to the IPC's subscribers,
-    /// and all of it to bento's own shell.
+    /// and the rest to bento's own shell. Those are events rather than state, which the shell
+    /// keeps and hands a shell loaded again.
     fn data_line(&mut self, line: &str) {
         let Ok(data) = serde_json::from_str::<serde_json::Value>(line) else {
             return;
@@ -246,8 +270,11 @@ impl Niri {
             }),
             _ => None,
         };
-        if let (Some(event), Some(server)) = (event, &mut self.ipc_server) {
-            server.send_event(event);
+        if let Some(event) = event {
+            if let Some(server) = &mut self.ipc_server {
+                server.send_event(event);
+            }
+            return;
         }
         let for_shell = self
             .data_program

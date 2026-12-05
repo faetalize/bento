@@ -4856,17 +4856,6 @@ fn allowed_when_locked(action: &Action) -> bool {
             | Action::SwitchLayout(_)
             | Action::ToggleKeyboardShortcutsInhibit
             | Action::ToggleTouchpad
-            // The keys of a laptop or a keyboard for the brightness, the volume and what plays.
-            | Action::BrightnessUp(_)
-            | Action::BrightnessDown(_)
-            | Action::VolumeUp(_)
-            | Action::VolumeDown(_)
-            | Action::ToggleMute
-            | Action::ToggleMicMute
-            | Action::MediaPlayPause
-            | Action::MediaNext
-            | Action::MediaPrevious
-            | Action::MediaStop
     )
 }
 
