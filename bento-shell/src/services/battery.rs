@@ -235,8 +235,14 @@ mod tests {
 
     #[test]
     fn a_full_battery_on_the_charger_is_charged() {
-        assert_eq!(level_icon(100., Some(4)), "battery-level-100-charged-symbolic");
+        assert_eq!(
+            level_icon(100., Some(4)),
+            "battery-level-100-charged-symbolic"
+        );
         assert_eq!(level_icon(100., Some(2)), "battery-level-100-symbolic");
-        assert_eq!(level_icon(9.9, Some(1)), "battery-level-0-charging-symbolic");
+        assert_eq!(
+            level_icon(9.9, Some(1)),
+            "battery-level-0-charging-symbolic"
+        );
     }
 }

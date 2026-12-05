@@ -1,9 +1,10 @@
 //! Wi-Fi, through NetworkManager: whether it's on, the networks around, and joining or leaving
 //! one. A network that's new and has a password gets it from the shell, and if joining it fails
-//! the connection made for it is removed, so a mistyped password isn't kept.
+//! the connection made for it is removed, so a mistyped password isn't kept. A saved network
+//! whose password changed gets the new one from the shell too, kept in its saved connection.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -36,16 +37,79 @@ const NETWORKS: usize = 16;
 /// How long a join may take before it counts as failed.
 const JOIN_TIME: Duration = Duration::from_secs(30);
 
+/// An access point's `Flags`: `NM_802_11_AP_FLAGS_PRIVACY`, which alone means WEP.
+const PRIVACY: u32 = 0x1;
+/// The key management in an access point's `WpaFlags` and `RsnFlags`, `NM_802_11_AP_SEC_KEY_MGMT_*`.
+const KEY_MGMT_PSK: u32 = 0x100;
+const KEY_MGMT_802_1X: u32 = 0x200;
+const KEY_MGMT_SAE: u32 = 0x400;
+const KEY_MGMT_OWE: u32 = 0x800;
+const KEY_MGMT_EAP_SUITE_B_192: u32 = 0x2000;
+
+/// How a network is secured, by its access point's flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Security {
+    Open,
+    /// Enhanced Open: encrypted, with no password.
+    Owe,
+    Wep,
+    /// WPA and WPA2 Personal, and WPA3's transition mode, which takes them too.
+    Psk,
+    /// WPA3 Personal alone.
+    Sae,
+    /// WPA Enterprise, which signs in with a username and more; the shell can't ask for those.
+    Enterprise,
+}
+
+impl Security {
+    fn from_flags(flags: u32, wpa: u32, rsn: u32) -> Self {
+        let keys = wpa | rsn;
+        if keys & KEY_MGMT_PSK != 0 {
+            Self::Psk
+        } else if keys & KEY_MGMT_SAE != 0 {
+            Self::Sae
+        } else if keys & (KEY_MGMT_802_1X | KEY_MGMT_EAP_SUITE_B_192) != 0 {
+            Self::Enterprise
+        } else if keys & KEY_MGMT_OWE != 0 {
+            Self::Owe
+        } else if keys != 0 {
+            // WPA of a kind not named above: a password is the likeliest.
+            Self::Psk
+        } else if flags & PRIVACY != 0 {
+            Self::Wep
+        } else {
+            // Open, or the open half of Enhanced Open's transition mode.
+            Self::Open
+        }
+    }
+
+    /// Whether joining takes a password.
+    pub fn has_password(self) -> bool {
+        matches!(self, Self::Wep | Self::Psk | Self::Sae)
+    }
+}
+
 /// A network around, as the shell shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Network {
     pub ssid: String,
     /// From 0 to 100.
     pub strength: u8,
-    pub secure: bool,
+    pub security: Security,
     /// Whether there's a saved connection for it.
     pub known: bool,
     pub active: bool,
+}
+
+/// What a read of NetworkManager finds.
+struct Read {
+    state: State,
+    /// The Wi-Fi device's path.
+    device: Option<String>,
+    /// Saved connections by the SSID they're for.
+    known: HashMap<String, String>,
+    /// How every network seen is secured, the ones not shown too.
+    security: HashMap<String, Security>,
 }
 
 /// What the device and NetworkManager say, before it's turned into what the shell shows.
@@ -61,9 +125,16 @@ struct State {
 /// A join on its way: the network, the connection made for it if it was new, and when it
 /// started.
 struct Joining {
+    /// Tells this join's reply from an earlier one's.
+    id: u64,
     ssid: String,
     added: Option<String>,
+    /// Whether NetworkManager has answered the call that started it.
+    answered: bool,
     started: std::time::Instant,
+    /// Whether the device had failed already when it started, from an earlier join, so that
+    /// isn't taken for this one failing.
+    failed_before: bool,
     /// Whether the device has been seen joining, so a disconnected device after it means it
     /// gave up.
     seen: bool,
@@ -76,7 +147,14 @@ pub struct WifiService {
     device: RefCell<Option<String>>,
     /// Saved connections by the SSID they're for.
     known: RefCell<HashMap<String, String>>,
+    /// How every network last seen is secured, by its SSID.
+    security: RefCell<HashMap<String, Security>>,
     joining: RefCell<Option<Joining>>,
+    /// The next join's id.
+    next_join: Cell<u64>,
+    /// Joins that failed before NetworkManager answered, so a connection it then says it made
+    /// for one is removed.
+    failed_unanswered: RefCell<HashSet<u64>>,
     soon: dbus::Soon,
     generation: Cell<u64>,
     state: RefCell<State>,
@@ -93,7 +171,10 @@ impl WifiService {
             subscriptions: RefCell::default(),
             device: RefCell::default(),
             known: RefCell::default(),
+            security: RefCell::default(),
             joining: RefCell::default(),
+            next_join: Cell::default(),
+            failed_unanswered: RefCell::default(),
             soon: dbus::Soon::default(),
             generation: Cell::default(),
             state: RefCell::default(),
@@ -184,9 +265,15 @@ impl WifiService {
             if this.generation.get() != generation {
                 return;
             }
-            let (state, device, known) = read;
+            let Read {
+                state,
+                device,
+                known,
+                security,
+            } = read;
             *this.device.borrow_mut() = device;
             *this.known.borrow_mut() = known;
+            *this.security.borrow_mut() = security;
             this.follow_join(&state);
             let changed = *this.state.borrow() != state;
             *this.state.borrow_mut() = state;
@@ -210,7 +297,7 @@ impl WifiService {
         }
         let busy = (PREPARE..ACTIVATED).contains(&state.device_state);
         join.seen |= busy;
-        let failed = state.device_state == FAILED
+        let failed = (state.device_state == FAILED && (join.seen || !join.failed_before))
             || (join.seen && !busy && !active)
             || join.started.elapsed() > JOIN_TIME;
         if !failed {
@@ -218,16 +305,70 @@ impl WifiService {
         }
         let join = joining.take().unwrap();
         drop(joining);
-        if let (Some(added), Some(bus)) = (join.added, self.bus.borrow().clone()) {
-            glib::spawn_future_local(async move {
-                let _ = dbus::call(&bus, SERVICE, &added, CONNECTION, "Delete", None).await;
-            });
+        if !join.answered {
+            // The connection made for it, if one was, comes with the answer.
+            self.failed_unanswered.borrow_mut().insert(join.id);
+        }
+        if let Some(added) = join.added {
+            self.delete(added);
         }
         (self.on_change)(&json!({
             "type": "wifi-error",
             "ssid": join.ssid,
             "message": "Couldn't join the network. Check its password.",
         }));
+    }
+
+    /// NetworkManager's answer to join `id`'s call: the connection it made, if it was new, or
+    /// what went wrong. Only the join still on its way takes it, so a slow answer to one left for
+    /// another doesn't end or change the other. Gives a connection made for a join that already
+    /// failed, to remove.
+    fn answered(
+        self: &Rc<Self>,
+        id: u64,
+        ssid: &str,
+        reply: Result<Option<String>, String>,
+    ) -> Option<String> {
+        let failed_already = self.failed_unanswered.borrow_mut().remove(&id);
+        let current = self
+            .joining
+            .borrow()
+            .as_ref()
+            .is_some_and(|join| join.id == id);
+        match reply {
+            Ok(added) if current => {
+                if let Some(join) = self.joining.borrow_mut().as_mut() {
+                    join.added = added;
+                    join.answered = true;
+                }
+                None
+            }
+            // It failed before this came, so what was made for it goes.
+            Ok(Some(added)) if failed_already => Some(added),
+            // It joined, or was left for another network: a connection made for it may well
+            // work, and a wrong password can be typed again.
+            Ok(_) => None,
+            Err(message) => {
+                if current {
+                    self.joining.take();
+                    self.publish();
+                    (self.on_change)(&json!({
+                        "type": "wifi-error", "ssid": ssid, "message": message,
+                    }));
+                }
+                None
+            }
+        }
+    }
+
+    /// Removes the saved connection at `path`.
+    fn delete(&self, path: String) {
+        let Some(bus) = self.bus.borrow().clone() else {
+            return;
+        };
+        glib::spawn_future_local(async move {
+            let _ = dbus::call(&bus, SERVICE, &path, CONNECTION, "Delete", None).await;
+        });
     }
 
     fn publish(&self) {
@@ -237,7 +378,9 @@ impl WifiService {
             .iter()
             .map(|n| {
                 json!({
-                    "ssid": n.ssid, "strength": n.strength, "secure": n.secure,
+                    "ssid": n.ssid, "strength": n.strength,
+                    "secure": n.security.has_password(),
+                    "enterprise": n.security == Security::Enterprise,
                     "known": n.known, "active": n.active,
                 })
             })
@@ -282,15 +425,14 @@ impl WifiService {
             return;
         };
         self.with_bus(async move |bus, _| {
-            let options = VariantDict::new(None).end();
-            // NetworkManager refuses scans too close together, which is fine.
+            // NetworkManager refuses scans too close together, which is fine, so it isn't logged.
             let _ = bus
                 .call_future(
                     Some(SERVICE),
                     &device,
                     WIRELESS,
                     "RequestScan",
-                    Some(&(options,).to_variant()),
+                    Some(&scan_args()),
                     None,
                     gio::DBusCallFlags::NONE,
                     -1,
@@ -299,66 +441,41 @@ impl WifiService {
         });
     }
 
-    /// Joins the network `ssid`, with `password` if it's new and has one.
+    /// Joins the network `ssid`, with `password` if it's new and has one, or if it's saved and
+    /// its password changed.
     pub fn join(self: &Rc<Self>, ssid: String, password: Option<String>) {
         let Some(device) = self.device.borrow().clone() else {
             return;
         };
         let known = self.known.borrow().get(&ssid).cloned();
-        let secure = self
-            .state
-            .borrow()
-            .networks
-            .iter()
-            .any(|n| n.ssid == ssid && n.secure);
+        // From every network seen, not only those shown. One not seen lately is secured if a
+        // password came for it.
+        let security =
+            self.security
+                .borrow()
+                .get(&ssid)
+                .copied()
+                .unwrap_or(if password.is_some() {
+                    Security::Psk
+                } else {
+                    Security::Open
+                });
+        let id = self.next_join.get();
+        self.next_join.set(id + 1);
         *self.joining.borrow_mut() = Some(Joining {
+            id,
             ssid: ssid.clone(),
             added: None,
+            answered: false,
             started: std::time::Instant::now(),
+            failed_before: self.state.borrow().device_state == FAILED,
             seen: false,
         });
         self.publish();
         self.with_bus(async move |bus, this| {
-            let reply = match known {
-                Some(connection) => {
-                    dbus::call(
-                        &bus,
-                        SERVICE,
-                        MANAGER_PATH,
-                        MANAGER,
-                        "ActivateConnection",
-                        Some(activate_args(&connection, &device)),
-                    )
-                    .await
-                    .map(|_| None)
-                }
-                None => {
-                    let settings = new_connection(&ssid, secure.then_some(password).flatten());
-                    dbus::call(
-                        &bus,
-                        SERVICE,
-                        MANAGER_PATH,
-                        MANAGER,
-                        "AddAndActivateConnection",
-                        Some(add_and_activate_args(settings, &device)),
-                    )
-                    .await
-                    .map(|reply| reply.child_value(0).str().map(String::from))
-                }
-            };
-            match reply {
-                Ok(added) => {
-                    if let Some(join) = this.joining.borrow_mut().as_mut() {
-                        join.added = added;
-                    }
-                }
-                Err(err) => {
-                    this.joining.take();
-                    this.publish();
-                    (this.on_change)(&json!({
-                        "type": "wifi-error", "ssid": ssid, "message": err.message(),
-                    }));
-                }
+            let reply = start_join(&bus, &ssid, &device, known, security, password).await;
+            if let Some(failed) = this.answered(id, &ssid, reply) {
+                this.delete(failed);
             }
             this.refresh_soon();
         });
@@ -385,38 +502,170 @@ impl WifiService {
     }
 }
 
+/// Asks NetworkManager to join `ssid` on `device`: by its saved `known` connection, with
+/// `password` put in it first if one came, or by a new connection. Gives the new connection's
+/// path, or what went wrong.
+async fn start_join(
+    bus: &DBusConnection,
+    ssid: &str,
+    device: &str,
+    known: Option<String>,
+    security: Security,
+    password: Option<String>,
+) -> Result<Option<String>, String> {
+    let manager = async |method: &str, args: Option<Variant>| {
+        let args =
+            args.ok_or_else(|| String::from("NetworkManager gave a path that isn't one."))?;
+        dbus::call(bus, SERVICE, MANAGER_PATH, MANAGER, method, Some(args))
+            .await
+            .map_err(|err| err.message().to_owned())
+    };
+    match known {
+        Some(connection) => {
+            if let Some(password) = password {
+                set_password(bus, &connection, security, &password).await?;
+            }
+            manager("ActivateConnection", activate_args(&connection, device)).await?;
+            Ok(None)
+        }
+        None => {
+            let settings = new_connection(ssid, security, password.as_deref())?;
+            let reply = manager(
+                "AddAndActivateConnection",
+                add_and_activate_args(settings, device),
+            )
+            .await?;
+            Ok(reply.child_value(0).str().map(String::from))
+        }
+    }
+}
+
+/// Puts `password` in the saved connection at `connection`, keeping the rest of its settings.
+async fn set_password(
+    bus: &DBusConnection,
+    connection: &str,
+    security: Security,
+    password: &str,
+) -> Result<(), String> {
+    let message = |err: glib::Error| err.message().to_owned();
+    let reply = dbus::call(bus, SERVICE, connection, CONNECTION, "GetSettings", None)
+        .await
+        .map_err(message)?;
+    let settings: Settings = reply
+        .child_value(0)
+        .get()
+        .ok_or_else(|| String::from("NetworkManager's settings for it couldn't be read."))?;
+    let settings = with_password(settings, security, password)?;
+    dbus::call(
+        bus,
+        SERVICE,
+        connection,
+        CONNECTION,
+        "Update",
+        Some(dbus::args([settings.to_variant()])),
+    )
+    .await
+    .map_err(message)?;
+    Ok(())
+}
+
 /// `ActivateConnection`'s arguments, `(ooo)`: the saved `connection` on `device`, on whichever
-/// access point it names. A Rust tuple of variants would make each one a `v` instead.
-fn activate_args(connection: &str, device: &str) -> Variant {
-    Variant::tuple_from_iter([object(connection), object(device), object("/")])
+/// access point it names. `None` if a path isn't one.
+fn activate_args(connection: &str, device: &str) -> Option<Variant> {
+    Some(dbus::args([
+        dbus::object(connection)?,
+        dbus::object(device)?,
+        dbus::object("/")?,
+    ]))
 }
 
 /// `AddAndActivateConnection`'s arguments, `(a{sa{sv}}oo)`: the new connection's `settings` on
-/// `device`, on whichever access point they name.
-fn add_and_activate_args(settings: Variant, device: &str) -> Variant {
-    Variant::tuple_from_iter([settings, object(device), object("/")])
+/// `device`, on whichever access point they name. `None` if the device's path isn't one.
+fn add_and_activate_args(settings: Variant, device: &str) -> Option<Variant> {
+    Some(dbus::args([
+        settings,
+        dbus::object(device)?,
+        dbus::object("/")?,
+    ]))
 }
 
-fn object(path: &str) -> Variant {
-    glib::variant::ObjectPath::try_from(path.to_owned())
-        .map(|path| path.to_variant())
-        .unwrap_or_else(|_| {
-            glib::variant::ObjectPath::try_from(String::from("/"))
-                .unwrap()
-                .to_variant()
-        })
+/// `RequestScan`'s arguments, `(a{sv})`, with no options.
+fn scan_args() -> Variant {
+    dbus::args([VariantDict::new(None).end()])
 }
 
-/// The settings of a connection for the network `ssid`: WPA with `password` if it has one, else
-/// open.
-fn new_connection(ssid: &str, password: Option<String>) -> Variant {
+/// A connection's settings, `a{sa{sv}}`: sections by name, each its keys and values.
+type Settings = HashMap<String, HashMap<String, Variant>>;
+
+/// The section of settings that secures a network of `security` with `password`, if it has one,
+/// or what's wrong.
+fn security_section(
+    security: Security,
+    password: Option<&str>,
+) -> Result<Option<HashMap<String, Variant>>, String> {
+    let section = |pairs: Vec<(&str, Variant)>| {
+        let section: HashMap<String, Variant> = pairs
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect();
+        Ok(Some(section))
+    };
+    let needs_password = || String::from("It needs a password.");
+    match security {
+        Security::Open => Ok(None),
+        Security::Owe => section(vec![("key-mgmt", "owe".to_variant())]),
+        Security::Psk | Security::Sae => {
+            let password = password.ok_or_else(needs_password)?;
+            let key_mgmt = if security == Security::Sae {
+                "sae"
+            } else {
+                "wpa-psk"
+            };
+            section(vec![
+                ("key-mgmt", key_mgmt.to_variant()),
+                ("psk", password.to_variant()),
+            ])
+        }
+        Security::Wep => {
+            let password = password.ok_or_else(needs_password)?;
+            section(vec![
+                ("key-mgmt", "none".to_variant()),
+                ("wep-key0", password.to_variant()),
+                ("wep-key-type", wep_key_type(password).to_variant()),
+            ])
+        }
+        Security::Enterprise => Err(String::from(
+            "It signs in with a username, which the shell can't ask for yet. Join it with \
+             nmcli or another network app.",
+        )),
+    }
+}
+
+/// `NM_WEP_KEY_TYPE_KEY` for a WEP key as it's stored, 5 or 13 characters or 10 or 26 hex
+/// digits, and `NM_WEP_KEY_TYPE_PASSPHRASE` for anything else.
+fn wep_key_type(password: &str) -> u32 {
+    let hex = password.chars().all(|c| c.is_ascii_hexdigit());
+    match password.len() {
+        5 | 13 => 1,
+        10 | 26 if hex => 1,
+        _ => 2,
+    }
+}
+
+/// The settings of a connection for the network `ssid`, secured as `security` with `password`,
+/// or what's wrong.
+fn new_connection(
+    ssid: &str,
+    security: Security,
+    password: Option<&str>,
+) -> Result<Variant, String> {
     let section = |pairs: Vec<(&str, Variant)>| -> HashMap<String, Variant> {
         pairs
             .into_iter()
             .map(|(key, value)| (key.to_owned(), value))
             .collect()
     };
-    let mut settings: HashMap<String, HashMap<String, Variant>> = HashMap::new();
+    let mut settings: Settings = HashMap::new();
     settings.insert(
         String::from("connection"),
         section(vec![
@@ -428,25 +677,67 @@ fn new_connection(ssid: &str, password: Option<String>) -> Variant {
         String::from("802-11-wireless"),
         section(vec![("ssid", ssid.as_bytes().to_vec().to_variant())]),
     );
-    if let Some(password) = password {
-        settings.insert(
-            String::from("802-11-wireless-security"),
-            section(vec![
-                ("key-mgmt", "wpa-psk".to_variant()),
-                ("psk", password.to_variant()),
-            ]),
-        );
+    if let Some(security) = security_section(security, password)? {
+        settings.insert(String::from("802-11-wireless-security"), security);
     }
-    // `a{sa{sv}}`.
-    settings.to_variant()
+    Ok(settings.to_variant())
 }
 
-/// Reads Wi-Fi's state, the device's path, and the saved connections by SSID.
-async fn read(bus: &DBusConnection) -> (State, Option<String>, HashMap<String, String>) {
-    let mut state = State::default();
-    let Ok(manager) = dbus::properties(bus, SERVICE, MANAGER_PATH, MANAGER).await else {
-        return (state, None, HashMap::new());
+/// A saved connection's `settings` with `password` in place of the one it had, by how it's
+/// saved as secured, or as `security` if it was saved open.
+fn with_password(
+    mut settings: Settings,
+    security: Security,
+    password: &str,
+) -> Result<Settings, String> {
+    let saved = settings.get_mut("802-11-wireless-security");
+    let key_mgmt = saved
+        .as_ref()
+        .and_then(|section| section.get("key-mgmt"))
+        .and_then(|value| value.get::<String>());
+    match (saved, key_mgmt.as_deref()) {
+        (Some(section), Some("wpa-psk" | "sae")) => {
+            section.insert(String::from("psk"), password.to_variant());
+        }
+        (Some(section), Some("none")) => {
+            section.insert(String::from("wep-key0"), password.to_variant());
+            section.insert(
+                String::from("wep-key-type"),
+                wep_key_type(password).to_variant(),
+            );
+        }
+        (Some(_), _) => {
+            return Err(String::from(
+                "Its password can't be changed here. Change it with nmcli or another network app.",
+            ));
+        }
+        (None, _) => {
+            let security = if security.has_password() {
+                security
+            } else {
+                Security::Psk
+            };
+            if let Some(section) = security_section(security, Some(password))? {
+                settings.insert(String::from("802-11-wireless-security"), section);
+            }
+        }
+    }
+    Ok(settings)
+}
+
+/// Reads Wi-Fi's state, the device's path, the saved connections and how the networks around
+/// are secured.
+async fn read(bus: &DBusConnection) -> Read {
+    let mut read = Read {
+        state: State::default(),
+        device: None,
+        known: HashMap::new(),
+        security: HashMap::new(),
     };
+    let Ok(manager) = dbus::properties(bus, SERVICE, MANAGER_PATH, MANAGER).await else {
+        return read;
+    };
+    let state = &mut read.state;
     state.enabled = dbus::lookup::<bool>(&manager, "WirelessEnabled").unwrap_or(false);
     let devices: Vec<String> = dbus::lookup::<Vec<glib::variant::ObjectPath>>(&manager, "Devices")
         .unwrap_or_default()
@@ -461,10 +752,12 @@ async fn read(bus: &DBusConnection) -> (State, Option<String>, HashMap<String, S
             break;
         }
     }
-    let known = known(bus).await;
+    read.known = known(bus).await;
     let Some(device) = device else {
-        return (state, None, known);
+        return read;
     };
+    read.device = Some(device.clone());
+    let state = &mut read.state;
     state.available = true;
     state.device_state = dbus::property(bus, SERVICE, &device, DEVICE, "State")
         .await
@@ -472,7 +765,7 @@ async fn read(bus: &DBusConnection) -> (State, Option<String>, HashMap<String, S
         .and_then(|v| v.get::<u32>())
         .unwrap_or(0);
     let Ok(wireless) = dbus::properties(bus, SERVICE, &device, WIRELESS).await else {
-        return (state, Some(device), known);
+        return read;
     };
     let active_path = dbus::lookup::<glib::variant::ObjectPath>(&wireless, "ActiveAccessPoint")
         .map(|path| path.to_string());
@@ -493,20 +786,24 @@ async fn read(bus: &DBusConnection) -> (State, Option<String>, HashMap<String, S
         };
         let flags = |key| dbus::lookup::<u32>(&point, key).unwrap_or(0);
         seen.push(Network {
-            known: known.contains_key(&ssid),
+            known: read.known.contains_key(&ssid),
             active: active_path.as_deref() == Some(path.as_str()),
             ssid,
             strength: dbus::lookup::<u8>(&point, "Strength").unwrap_or(0),
-            secure: flags("Flags") & 1 != 0 || flags("WpaFlags") != 0 || flags("RsnFlags") != 0,
+            security: Security::from_flags(flags("Flags"), flags("WpaFlags"), flags("RsnFlags")),
         });
     }
-    state.networks = networks(seen);
-    (state, Some(device), known)
+    let shown = networks(seen.clone());
+    // Every network's, the ones past those shown too, as its strongest access point has it.
+    for network in networks_by_name(seen) {
+        read.security.insert(network.ssid, network.security);
+    }
+    read.state.networks = shown;
+    read
 }
 
-/// The networks to show: one for each name, the strongest of its access points, the one in use
-/// first, then the saved ones, then the strongest.
-fn networks(seen: Vec<Network>) -> Vec<Network> {
+/// One network for each name: the strongest of its access points, in use if any is.
+fn networks_by_name(seen: Vec<Network>) -> Vec<Network> {
     let mut by_name: Vec<Network> = Vec::new();
     for network in seen {
         match by_name.iter_mut().find(|n| n.ssid == network.ssid) {
@@ -514,11 +811,19 @@ fn networks(seen: Vec<Network>) -> Vec<Network> {
                 kept.active |= network.active;
                 if network.strength > kept.strength {
                     kept.strength = network.strength;
+                    kept.security = network.security;
                 }
             }
             None => by_name.push(network),
         }
     }
+    by_name
+}
+
+/// The networks to show: one for each name, the strongest of its access points, the one in use
+/// first, then the saved ones, then the strongest.
+fn networks(seen: Vec<Network>) -> Vec<Network> {
+    let mut by_name = networks_by_name(seen);
     by_name.sort_by(|a, b| {
         b.active
             .cmp(&a.active)
@@ -589,10 +894,14 @@ mod tests {
         Network {
             ssid: ssid.to_owned(),
             strength,
-            secure: true,
+            security: Security::Psk,
             known,
             active,
         }
+    }
+
+    fn security(settings: &Variant) -> Option<VariantDict> {
+        section(settings, "802-11-wireless-security")
     }
 
     #[test]
@@ -611,9 +920,9 @@ mod tests {
 
     #[test]
     fn a_new_networks_connection_has_its_password_only_when_it_has_one() {
-        let open = new_connection("cafe", None);
+        let open = new_connection("cafe", Security::Open, None).unwrap();
         assert!(section(&open, "802-11-wireless-security").is_none());
-        let secure = new_connection("home", Some(String::from("hunter22")));
+        let secure = new_connection("home", Security::Psk, Some("hunter22")).unwrap();
         let security = section(&secure, "802-11-wireless-security").unwrap();
         assert_eq!(
             dbus::lookup::<String>(&security, "psk").as_deref(),
@@ -628,16 +937,245 @@ mod tests {
         let args = activate_args(
             "/org/freedesktop/NetworkManager/Settings/4",
             "/org/freedesktop/NetworkManager/Devices/3",
-        );
+        )
+        .unwrap();
         assert_eq!(args.type_().as_str(), "(ooo)");
     }
 
     #[test]
     fn a_new_connection_is_added_with_its_settings_and_two_object_paths() {
         let args = add_and_activate_args(
-            new_connection("cafe", Some(String::from("hunter22"))),
+            new_connection("cafe", Security::Psk, Some("hunter22")).unwrap(),
             "/org/freedesktop/NetworkManager/Devices/3",
-        );
+        )
+        .unwrap();
         assert_eq!(args.type_().as_str(), "(a{sa{sv}}oo)");
+    }
+
+    /// A service with a Wi-Fi device and no bus, and what it tells the shell.
+    fn service() -> (Rc<WifiService>, Rc<RefCell<Vec<Value>>>) {
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let heard = said.clone();
+        let service = Rc::new(WifiService {
+            watch: RefCell::default(),
+            bus: RefCell::default(),
+            subscriptions: RefCell::default(),
+            device: RefCell::new(Some(String::from(
+                "/org/freedesktop/NetworkManager/Devices/3",
+            ))),
+            known: RefCell::default(),
+            security: RefCell::default(),
+            joining: RefCell::default(),
+            next_join: Cell::default(),
+            failed_unanswered: RefCell::default(),
+            soon: dbus::Soon::default(),
+            generation: Cell::default(),
+            state: RefCell::default(),
+            on_change: Box::new(move |value| heard.borrow_mut().push(value.clone())),
+        });
+        (service, said)
+    }
+
+    fn joining(service: &WifiService) -> Option<(String, Option<String>)> {
+        let joining = service.joining.borrow();
+        joining
+            .as_ref()
+            .map(|join| (join.ssid.clone(), join.added.clone()))
+    }
+
+    fn errors(said: &RefCell<Vec<Value>>) -> Vec<String> {
+        said.borrow()
+            .iter()
+            .filter(|value| value["type"] == "wifi-error")
+            .map(|value| value["ssid"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_slow_answer_to_an_earlier_join_leaves_the_later_one_alone() {
+        let (service, said) = service();
+        service.join(String::from("A"), Some(String::from("hunter22")));
+        service.join(String::from("B"), Some(String::from("hunter22")));
+
+        // A's connection isn't taken for B's, so B failing won't remove A's.
+        assert_eq!(
+            service.answered(0, "A", Ok(Some(String::from("/conn/A")))),
+            None
+        );
+        assert_eq!(joining(&service), Some((String::from("B"), None)));
+
+        // Nor does A failing late end B.
+        service.answered(0, "A", Err(String::from("no")));
+        assert_eq!(joining(&service), Some((String::from("B"), None)));
+        assert!(errors(&said).is_empty());
+
+        service.answered(1, "B", Ok(Some(String::from("/conn/B"))));
+        assert_eq!(
+            joining(&service),
+            Some((String::from("B"), Some(String::from("/conn/B"))))
+        );
+    }
+
+    #[test]
+    fn a_connection_made_for_a_join_that_already_failed_is_removed() {
+        let (service, said) = service();
+        service.join(String::from("A"), Some(String::from("hunter22")));
+        let failed = State {
+            available: true,
+            enabled: true,
+            device_state: FAILED,
+            networks: Vec::new(),
+        };
+        service.follow_join(&failed);
+        assert_eq!(joining(&service), None);
+        assert_eq!(errors(&said), ["A"]);
+        assert_eq!(
+            service.answered(0, "A", Ok(Some(String::from("/conn/A")))),
+            Some(String::from("/conn/A"))
+        );
+        assert!(service.failed_unanswered.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_device_failed_from_before_doesnt_fail_a_new_join_at_once() {
+        let (service, said) = service();
+        let failed = State {
+            available: true,
+            enabled: true,
+            device_state: FAILED,
+            networks: Vec::new(),
+        };
+        *service.state.borrow_mut() = failed.clone();
+        service.join(String::from("A"), None);
+        service.follow_join(&failed);
+        assert_eq!(joining(&service), Some((String::from("A"), None)));
+
+        // Once it's seen joining, failing again is this join's.
+        service.follow_join(&State {
+            device_state: PREPARE,
+            ..failed.clone()
+        });
+        service.follow_join(&failed);
+        assert_eq!(joining(&service), None);
+        assert_eq!(errors(&said), ["A"]);
+    }
+
+    #[test]
+    fn a_scan_asks_with_its_options_as_a_dict() {
+        assert_eq!(scan_args().type_().as_str(), "(a{sv})");
+    }
+
+    #[test]
+    fn a_path_that_isnt_one_is_refused_rather_than_taken_for_any_device() {
+        assert!(
+            activate_args("/org/freedesktop/NetworkManager/Settings/4", "not a path").is_none()
+        );
+        assert!(
+            add_and_activate_args(new_connection("cafe", Security::Open, None).unwrap(), "")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn security_comes_from_the_access_points_flags() {
+        assert_eq!(Security::from_flags(0, 0, 0), Security::Open);
+        assert_eq!(Security::from_flags(PRIVACY, 0, 0), Security::Wep);
+        assert_eq!(
+            Security::from_flags(PRIVACY, 0, KEY_MGMT_PSK | 0x8),
+            Security::Psk
+        );
+        // WPA3's transition mode takes WPA2's password too.
+        assert_eq!(
+            Security::from_flags(PRIVACY, 0, KEY_MGMT_PSK | KEY_MGMT_SAE),
+            Security::Psk
+        );
+        assert_eq!(
+            Security::from_flags(PRIVACY, 0, KEY_MGMT_SAE),
+            Security::Sae
+        );
+        assert_eq!(
+            Security::from_flags(PRIVACY, 0, KEY_MGMT_802_1X),
+            Security::Enterprise
+        );
+        assert_eq!(
+            Security::from_flags(PRIVACY, 0, KEY_MGMT_OWE),
+            Security::Owe
+        );
+    }
+
+    #[test]
+    fn each_kind_of_network_gets_its_own_key_management() {
+        let key_mgmt = |kind, password| {
+            let settings = new_connection("net", kind, password).unwrap();
+            security(&settings).and_then(|section| dbus::lookup::<String>(&section, "key-mgmt"))
+        };
+        assert_eq!(
+            key_mgmt(Security::Psk, Some("hunter22")).as_deref(),
+            Some("wpa-psk")
+        );
+        assert_eq!(
+            key_mgmt(Security::Sae, Some("hunter22")).as_deref(),
+            Some("sae")
+        );
+        assert_eq!(
+            key_mgmt(Security::Wep, Some("abcde")).as_deref(),
+            Some("none")
+        );
+        assert_eq!(key_mgmt(Security::Owe, None).as_deref(), Some("owe"));
+        assert_eq!(key_mgmt(Security::Open, None), None);
+
+        let wep = new_connection("net", Security::Wep, Some("a long passphrase")).unwrap();
+        let wep = security(&wep).unwrap();
+        assert_eq!(
+            dbus::lookup::<String>(&wep, "wep-key0").as_deref(),
+            Some("a long passphrase")
+        );
+        assert_eq!(dbus::lookup::<u32>(&wep, "wep-key-type"), Some(2));
+        assert_eq!(wep_key_type("0123456789"), 1);
+
+        assert!(new_connection("net", Security::Enterprise, Some("x")).is_err());
+        assert!(new_connection("net", Security::Psk, None).is_err());
+    }
+
+    #[test]
+    fn a_saved_networks_new_password_keeps_the_rest_of_its_settings() {
+        let saved: Settings = new_connection("home", Security::Sae, Some("old password"))
+            .unwrap()
+            .get()
+            .unwrap();
+        let updated = with_password(saved, Security::Psk, "new password").unwrap();
+        let section = &updated["802-11-wireless-security"];
+        // Saved as WPA3, it stays WPA3, whatever the scan says.
+        assert_eq!(section["key-mgmt"].get::<String>().as_deref(), Some("sae"));
+        assert_eq!(
+            section["psk"].get::<String>().as_deref(),
+            Some("new password")
+        );
+        assert_eq!(
+            updated["connection"]["id"].get::<String>().as_deref(),
+            Some("home")
+        );
+        assert_eq!(updated.to_variant().type_().as_str(), "a{sa{sv}}");
+
+        let open: Settings = new_connection("cafe", Security::Open, None)
+            .unwrap()
+            .get()
+            .unwrap();
+        let secured = with_password(open, Security::Psk, "hunter22").unwrap();
+        assert_eq!(
+            secured["802-11-wireless-security"]["key-mgmt"]
+                .get::<String>()
+                .as_deref(),
+            Some("wpa-psk")
+        );
+    }
+
+    #[test]
+    fn every_networks_security_is_kept_past_those_shown() {
+        let seen: Vec<Network> = (0..NETWORKS + 4)
+            .map(|i| network(&format!("net{i}"), i as u8, false, false))
+            .collect();
+        assert_eq!(networks(seen.clone()).len(), NETWORKS);
+        assert_eq!(networks_by_name(seen).len(), NETWORKS + 4);
     }
 }
