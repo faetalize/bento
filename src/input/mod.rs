@@ -4505,7 +4505,8 @@ fn should_intercept_key<'a>(
 /// Whether what holds the keyboard keeps binds from running, as an app inhibiting shortcuts
 /// does. The layout engine keeps them all. bento's own shell keeps only those without the mod
 /// key: it takes typing and editing keys, and Mod binds, like a screenshot, run over it. So do
-/// a device's own keys, like volume, brightness and media keys, which type nothing.
+/// keys that type nothing: a device's own, like volume, brightness and media keys, and Print,
+/// so a screenshot can be of the open control center.
 fn holds_binds(
     shell_holds: bool,
     engine_holds: bool,
@@ -4515,7 +4516,10 @@ fn holds_binds(
 ) -> bool {
     // The XF86 keysyms are the ones vendors' extra keys send.
     let devices_own = key.is_some_and(|key| (0x1008_0000..=0x1008_ffff).contains(&key.raw()));
-    engine_holds || (shell_holds && !mods.contains(mod_key.to_modifiers()) && !devices_own)
+    // Alt+Print is Sys_Req.
+    let print = key.is_some_and(|key| key == Keysym::Print || key == Keysym::Sys_Req);
+    engine_holds
+        || (shell_holds && !mods.contains(mod_key.to_modifiers()) && !devices_own && !print)
 }
 
 fn find_bind<'a, I: Iterator<Item = &'a Bind> + Clone>(
@@ -5476,6 +5480,31 @@ mod tests {
         assert!(matches!(
             process_close_key(&mut state, &bindings, Modifiers::SUPER, KeyState::Pressed),
             ShouldInterceptResult::InterceptAndHandle(_)
+        ));
+    }
+
+    #[test]
+    fn print_runs_over_the_shell() {
+        let mod_key = ModKey::Super;
+        // A screenshot of the open control center: Print types nothing into it, and Alt+Print
+        // is Sys_Req.
+        for (mods, key) in [
+            (Modifiers::empty(), Keysym::Print),
+            (Modifiers::SHIFT, Keysym::Print),
+            (Modifiers::ALT, Keysym::Sys_Req),
+        ] {
+            assert!(
+                !holds_binds(true, false, mods, mod_key, Some(key)),
+                "{key:?}"
+            );
+        }
+        // The layout engine still keeps it.
+        assert!(holds_binds(
+            false,
+            true,
+            Modifiers::empty(),
+            mod_key,
+            Some(Keysym::Print)
         ));
     }
 
