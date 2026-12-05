@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use bento_brightness::BrightnessService;
 use gtk::{gdk, gio};
 use niri_config::Color;
 
@@ -19,6 +20,35 @@ pub struct PageContext {
     anchors: Rc<RefCell<HashMap<String, gtk::Widget>>>,
     /// The ids of the pages that aren't in the app yet, so rows that open them can say so.
     planned: Rc<Vec<&'static str>>,
+    pub brightness: Brightness,
+}
+
+/// The displays' brightness. Finding the displays takes a moment, so it starts with the app,
+/// and the Displays page has them when it's opened.
+#[derive(Clone)]
+pub struct Brightness {
+    pub service: Rc<BrightnessService>,
+    listeners: Listeners,
+}
+
+/// What hears the displays change, each kept while it says so.
+type Listeners = Rc<RefCell<Vec<Box<dyn Fn() -> bool>>>>;
+
+impl Brightness {
+    fn start() -> Self {
+        let listeners: Listeners = Rc::default();
+        let service = {
+            let listeners = listeners.clone();
+            BrightnessService::start(move |_| listeners.borrow_mut().retain(|listen| listen()))
+        };
+        Self { service, listeners }
+    }
+
+    /// Calls `listen` when the displays are found or one's brightness changes, for as long as it
+    /// returns true.
+    pub fn listen(&self, listen: impl Fn() -> bool + 'static) {
+        self.listeners.borrow_mut().push(Box::new(listen));
+    }
 }
 
 impl PageContext {
@@ -28,6 +58,7 @@ impl PageContext {
             toasts,
             anchors: Rc::default(),
             planned: Rc::new(planned),
+            brightness: Brightness::start(),
         }
     }
 

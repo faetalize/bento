@@ -16,7 +16,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adw::prelude::*;
-use bento_brightness::BrightnessService;
 use bento_ipc::{Mode, Monitor};
 use gtk::glib;
 use niri_config::OutputName;
@@ -423,7 +422,7 @@ struct View {
     selected: RefCell<Option<String>>,
     /// Set while a change waits to be kept, so another can't start.
     asking: Cell<bool>,
-    brightness: Rc<BrightnessService>,
+    brightness: Rc<bento_brightness::BrightnessService>,
     /// The brightness slider showing, with the display it's for and its handler, to move it when
     /// the brightness changes elsewhere.
     slider: RefCell<Option<(String, gtk::Scale, glib::SignalHandlerId)>>,
@@ -433,28 +432,27 @@ struct View {
 }
 
 fn build(ctx: &PageContext) -> gtk::Widget {
-    // The service is made before the view it tells, so it reaches the view through this.
-    let heard: Rc<RefCell<std::rc::Weak<View>>> = Rc::default();
-    let brightness = {
-        let heard = heard.clone();
-        BrightnessService::start(move |_| {
-            if let Some(view) = heard.borrow().upgrade() {
-                brightness_changed(&view);
-            }
-        })
-    };
     let view = Rc::new(View {
         ctx: ctx.clone(),
         column: gtk::Box::new(gtk::Orientation::Vertical, 24),
         shown: RefCell::new(None),
         selected: RefCell::new(None),
         asking: Cell::new(false),
-        brightness,
+        brightness: ctx.brightness.service.clone(),
         slider: RefCell::new(None),
         brightness_row: RefCell::new(None),
     });
-    heard.replace(Rc::downgrade(&view));
     refresh(&view, false);
+    {
+        let weak = Rc::downgrade(&view);
+        ctx.brightness.listen(move || {
+            let Some(view) = weak.upgrade() else {
+                return false;
+            };
+            brightness_changed(&view);
+            true
+        });
+    }
 
     // A monitor's own buttons change its brightness too.
     {
