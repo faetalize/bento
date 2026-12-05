@@ -23,11 +23,11 @@ use gtk::{gio, glib};
 use crate::kdl::{Document, Value};
 use crate::model::Category;
 use crate::page::{self, PageContext};
-use crate::store::File;
+use crate::store::{File, Store};
 
 pub fn category() -> Category {
     Category::custom("environment", "Environment Variables", build)
-        .icon("ph-rocket-launch-symbolic")
+        .icon("ph-terminal-window-symbolic")
         .keywords(&[
             "env",
             "environment",
@@ -171,9 +171,75 @@ fn read_line(text: &str) -> Option<(String, String)> {
     variable_name(name).then(|| (name.to_owned(), unquoted(value)))
 }
 
+/// The syntax of a file of `NAME=value` lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    /// `environment.d`'s, which systemd reads: a value in double quotes takes `\` escapes, one in
+    /// single quotes is as it is, and `$NAME` is expanded.
+    Systemd,
+    /// `/etc/environment`'s, which pam_env reads: quotes around a value are taken off, and
+    /// nothing in it is escaped.
+    Pam,
+}
+
+/// A value as `format` reads it.
+fn read_value(value: &str, format: Format) -> String {
+    let value = value.trim();
+    if format == Format::Pam {
+        return unquoted(value);
+    }
+    let mut chars = value.chars();
+    let mut out = String::new();
+    match chars.next() {
+        Some('\'') => out.extend(chars.take_while(|c| *c != '\'')),
+        Some('"') => {
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => break,
+                    // As systemd does: these four are escaped, other backslashes stay.
+                    '\\' => match chars.next() {
+                        Some(next) if "\"\\`$".contains(next) => out.push(next),
+                        Some(next) => {
+                            out.push('\\');
+                            out.push(next);
+                        }
+                        None => out.push('\\'),
+                    },
+                    c => out.push(c),
+                }
+            }
+        }
+        _ => return value.to_owned(),
+    }
+    out
+}
+
+/// A value written so `format` reads it back as it is.
+fn written_value(value: &str, format: Format) -> String {
+    let plain = !value.contains(|c: char| c.is_whitespace() || "\"'\\#`".contains(c));
+    if plain {
+        return value.to_owned();
+    }
+    match format {
+        // `$` stays as it is, for systemd to expand.
+        Format::Systemd => {
+            let mut out = String::from('"');
+            for c in value.chars() {
+                if "\"\\`".contains(c) {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+            out.push('"');
+            out
+        }
+        Format::Pam => format!("\"{value}\""),
+    }
+}
+
 /// `NAME=value` lines, as `environment.d` files and `/etc/environment` have them: each name with
 /// its value and its line, from 1, in order.
-fn assignments(text: &str) -> Vec<(String, String, usize)> {
+fn assignments(text: &str, format: Format) -> Vec<(String, String, usize)> {
     text.lines()
         .enumerate()
         .filter_map(|(idx, line)| {
@@ -183,16 +249,19 @@ fn assignments(text: &str) -> Vec<(String, String, usize)> {
             }
             let (name, value) = line.split_once('=')?;
             let name = name.trim();
-            variable_name(name).then(|| (name.to_owned(), unquoted(value), idx + 1))
+            variable_name(name).then(|| (name.to_owned(), read_value(value, format), idx + 1))
         })
         .collect()
 }
 
 /// `text` with `name` set to `value`: its last line changed, or a line added.
-fn with_assignment(text: &str, name: &str, value: &str) -> String {
-    let line = format!("{name}={value}");
+fn with_assignment(text: &str, name: &str, value: &str, format: Format) -> String {
+    let line = format!("{name}={}", written_value(value, format));
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    match assignments(text).iter().rfind(|(n, _, _)| n == name) {
+    match assignments(text, format)
+        .iter()
+        .rfind(|(n, _, _)| n == name)
+    {
         Some((_, _, at)) => lines[at - 1] = line,
         None => lines.push(line),
     }
@@ -203,7 +272,8 @@ fn with_assignment(text: &str, name: &str, value: &str) -> String {
 
 /// `text` without the lines setting `name`.
 fn without_assignment(text: &str, name: &str) -> String {
-    let drop: HashSet<usize> = assignments(text)
+    // Which lines set it is the same in either syntax.
+    let drop: HashSet<usize> = assignments(text, Format::Pam)
         .into_iter()
         .filter(|(n, _, _)| n == name)
         .map(|(_, _, line)| line)
@@ -260,8 +330,6 @@ fn shell_files() -> Vec<(PathBuf, &'static str)> {
     ]
 }
 
-/// Every variable, by name, each value tagged with where it's set. Within a scope, the value
-/// that counts is the last one set.
 /// The config and the files it includes that have an `environment {}`, in the order bento reads
 /// them, each with its text.
 fn environment_files(main: &Path) -> Vec<(PathBuf, Document)> {
@@ -296,6 +364,37 @@ fn files_setting(main: &Path, name: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Bento's values, each with its file, in the order bento reads them: the last of a name is the
+/// one that counts. `None` is a variable set to be unset.
+fn bento_values(main: &Path) -> Vec<(String, Option<String>, PathBuf)> {
+    let docs = environment_files(main);
+    // Each file's blocks are met one by one, with what's included between them.
+    let mut met: std::collections::HashMap<PathBuf, usize> = Default::default();
+    let mut values = Vec::new();
+    crate::includes::walk(main, &mut |file, name, _| {
+        if name != "environment" {
+            return false;
+        }
+        let nth = met.entry(file.to_owned()).or_default();
+        let block = docs
+            .iter()
+            .find(|(f, _)| f == file)
+            .and_then(|(_, doc)| doc.blocks("environment").into_iter().nth(*nth));
+        *nth += 1;
+        for (name, args) in block.map(|b| b.top_level()).unwrap_or_default() {
+            let value = match args.first() {
+                Some(Value::Str(value)) => Some(value.clone()),
+                _ => None,
+            };
+            values.push((name, value, file.to_owned()));
+        }
+        false
+    });
+    values
+}
+
+/// Every variable, by name, each value tagged with where it's set. Within a scope, the value
+/// that counts is the last one set.
 fn read(ctx: &PageContext) -> Vec<Variable> {
     let mut entries: Vec<(String, Entry)> = Vec::new();
     let mut put = |name: String, entry: Entry| {
@@ -304,25 +403,17 @@ fn read(ctx: &PageContext) -> Vec<Variable> {
         entries.push((name, entry));
     };
 
-    // Bento's, from the config and the files it includes, in the order bento reads them.
-    for (file, doc) in environment_files(ctx.store.config_path()) {
-        for block in doc.blocks("environment") {
-            for (name, args) in block.top_level() {
-                let value = match args.first() {
-                    Some(Value::Str(value)) => Some(value.clone()),
-                    _ => None,
-                };
-                put(
-                    name,
-                    Entry {
-                        source: Source::Scope(Scope::Bento),
-                        value,
-                        file: file.clone(),
-                        line: 0,
-                    },
-                );
-            }
-        }
+    // Bento's, from the config and the files it includes.
+    for (name, value, file) in bento_values(ctx.store.config_path()) {
+        put(
+            name,
+            Entry {
+                source: Source::Scope(Scope::Bento),
+                value,
+                file,
+                line: 0,
+            },
+        );
     }
 
     // The session's, its files in the order systemd reads them.
@@ -337,7 +428,7 @@ fn read(ctx: &PageContext) -> Vec<Variable> {
     session.sort();
     for file in session {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
-        for (name, value, line) in assignments(&text) {
+        for (name, value, line) in assignments(&text, Format::Systemd) {
             put(
                 name,
                 Entry {
@@ -351,7 +442,7 @@ fn read(ctx: &PageContext) -> Vec<Variable> {
     }
 
     let text = std::fs::read_to_string(SYSTEM_FILE).unwrap_or_default();
-    for (name, value, line) in assignments(&text) {
+    for (name, value, line) in assignments(&text, Format::Pam) {
         put(
             name,
             Entry {
@@ -401,12 +492,39 @@ fn read(ctx: &PageContext) -> Vec<Variable> {
     variables
 }
 
+/// What waits for a change to the config to be saved, by the change's key: told whether it was.
+type AfterSave = RefCell<Waiting>;
+type Waiting = Vec<(String, Box<dyn FnOnce(bool)>)>;
+
+/// Calls `then` once the store has saved the change `key`, with whether it did.
+fn after_save(store: &Store, waiting: &AfterSave, key: String, then: Box<dyn FnOnce(bool)>) {
+    let _ = store;
+    waiting.borrow_mut().push((key, then));
+}
+
+/// Tells what waits on changes the store is done with.
+fn settle(store: &Store, waiting: &AfterSave) {
+    let failed = store.status().write_error.is_some();
+    let done: Waiting = {
+        let mut waiting = waiting.borrow_mut();
+        let (done, still) = waiting
+            .drain(..)
+            .partition(|(key, _)| !store.is_pending(key));
+        *waiting = still;
+        done
+    };
+    for (_, then) in done {
+        then(!failed);
+    }
+}
+
 struct View {
     ctx: PageContext,
     column: gtk::Box,
     /// The variables shown open, kept open as the page is made again.
     expanded: RefCell<HashSet<String>>,
     changes: Cell<u32>,
+    after_save: AfterSave,
 }
 
 impl View {
@@ -422,12 +540,15 @@ fn build(ctx: &PageContext) -> gtk::Widget {
         column: gtk::Box::new(gtk::Orientation::Vertical, 24),
         expanded: RefCell::default(),
         changes: Cell::new(0),
+        after_save: AfterSave::default(),
     });
     refresh(&view);
     {
         let weak = Rc::downgrade(&view);
         ctx.store.subscribe(move || {
-            if let Some(view) = weak.upgrade().filter(|view| view.column.is_mapped()) {
+            let Some(view) = weak.upgrade() else { return };
+            settle(&view.ctx.store, &view.after_save);
+            if view.column.is_mapped() {
                 refresh(&view);
             }
         });
@@ -686,15 +807,19 @@ fn open_in_editor(
             command.push(format!("+{line}"));
         }
         command.push(file.to_string_lossy().into_owned());
-        if std::process::Command::new(&command[0])
-            .args(&command[1..])
-            .spawn()
-            .is_ok()
-        {
+        if launch(&command).is_some() {
             return;
         }
     }
     page::open_file(widget, file);
+}
+
+/// Starts `command` and leaves it running, giving its process id.
+/// GLib reaps it when it ends, which a dropped `std::process::Child` leaves as a zombie.
+fn launch(command: &[String]) -> Option<u32> {
+    let argv: Vec<&std::ffi::OsStr> = command.iter().map(std::ffi::OsStr::new).collect();
+    let process = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE).ok()?;
+    process.identifier()?.parse().ok()
 }
 
 /// What the dialog does.
@@ -984,18 +1109,37 @@ fn dialog(view: &Rc<View>, parent: &impl IsA<gtk::Widget>, draft: Draft) {
                 dialog.close();
                 return;
             };
-            // A value moved to another scope leaves the one it was in.
-            if let Draft::Edit { scope: from, .. } = &draft {
-                if *from != to {
-                    unset(&view, &name, *from);
+            match &draft {
+                // A value moved to another scope leaves the one it was in, once it's in the new
+                // one: a password turned down leaves it where it was.
+                Draft::Edit { scope: from, .. } if *from != to => {
+                    let (weak, from, old) = (Rc::downgrade(&view), *from, name.clone());
+                    write_then_remove(
+                        |done| set(&view, &name, &value, to, done),
+                        move || {
+                            if let Some(view) = weak.upgrade() {
+                                unset(&view, &old, from);
+                            }
+                        },
+                    );
                 }
+                _ => set(&view, &name, &value, to, Box::new(|_| ())),
             }
-            set(&view, &name, &value, to);
             view.expanded.borrow_mut().insert(name);
             dialog.close();
         });
     }
     dialog.present(Some(parent));
+}
+
+/// Writes a value with `write`, which says whether it worked, and only then takes the old one
+/// out with `remove`.
+fn write_then_remove(write: impl FnOnce(Box<dyn FnOnce(bool)>), remove: impl FnOnce() + 'static) {
+    write(Box::new(move |worked| {
+        if worked {
+            remove();
+        }
+    }));
 }
 
 /// What saving an edited value writes, given the value it had, `None` for one set to be unset, and
@@ -1037,8 +1181,9 @@ fn reach_row(scope: Scope) -> gtk::Widget {
         .upcast()
 }
 
-/// Sets `name` to `value` in `scope`, where that scope already sets it, or in its own file.
-fn set(view: &Rc<View>, name: &str, value: &str, scope: Scope) {
+/// Sets `name` to `value` in `scope`, where that scope already sets it, or in its own file, and
+/// tells `then` whether it did.
+fn set(view: &Rc<View>, name: &str, value: &str, scope: Scope, then: Box<dyn FnOnce(bool)>) {
     let variables = read(&view.ctx);
     let there = variables
         .iter()
@@ -1049,7 +1194,7 @@ fn set(view: &Rc<View>, name: &str, value: &str, scope: Scope) {
         Scope::Bento => {
             let file = there.unwrap_or_else(|| view.ctx.store.config_path().to_owned());
             let (name, value) = (name.to_owned(), value.to_owned());
-            edit_config(view, &file, move |doc| {
+            edit_config(view, &file, then, move |doc| {
                 doc.set(&["environment", &name], vec![Value::Str(value)]);
             });
         }
@@ -1059,12 +1204,15 @@ fn set(view: &Rc<View>, name: &str, value: &str, scope: Scope) {
             let result = file
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&file, with_assignment(&text, name, value)));
-            done(view, scope, result.map_err(|err| err.to_string()));
+                .and_then(|()| {
+                    std::fs::write(&file, with_assignment(&text, name, value, Format::Systemd))
+                });
+            then(done(view, scope, result.map_err(|err| err.to_string())));
         }
         Scope::System => {
             let text = std::fs::read_to_string(SYSTEM_FILE).unwrap_or_default();
-            write_as_admin(view, scope, with_assignment(&text, name, value));
+            let text = with_assignment(&text, name, value, Format::Pam);
+            write_as_admin(view, scope, text, then);
         }
     }
 }
@@ -1080,9 +1228,10 @@ fn unset(view: &Rc<View>, name: &str, scope: Scope) {
     view.expanded.borrow_mut().insert(name.to_owned());
     match scope {
         Scope::Bento => {
+            let mut last = None;
             for file in files_setting(view.ctx.store.config_path(), name) {
                 let name = name.to_owned();
-                edit_file(view, &file, move |doc| {
+                last = Some(edit_file(view, &file, move |doc| {
                     // Every copy, so an earlier one doesn't take its place.
                     while doc.remove(&["environment", &name]) {}
                     // An `environment {}` left empty goes too.
@@ -1093,9 +1242,22 @@ fn unset(view: &Rc<View>, name: &str, scope: Scope) {
                     {
                         while doc.remove(&["environment"]) {}
                     }
-                });
+                }));
             }
-            say_when(view, Scope::Bento);
+            // One save writes them all.
+            if let Some(key) = last {
+                let weak = Rc::downgrade(view);
+                after_save(
+                    &view.ctx.store,
+                    &view.after_save,
+                    key,
+                    Box::new(move |saved| {
+                        if let Some(view) = weak.upgrade().filter(|_| saved) {
+                            say_when(&view, Scope::Bento);
+                        }
+                    }),
+                );
+            }
         }
         Scope::Session => {
             // From every file of the session, so an earlier one doesn't take its place.
@@ -1117,20 +1279,45 @@ fn unset(view: &Rc<View>, name: &str, scope: Scope) {
         }
         Scope::System => {
             let text = std::fs::read_to_string(SYSTEM_FILE).unwrap_or_default();
-            write_as_admin(view, scope, without_assignment(&text, name));
+            write_as_admin(
+                view,
+                scope,
+                without_assignment(&text, name),
+                Box::new(|_| ()),
+            );
         }
     }
 }
 
-/// Changes the config, or a file it includes, through the store, which checks it first, and says
-/// when the change applies.
-fn edit_config(view: &Rc<View>, file: &Path, f: impl FnOnce(&mut Document) + Send + 'static) {
-    edit_file(view, file, f);
-    say_when(view, Scope::Bento);
+/// Changes the config, or a file it includes, through the store, which checks it first. Once it's
+/// saved, says when the change applies, and tells `then` whether it was.
+fn edit_config(
+    view: &Rc<View>,
+    file: &Path,
+    then: Box<dyn FnOnce(bool)>,
+    f: impl FnOnce(&mut Document) + Send + 'static,
+) {
+    let key = edit_file(view, file, f);
+    let weak = Rc::downgrade(view);
+    after_save(
+        &view.ctx.store,
+        &view.after_save,
+        key,
+        Box::new(move |saved| {
+            if let Some(view) = weak.upgrade().filter(|_| saved) {
+                say_when(&view, Scope::Bento);
+            }
+            then(saved);
+        }),
+    );
 }
 
 /// Changes the config, or a file it includes, through the store, which checks it first.
-fn edit_file(view: &Rc<View>, file: &Path, f: impl FnOnce(&mut Document) + Send + 'static) {
+fn edit_file(
+    view: &Rc<View>,
+    file: &Path,
+    f: impl FnOnce(&mut Document) + Send + 'static,
+) -> String {
     let key = view.key("bento");
     if file == view.ctx.store.config_path() {
         view.ctx.store.edit(&key, f);
@@ -1139,14 +1326,15 @@ fn edit_file(view: &Rc<View>, file: &Path, f: impl FnOnce(&mut Document) + Send 
             .store
             .edit_in(File::Included(file.to_owned()), &key, f);
     }
+    key
 }
 
 /// Writes `/etc/environment` through pkexec, which asks for the password.
-fn write_as_admin(view: &Rc<View>, scope: Scope, text: String) {
+fn write_as_admin(view: &Rc<View>, scope: Scope, text: String, then: Box<dyn FnOnce(bool)>) {
     let temp = match staged(&text) {
         Ok(temp) => temp,
         Err(err) => {
-            done(view, scope, Err(err.to_string()));
+            then(done(view, scope, Err(err.to_string())));
             return;
         }
     };
@@ -1164,21 +1352,20 @@ fn write_as_admin(view: &Rc<View>, scope: Scope, text: String) {
         Ok(process) => process,
         Err(err) => {
             let _ = std::fs::remove_file(&temp);
-            done(
-                view,
-                scope,
-                Err(format!("Couldn't ask for the password: {err}")),
-            );
+            let error = format!("Couldn't ask for the password: {err}");
+            then(done(view, scope, Err(error)));
             return;
         }
     };
     let weak = Rc::downgrade(view);
     process.wait_check_async(None::<&gio::Cancellable>, move |result| {
         let _ = std::fs::remove_file(&temp);
+        let result = result.map_err(|_| format!("{SYSTEM_FILE} wasn't changed"));
+        let worked = result.is_ok();
         if let Some(view) = weak.upgrade() {
-            let result = result.map_err(|_| format!("{SYSTEM_FILE} wasn't changed"));
             done(&view, scope, result);
         }
+        then(worked);
     });
 }
 
@@ -1198,14 +1385,19 @@ fn staged(text: &str) -> std::io::Result<PathBuf> {
     Ok(temp)
 }
 
-/// Shows the page again after a file it wrote itself, and says when the change applies.
-fn done(view: &Rc<View>, scope: Scope, result: Result<(), String>) {
+/// Shows the page again after a file it wrote itself, and says when the change applies. Gives
+/// whether it was written.
+fn done(view: &Rc<View>, scope: Scope, result: Result<(), String>) -> bool {
     match result {
         Ok(()) => {
             refresh(view);
             say_when(view, scope);
+            true
         }
-        Err(err) => view.ctx.toast(&err),
+        Err(err) => {
+            view.ctx.toast(&err);
+            false
+        }
     }
 }
 
@@ -1213,9 +1405,12 @@ fn say_when(view: &Rc<View>, scope: Scope) {
     let toast = adw::Toast::new(scope.when());
     if scope != Scope::Bento {
         toast.set_button_label(Some("Log Out"));
-        toast.connect_button_clicked(|_| {
+        let toasts = view.ctx.toasts.clone();
+        toast.connect_button_clicked(move |_| {
             // bento asks first.
-            let _ = crate::ipc::action("quit");
+            if let Err(err) = crate::ipc::action("quit") {
+                toasts.add_toast(adw::Toast::new(&format!("Couldn't log out: {err}")));
+            }
         });
     }
     view.ctx.toasts.add_toast(toast);
@@ -1251,7 +1446,7 @@ mod tests {
     fn assignments_are_changed_and_taken_out_by_their_lines() {
         let text = "# Mine.\nQT_QPA_PLATFORM=xcb\nPATH=$HOME/bin:$PATH\nQT_QPA_PLATFORM=wayland\n";
         assert_eq!(
-            assignments(text),
+            assignments(text, Format::Systemd),
             [
                 (String::from("QT_QPA_PLATFORM"), String::from("xcb"), 2),
                 (String::from("PATH"), String::from("$HOME/bin:$PATH"), 3),
@@ -1260,10 +1455,13 @@ mod tests {
         );
         // The last one is the one that counts, so it's the one changed.
         assert_eq!(
-            with_assignment(text, "QT_QPA_PLATFORM", "eglfs"),
+            with_assignment(text, "QT_QPA_PLATFORM", "eglfs", Format::Systemd),
             "# Mine.\nQT_QPA_PLATFORM=xcb\nPATH=$HOME/bin:$PATH\nQT_QPA_PLATFORM=eglfs\n"
         );
-        assert_eq!(with_assignment("", "EDITOR", "nvim"), "EDITOR=nvim\n");
+        assert_eq!(
+            with_assignment("", "EDITOR", "nvim", Format::Systemd),
+            "EDITOR=nvim\n"
+        );
         // Taking one out takes every line, so an earlier one doesn't come back.
         assert_eq!(
             without_assignment(text, "QT_QPA_PLATFORM"),
@@ -1351,6 +1549,129 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!((text_a.as_str(), text_b.as_str()), ("A=1\n", "B=2\n"));
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn values_are_written_so_their_file_reads_them_back_as_they_are() {
+        for value in [
+            "plain",
+            "a b",
+            "say \"hi\"",
+            "back\\slash",
+            "\"x\"",
+            "$HOME/bin:$PATH",
+        ] {
+            let text = with_assignment("", "A", value, Format::Systemd);
+            assert_eq!(
+                assignments(&text, Format::Systemd)[0].1,
+                value,
+                "environment.d: {text:?}"
+            );
+        }
+        for value in ["plain", "a b", "\"x\"", "/usr/bin:/bin"] {
+            let text = with_assignment("", "A", value, Format::Pam);
+            assert_eq!(
+                assignments(&text, Format::Pam)[0].1,
+                value,
+                "/etc/environment: {text:?}"
+            );
+        }
+        // systemd takes escapes in double quotes.
+        assert_eq!(
+            assignments("G=\"say \\\"hi\\\"\"\n", Format::Systemd)[0].1,
+            "say \"hi\""
+        );
+    }
+
+    #[test]
+    fn bento_values_come_in_the_order_bento_reads_them() {
+        let root = std::env::temp_dir().join(format!("bento-env-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let main = root.join("config.kdl");
+        std::fs::write(
+            &main,
+            "environment {\n    A \"1\"\n}\ninclude \"x.kdl\"\nenvironment {\n    A \"3\"\n}\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("x.kdl"), "environment {\n    A \"2\"\n}\n").unwrap();
+        let values: Vec<(String, Option<String>, PathBuf)> = bento_values(&main);
+        let last = values.iter().rfind(|(name, ..)| name == "A").unwrap();
+        assert_eq!(
+            last,
+            &(String::from("A"), Some(String::from("3")), main.clone())
+        );
+    }
+
+    #[test]
+    fn an_old_value_is_taken_out_only_once_the_new_one_is_written() {
+        for worked in [false, true] {
+            let removed = Rc::new(Cell::new(false));
+            let flag = removed.clone();
+            write_then_remove(|done| done(worked), move || flag.set(true));
+            assert_eq!(removed.get(), worked);
+        }
+    }
+
+    #[test]
+    fn what_waits_on_a_change_hears_once_its_saved_and_whether_it_was() {
+        crate::store::on_own_context(|| {
+            let dir =
+                std::env::temp_dir().join(format!("bento-env-after-save-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let config = dir.join("config.kdl");
+            std::fs::write(&config, "layout {\n    gaps 8\n}\n").unwrap();
+            let store = Store::load_from(config);
+            let waiting = AfterSave::default();
+            let heard: Rc<RefCell<Vec<bool>>> = Rc::default();
+
+            let queue = |key: &str, gaps: Value| {
+                store.edit(key, move |doc| doc.set(&["layout", "gaps"], vec![gaps]));
+                let heard = heard.clone();
+                after_save(
+                    &store,
+                    &waiting,
+                    key.to_owned(),
+                    Box::new(move |saved| heard.borrow_mut().push(saved)),
+                );
+            };
+            queue("good", Value::Int(16));
+            settle(&store, &waiting);
+            assert!(heard.borrow().is_empty(), "not saved yet");
+            store.flush();
+            settle(&store, &waiting);
+            assert_eq!(*heard.borrow(), [true]);
+
+            // One the config check turns down.
+            queue("bad", Value::Str(String::from("wide")));
+            store.flush();
+            settle(&store, &waiting);
+            assert_eq!(*heard.borrow(), [true, false]);
+        });
+    }
+
+    #[test]
+    fn a_launched_program_is_reaped_when_it_ends() {
+        let pid = launch(&[String::from("true")]).unwrap();
+        let stat = format!("/proc/{pid}/stat");
+        let start = std::time::Instant::now();
+        // Gone, or at least not left as a zombie.
+        let zombie = || {
+            std::fs::read_to_string(&stat).ok().and_then(|text| {
+                text.rsplit(')')
+                    .next()
+                    .map(|rest| rest.trim_start().starts_with('Z'))
+            })
+        };
+        while zombie().is_some() && start.elapsed() < std::time::Duration::from_secs(3) {
+            if zombie() == Some(false) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(zombie(), None, "{pid} is still there as a zombie");
     }
 
     #[test]

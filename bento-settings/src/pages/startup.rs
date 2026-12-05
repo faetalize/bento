@@ -845,7 +845,7 @@ fn add_entry(
                             .unwrap_or_else(|| words[0].clone()),
                         Command::Line(_) => String::from("startup"),
                     };
-                    let path = free_path(&dir, &name);
+                    let path = free_path(&autostart_dirs(), &name);
                     std::fs::write(&path, desktop_text(&name, &command))
                         .map_err(|err| format!("Couldn't write {}: {err}", path.display()))?;
                 }
@@ -884,8 +884,11 @@ fn desktop_text(name: &str, command: &Command) -> String {
     file.to_data().to_string()
 }
 
-/// A `.desktop` file name in `dir` for `name` that isn't taken.
-fn free_path(dir: &Path, name: &str) -> PathBuf {
+/// A `.desktop` file for `name` in the first of `dirs`, the user's, with a name none of them has.
+fn free_path(dirs: &[PathBuf], name: &str) -> PathBuf {
+    let dir = &dirs[0];
+    // A user's file replaces a system one of the same name.
+    let taken = |file: &str| dirs.iter().any(|dir| dir.join(file).exists());
     let stem: String = name
         .chars()
         .map(|c| {
@@ -901,13 +904,13 @@ fn free_path(dir: &Path, name: &str) -> PathBuf {
     } else {
         stem
     };
-    let mut path = dir.join(format!("{stem}.desktop"));
+    let mut file = format!("{stem}.desktop");
     let mut n = 2;
-    while path.exists() {
-        path = dir.join(format!("{stem}-{n}.desktop"));
+    while taken(&file) {
+        file = format!("{stem}-{n}.desktop");
         n += 1;
     }
-    path
+    dir.join(file)
 }
 
 #[cfg(test)]
@@ -1110,6 +1113,20 @@ mod tests {
             removal(&dirs[1].join("system.desktop"), &dirs),
             Removal::Hide(dirs[0].join("system.desktop"))
         );
+    }
+
+    #[test]
+    fn a_new_autostart_file_doesnt_take_a_system_ones_name() {
+        let dirs = autostart_folders(
+            "free",
+            &[&[("mine.desktop", APP)], &[("nm-applet.desktop", APP)]],
+        );
+        assert_eq!(
+            free_path(&dirs, "nm-applet"),
+            dirs[0].join("nm-applet-2.desktop")
+        );
+        assert_eq!(free_path(&dirs, "mine"), dirs[0].join("mine-2.desktop"));
+        assert_eq!(free_path(&dirs, "new"), dirs[0].join("new.desktop"));
     }
 
     #[test]
