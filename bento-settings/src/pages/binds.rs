@@ -1664,18 +1664,8 @@ impl Recording {
                     display.translate_key(keycode, gdk::ModifierType::empty(), group)
                 })
                 .map_or(keyval, |(key, ..)| key);
-            let Some(name) = unshifted
-                .to_lower()
-                .name()
-                .filter(|_| !is_modifier_key(keyval))
-            else {
+            let Some(name) = key_name(unshifted).filter(|_| !is_modifier_key(keyval)) else {
                 return glib::Propagation::Stop;
-            };
-            // Letters are written in capitals, like `Mod+T`.
-            let name = if name.len() == 1 {
-                name.to_uppercase()
-            } else {
-                name.to_string()
             };
             finish_(Some(key_text(modifiers(state), &name, mod_key)));
             glib::Propagation::Stop
@@ -1807,6 +1797,25 @@ fn is_modifier_key(keyval: gdk::Key) -> bool {
 }
 
 /// A key as configs write it, like `Mod+Shift+T`, with the compositor's Mod key as `Mod`.
+/// A key's name as bento's config writes it, like `T` or `Return`.
+fn key_name(key: gdk::Key) -> Option<String> {
+    use gtk::glib::translate::IntoGlib as _;
+
+    let key = key.to_lower();
+    let name = key.name()?;
+    // GDK names the vendor keys, like `XF86MonBrightnessUp`, without the `XF86` that xkb, and so
+    // bento's config, name them by.
+    if (0x1008_ff00..=0x1008_ffff).contains(&key.into_glib()) && !name.starts_with("XF86") {
+        return Some(format!("XF86{name}"));
+    }
+    // Letters are written in capitals, like `Mod+T`.
+    Some(if name.len() == 1 {
+        name.to_uppercase()
+    } else {
+        name.to_string()
+    })
+}
+
 fn key_text(mut mods: Modifiers, trigger: &str, mod_key: Modifiers) -> String {
     let mut text = String::new();
     if mods.contains(mod_key) {
@@ -1969,6 +1978,20 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn a_vendor_key_is_recorded_by_the_name_bento_reads() {
+        for (key, written) in [
+            (gdk::Key::MonBrightnessUp, "XF86MonBrightnessUp"),
+            (gdk::Key::AudioRaiseVolume, "XF86AudioRaiseVolume"),
+            (gdk::Key::t, "T"),
+            (gdk::Key::Return, "Return"),
+        ] {
+            let name = key_name(key);
+            assert_eq!(name.as_deref(), Some(written));
+            assert!(parse_key(written).is_some(), "{written} doesn't parse");
+        }
+    }
 
     #[test]
     fn a_change_to_a_bind_of_the_main_config_is_saved_beside_an_engine_file() {
