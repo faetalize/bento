@@ -5,15 +5,13 @@
 //! each ask takes a moment, so they run one at a time for a display, and only the last of the
 //! values asked for while one runs is sent after it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gio::prelude::*;
 use gio::{BusType, DBusCallFlags};
-
-use super::dbus;
 
 /// A display whose brightness can be set.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +36,8 @@ enum How {
 
 pub struct BrightnessService {
     displays: RefCell<Vec<Display>>,
+    /// Whether the displays have been looked for yet.
+    detected: Cell<bool>,
     /// The displays being set, each with the value to send once the one on its way is there.
     setting: RefCell<HashMap<String, Option<f64>>>,
     on_change: OnChange,
@@ -50,6 +50,7 @@ impl BrightnessService {
     pub fn start(on_change: impl Fn(&[Display]) + 'static) -> Rc<Self> {
         let this = Rc::new(Self {
             displays: RefCell::default(),
+            detected: Cell::new(false),
             setting: RefCell::default(),
             on_change: Box::new(on_change),
         });
@@ -80,8 +81,20 @@ impl BrightnessService {
                 }
             }
             *this.displays.borrow_mut() = displays;
+            this.detected.set(true);
             this.notify();
         });
+    }
+
+    /// The displays whose brightness can be set, as last read.
+    pub fn displays(&self) -> Vec<Display> {
+        self.displays.borrow().clone()
+    }
+
+    /// Whether the displays have been looked for, so that one missing from
+    /// [`displays`](Self::displays) can't be set rather than not found yet.
+    pub fn detected(&self) -> bool {
+        self.detected.get()
     }
 
     /// Reads how bright each display is again, since a monitor's own buttons change it too.
@@ -284,8 +297,12 @@ fn backlights() -> Vec<Display> {
 
 /// Sets a backlight through logind, which lets the session's user do it.
 async fn set_backlight(name: &str, value: u32) {
-    let Some(bus) = dbus::bus(BusType::System).await else {
-        return;
+    let bus = match gio::bus_get_future(BusType::System).await {
+        Ok(bus) => bus,
+        Err(err) => {
+            eprintln!("Couldn't connect to the system bus: {err}");
+            return;
+        }
     };
     let reply = bus
         .call_future(

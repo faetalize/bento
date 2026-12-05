@@ -1,10 +1,13 @@
-//! Displays: where the monitors are, and each one's mode, scale, orientation and variable refresh
-//! rate, like GNOME's Displays page.
+//! Displays: where the monitors are, and each one's mode, scale, orientation, variable refresh
+//! rate and brightness, like GNOME's Displays page.
 //!
 //! What the monitors are and do now comes from bento. A change goes to the monitor's `output`
 //! block in the config, the one bento uses for it: the first that names its connector, or its
 //! make, model and serial. A change that could leave a monitor unusable, like a mode it can't
 //! show, asks to be kept, and goes back to what it was if it isn't within a few seconds.
+//!
+//! Brightness isn't in the config: it's set on the display itself, a laptop panel's backlight or
+//! a monitor over its cable with `ddcutil`, the way the shell's control center does.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -13,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adw::prelude::*;
+use bento_brightness::BrightnessService;
 use bento_ipc::{Mode, Monitor};
 use gtk::glib;
 use niri_config::OutputName;
@@ -419,17 +423,48 @@ struct View {
     selected: RefCell<Option<String>>,
     /// Set while a change waits to be kept, so another can't start.
     asking: Cell<bool>,
+    brightness: Rc<BrightnessService>,
+    /// The brightness slider showing, with the display it's for and its handler, to move it when
+    /// the brightness changes elsewhere.
+    slider: RefCell<Option<(String, gtk::Scale, glib::SignalHandlerId)>>,
+    /// The brightness row showing, in its group, for the display it's for, to make again when
+    /// what the service found changes what it says.
+    brightness_row: RefCell<Option<(adw::PreferencesGroup, gtk::Widget, Display)>>,
 }
 
 fn build(ctx: &PageContext) -> gtk::Widget {
+    // The service is made before the view it tells, so it reaches the view through this.
+    let heard: Rc<RefCell<std::rc::Weak<View>>> = Rc::default();
+    let brightness = {
+        let heard = heard.clone();
+        BrightnessService::start(move |_| {
+            if let Some(view) = heard.borrow().upgrade() {
+                brightness_changed(&view);
+            }
+        })
+    };
     let view = Rc::new(View {
         ctx: ctx.clone(),
         column: gtk::Box::new(gtk::Orientation::Vertical, 24),
         shown: RefCell::new(None),
         selected: RefCell::new(None),
         asking: Cell::new(false),
+        brightness,
+        slider: RefCell::new(None),
+        brightness_row: RefCell::new(None),
     });
+    heard.replace(Rc::downgrade(&view));
     refresh(&view, false);
+
+    // A monitor's own buttons change its brightness too.
+    {
+        let weak = Rc::downgrade(&view);
+        view.column.connect_map(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.brightness.refresh();
+            }
+        });
+    }
 
     // The config changing changes what bento shows, a moment later.
     {
@@ -491,6 +526,8 @@ fn refresh(view: &Rc<View>, force: bool) {
     while let Some(child) = view.column.first_child() {
         view.column.remove(&child);
     }
+    view.slider.replace(None);
+    view.brightness_row.replace(None);
     let displays = match displays {
         Ok(displays) if !displays.is_empty() => displays,
         Ok(_) => {
@@ -1007,7 +1044,141 @@ fn display_group(view: &Rc<View>, displays: &[Display], selected: usize) -> gtk:
     if display.vrr_supported {
         group.add(&vrr_row(view, display));
     }
+    if display.enabled() {
+        let row = brightness_row(view, display);
+        group.add(&row);
+        view.brightness_row
+            .replace(Some((group.clone(), row, display.clone())));
+    }
     group.upcast()
+}
+
+/// What the brightness row can show for a display.
+#[derive(Debug, PartialEq)]
+enum Brightness {
+    /// The displays are still being looked for.
+    Checking,
+    /// It can be set: its id for the service, and its value from 0 to 1.
+    Set(String, f64),
+    /// A laptop panel the kernel shows no backlight for.
+    NoBacklight,
+    /// A monitor, without `ddcutil` to ask it.
+    NeedsDdcutil,
+    /// A monitor that didn't answer `ddcutil`.
+    NoAnswer,
+}
+
+/// Whether a connector is a laptop's own panel, set by its backlight rather than over DDC/CI.
+fn built_in(connector: &str) -> bool {
+    ["eDP", "LVDS", "DSI"]
+        .iter()
+        .any(|kind| connector.starts_with(kind))
+}
+
+/// What the brightness row shows for the display on `connector`, given the displays the service
+/// found, by id and value, and whether it's done looking and `ddcutil` is installed.
+fn brightness_of(
+    connector: &str,
+    found: &[(String, f64)],
+    detected: bool,
+    ddcutil: bool,
+) -> Brightness {
+    // A backlight goes by its own name, which says nothing of the panel, so a panel takes the
+    // first.
+    let entry = if built_in(connector) {
+        found.iter().find(|(id, _)| id.starts_with("backlight-"))
+    } else {
+        found.iter().find(|(id, _)| id == connector)
+    };
+    match entry {
+        Some((id, value)) => Brightness::Set(id.clone(), *value),
+        None if !detected => Brightness::Checking,
+        None if built_in(connector) => Brightness::NoBacklight,
+        None if !ddcutil => Brightness::NeedsDdcutil,
+        None => Brightness::NoAnswer,
+    }
+}
+
+fn brightness_row(view: &Rc<View>, display: &Display) -> gtk::Widget {
+    let found: Vec<(String, f64)> = view
+        .brightness
+        .displays()
+        .into_iter()
+        .map(|d| (d.id, d.value))
+        .collect();
+    let ddcutil = glib::find_program_in_path("ddcutil").is_some();
+    let state = brightness_of(
+        &display.connector,
+        &found,
+        view.brightness.detected(),
+        ddcutil,
+    );
+    let row = adw::ActionRow::builder()
+        .title("Brightness")
+        .use_markup(false)
+        .build();
+    let (id, value) = match state {
+        Brightness::Set(id, value) => (id, value),
+        Brightness::Checking => {
+            row.set_subtitle("Checking…");
+            row.add_suffix(&adw::Spinner::new());
+            return row.upcast();
+        }
+        other => {
+            row.set_subtitle(match other {
+                Brightness::NoBacklight => "The kernel shows no backlight for this panel.",
+                Brightness::NeedsDdcutil => "Install ddcutil to set this display's brightness.",
+                _ => {
+                    "This display didn't answer over its cable. DDC/CI may be turned off in its \
+                     own menu."
+                }
+            });
+            row.add_css_class("dim-label");
+            return row.upcast();
+        }
+    };
+    let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0., 100., 1.);
+    scale.set_value((value * 100.).round());
+    scale.set_hexpand(true);
+    scale.set_width_request(240);
+    scale.set_valign(gtk::Align::Center);
+    let weak = Rc::downgrade(view);
+    let set_id = id.clone();
+    let handler = scale.connect_value_changed(move |scale| {
+        if let Some(view) = weak.upgrade() {
+            view.brightness.set(&set_id, scale.value() / 100.);
+        }
+    });
+    row.add_suffix(&scale);
+    view.slider.replace(Some((id, scale, handler)));
+    row.upcast()
+}
+
+/// The service found the displays, or one's brightness changed.
+fn brightness_changed(view: &Rc<View>) {
+    let moved = view.slider.borrow().as_ref().map(|(id, scale, handler)| {
+        let Some(display) = view.brightness.displays().into_iter().find(|d| &d.id == id) else {
+            return;
+        };
+        let value = (display.value * 100.).round();
+        if (scale.value() - value).abs() >= 0.5 {
+            scale.block_signal(handler);
+            scale.set_value(value);
+            scale.unblock_signal(handler);
+        }
+    });
+    if moved.is_some() {
+        return;
+    }
+    // No slider: the row says it's checking, or why it can't be set, and what the service found
+    // may change that. Only the row is made again, so the page keeps its scroll.
+    let Some((group, old, display)) = view.brightness_row.take() else {
+        return;
+    };
+    group.remove(&old);
+    let row = brightness_row(view, &display);
+    group.add(&row);
+    view.brightness_row.replace(Some((group, row, display)));
 }
 
 fn combo(title: &str, labels: &[String], selected: usize) -> adw::ComboRow {
@@ -1322,6 +1493,38 @@ mod tests {
         assert_eq!(
             (mode.width, mode.height, mode.refresh_rate),
             (1920, 1080, 144000)
+        );
+    }
+
+    #[test]
+    fn brightness_goes_by_connector_and_says_why_it_cant() {
+        let found = vec![
+            (String::from("DP-2"), 0.4),
+            (String::from("backlight-intel_backlight"), 0.7),
+        ];
+        assert_eq!(
+            brightness_of("DP-2", &found, true, true),
+            Brightness::Set(String::from("DP-2"), 0.4)
+        );
+        assert_eq!(
+            brightness_of("eDP-1", &found, true, true),
+            Brightness::Set(String::from("backlight-intel_backlight"), 0.7)
+        );
+        assert_eq!(
+            brightness_of("DP-3", &[], false, true),
+            Brightness::Checking
+        );
+        assert_eq!(
+            brightness_of("DP-3", &found, true, false),
+            Brightness::NeedsDdcutil
+        );
+        assert_eq!(
+            brightness_of("DP-3", &found, true, true),
+            Brightness::NoAnswer
+        );
+        assert_eq!(
+            brightness_of("eDP-1", &[], true, false),
+            Brightness::NoBacklight
         );
     }
 

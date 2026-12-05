@@ -10,6 +10,7 @@ rust-version.workspace = true
 
 [dependencies]
 adw = { version = "0.9", package = "libadwaita", features = ["v1_7"] }
+bento-brightness = { version = "26.4.0", path = "../bento-brightness" }
 bento-ipc = { version = "26.4.0", path = "../bento-ipc" }
 gio = { version = "0.22", features = ["v2_80"] }
 glow = "0.18"

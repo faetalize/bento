@@ -111,7 +111,7 @@ The rest are optional: without one, what it's for is left out.
 | BlueZ | Bluetooth |
 | UPower | The battery |
 | power-profiles-daemon | The power mode |
-| `ddcutil` | Monitors' brightness, over DDC/CI |
+| `ddcutil` | Monitors' brightness, over DDC/CI, in the control center and Settings → Displays |
 | [`fd`](https://github.com/sharkdp/fd) | Finding files in the launcher and the start menu |
 | A file manager with `org.freedesktop.FileManager1`, like Files | Showing a file in its folder |
 | AccountsService | The account's name and picture in the settings app and the start menu, which has the system's name and `~/.face` without it |
@@ -197,7 +197,7 @@ Bento Settings is a GTK app for changing bento's settings without editing the co
 Run `bento-settings`, or `bento-settings engine` to open a page directly, or `bento-settings --search gaps` to search.
 
 It edits `~/.config/bento/config.kdl` and the layout engine's own file in place, and changes only the values you set, so your comments and layout stay as they are. A section bento reads from a file the config includes, like a monitor's `output` block, is changed in that file.
-Its Displays page arranges the monitors by dragging them and sets each one's mode, scale, orientation and variable refresh rate in its `output` block; a change that could leave a monitor unusable is undone after 20 seconds unless it's kept.
+Its Displays page arranges the monitors by dragging them and sets each one's mode, scale, orientation and variable refresh rate in its `output` block; a change that could leave a monitor unusable is undone after 20 seconds unless it's kept. Its Brightness slider sets a laptop's backlight, or a monitor over DDC/CI with `ddcutil`, as the control center does, and says why when a display can't be set.
 Its Startup Apps page, under Apps, lists what starts with bento, by kind: XDG autostart, the `.desktop` files in `~/.config/autostart` and `/etc/xdg/autostart` that start in bento, which any desktop starts; Bento autostart, the config's `spawn-at-startup` lines; and Bento shell autostart, its `spawn-sh-at-startup` lines. Adding one takes an app, a command, or a `spawn-at-startup` line pasted from a program's docs for niri, and picks the kind the line is. Removing one the system also has hides it with `Hidden=true` in `~/.config/autostart`, so the system's doesn't start in its place.
 Its Environment Variables page, under System, lists every variable programs start with and where each value is set, tagged by who gets it: Bento, the config's `environment {}`, for apps bento opens; Session, `~/.config/environment.d`, for the whole login in any desktop; and System, `/etc/environment`, for every user, which asks for the password. A drawing at the bottom shows how they nest: inner ones inherit everything from outer ones and override conflicting values. Variables that shell files like `~/.bashrc` export are shown with the shell's name and opened in your editor, never changed.
 Its Binds page lists every action, bento's, the engine's and the shell's, in General, Engine and Shell tabs, each with its binds: it records new chords by pressing them, gives each bind its own settings, turns an action off, and resets it to its defaults. Search filters every tab at once, and each tab counts what it shows. Binds from included files are shown but left alone.

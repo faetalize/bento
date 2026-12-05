@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "bento-brightness",
     "bento-ipc",
     "bento-settings",
     "bento-shell",

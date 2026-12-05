@@ -13,12 +13,12 @@ use std::io::{BufRead as _, Write as _};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use bento_brightness::BrightnessService;
 use gtk::gdk;
 use gtk::prelude::*;
 use serde_json::{json, Value};
 
 use crate::services::bluetooth::BluetoothService;
-use crate::services::brightness::BrightnessService;
 use crate::services::clipboard::{ClipboardService, Content};
 use crate::services::combine::CombineService;
 use crate::services::devices::{Device, DeviceService, Kind, Stream};
