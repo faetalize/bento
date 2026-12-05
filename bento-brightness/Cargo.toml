@@ -1,0 +1,15 @@
+[package]
+name = "bento-brightness"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+description = "Displays' brightness, by backlight or DDC/CI, for bento's shell and settings."
+keywords = ["wayland"]
+
+[dependencies]
+gio = { version = "0.22", features = ["v2_80"] }
+glib = "0.22"

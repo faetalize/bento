@@ -41,8 +41,12 @@
 
           src = lib.fileset.toSource {
             root = ./.;
+            # Every workspace member, which cargo reads even to build bento alone.
             fileset = lib.fileset.unions [
+              ./bento-brightness
               ./bento-ipc
+              ./bento-settings
+              ./bento-shell
               ./niri-config
               ./niri-ipc
               ./niri-visual-tests

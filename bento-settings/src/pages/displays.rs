@@ -1,10 +1,13 @@
-//! Displays: where the monitors are, and each one's mode, scale, orientation and variable refresh
-//! rate, like GNOME's Displays page.
+//! Displays: where the monitors are, and each one's mode, scale, orientation, variable refresh
+//! rate and brightness, like GNOME's Displays page.
 //!
 //! What the monitors are and do now comes from bento. A change goes to the monitor's `output`
 //! block in the config, the one bento uses for it: the first that names its connector, or its
 //! make, model and serial. A change that could leave a monitor unusable, like a mode it can't
 //! show, asks to be kept, and goes back to what it was if it isn't within a few seconds.
+//!
+//! Brightness isn't in the config: it's set on the display itself, a laptop panel's backlight or
+//! a monitor over its cable with `ddcutil`, the way the shell's control center does.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -67,6 +70,11 @@ pub fn category() -> Category {
             "displays.vrr",
             "Variable Refresh Rate",
             &["vrr", "freesync", "g-sync", "adaptive sync"],
+        )
+        .search_item(
+            "displays.brightness",
+            "Brightness",
+            &["backlight", "dim", "ddc", "ddcutil"],
         )
 }
 
@@ -419,6 +427,16 @@ struct View {
     selected: RefCell<Option<String>>,
     /// Set while a change waits to be kept, so another can't start.
     asking: Cell<bool>,
+    brightness: Rc<bento_brightness::BrightnessService>,
+    /// The brightness slider showing, with the display it's for and its handler, to move it when
+    /// the brightness changes elsewhere.
+    slider: RefCell<Option<(String, gtk::Scale, glib::SignalHandlerId)>>,
+    /// The brightness row showing, in its group, for the display it's for, to make again when
+    /// what the service found changes what it says.
+    brightness_row: RefCell<Option<(adw::PreferencesGroup, gtk::Widget, Display)>>,
+    /// The outputs that are on, as last shown, to look for the displays' brightness again when
+    /// one comes.
+    brightness_for: RefCell<Option<Vec<String>>>,
 }
 
 fn build(ctx: &PageContext) -> gtk::Widget {
@@ -428,8 +446,32 @@ fn build(ctx: &PageContext) -> gtk::Widget {
         shown: RefCell::new(None),
         selected: RefCell::new(None),
         asking: Cell::new(false),
+        brightness: ctx.brightness.service.clone(),
+        slider: RefCell::new(None),
+        brightness_row: RefCell::new(None),
+        brightness_for: RefCell::new(None),
     });
     refresh(&view, false);
+    {
+        let weak = Rc::downgrade(&view);
+        ctx.brightness.listen(move || {
+            let Some(view) = weak.upgrade() else {
+                return false;
+            };
+            brightness_changed(&view);
+            true
+        });
+    }
+
+    // A monitor's own buttons change its brightness too.
+    {
+        let weak = Rc::downgrade(&view);
+        view.column.connect_map(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.brightness.refresh();
+            }
+        });
+    }
 
     // The config changing changes what bento shows, a moment later.
     {
@@ -491,6 +533,8 @@ fn refresh(view: &Rc<View>, force: bool) {
     while let Some(child) = view.column.first_child() {
         view.column.remove(&child);
     }
+    view.slider.replace(None);
+    view.brightness_row.replace(None);
     let displays = match displays {
         Ok(displays) if !displays.is_empty() => displays,
         Ok(_) => {
@@ -516,6 +560,17 @@ fn refresh(view: &Rc<View>, force: bool) {
     view.selected
         .replace(Some(displays[selected].connector.clone()));
 
+    // A monitor plugged in, or turned on, since the displays were looked for.
+    let on: Vec<&Display> = displays.iter().filter(|d| d.enabled()).collect();
+    let connectors: Vec<String> = on.iter().map(|d| d.connector.clone()).collect();
+    let before = view.brightness_for.replace(Some(connectors.clone()));
+    if before.is_some_and(|before| before != connectors) {
+        let wanted: Vec<Wanted> = on.iter().map(|d| Wanted::of(d)).collect();
+        if redetect_for(&wanted, &found(view), means(view)) {
+            view.brightness.detect();
+        }
+    }
+
     let mut arranged = false;
     if displays.len() > 1 {
         let on: Vec<&Display> = displays.iter().filter(|d| d.enabled()).collect();
@@ -534,6 +589,9 @@ fn refresh(view: &Rc<View>, force: bool) {
     }
     if displays.len() < 2 {
         view.ctx.anchor("displays.focused-at-startup", &group);
+    }
+    if !displays[selected].enabled() {
+        view.ctx.anchor("displays.brightness", &group);
     }
     view.column.append(&group);
     view.column.append(&advanced_group());
@@ -1007,7 +1065,259 @@ fn display_group(view: &Rc<View>, displays: &[Display], selected: usize) -> gtk:
     if display.vrr_supported {
         group.add(&vrr_row(view, display));
     }
+    if display.enabled() {
+        let row = brightness_row(view, display);
+        group.add(&row);
+        view.brightness_row
+            .replace(Some((group.clone(), row, display.clone())));
+    }
     group.upcast()
+}
+
+/// What the brightness row can show for a display.
+#[derive(Debug, PartialEq)]
+enum Brightness {
+    /// The displays are still being looked for.
+    Checking,
+    /// It can be set: its id for the service, and its value from 0 to 1.
+    Set(String, f64),
+    /// A laptop panel the kernel shows no backlight for.
+    NoBacklight,
+    /// A monitor, without `ddcutil` to ask it.
+    NeedsDdcutil,
+    /// A monitor that didn't answer `ddcutil`.
+    NoAnswer,
+    /// Monitors, with `ddcutil` but no I2C bus it can use.
+    NoI2c,
+    /// An output with no display of its own, like bento's window when it runs nested.
+    Virtual,
+}
+
+/// What the brightness row goes by of a display.
+struct Wanted<'a> {
+    connector: &'a str,
+    model: &'a str,
+    serial: Option<&'a str>,
+}
+
+impl<'a> Wanted<'a> {
+    fn of(display: &'a Display) -> Self {
+        Self {
+            connector: &display.connector,
+            model: &display.model,
+            serial: display.serial.as_deref(),
+        }
+    }
+}
+
+/// A display the brightness service found.
+struct Found {
+    id: String,
+    value: f64,
+    model: Option<String>,
+    serial: Option<String>,
+}
+
+impl From<bento_brightness::Display> for Found {
+    fn from(display: bento_brightness::Display) -> Self {
+        Self {
+            id: display.id,
+            value: display.value,
+            model: display.model,
+            serial: display.serial,
+        }
+    }
+}
+
+/// What there is to set brightness with.
+#[derive(Clone, Copy)]
+struct Means {
+    /// The service is done looking for displays.
+    detected: bool,
+    ddcutil: bool,
+    /// An I2C bus ddcutil can use.
+    i2c: bool,
+}
+
+/// Whether a connector is a laptop's own panel, set by its backlight rather than over DDC/CI.
+fn built_in(connector: &str) -> bool {
+    ["eDP", "LVDS", "DSI"]
+        .iter()
+        .any(|kind| connector.starts_with(kind))
+}
+
+/// What the brightness row shows for `wanted`, given the displays the service found.
+fn brightness_of(wanted: &Wanted, found: &[Found], means: Means) -> Brightness {
+    let connector = wanted.connector;
+    if is_virtual(connector) {
+        return Brightness::Virtual;
+    }
+    // A backlight goes by its own name, which says nothing of the panel; the service gives the
+    // one that sets it.
+    let entry = if built_in(connector) {
+        found.iter().find(|f| f.id.starts_with("backlight-"))
+    } else {
+        found.iter().find(|f| f.id == connector).or_else(|| {
+            // One ddcutil didn't say the output of, like with NVIDIA's driver, goes by its model
+            // and serial number, if no other one could be it.
+            let same = |f: &&Found| {
+                f.id.starts_with("i2c-")
+                    && f.model.as_deref() == Some(wanted.model)
+                    && (f.serial.is_none()
+                        || wanted.serial.is_none()
+                        || f.serial.as_deref() == wanted.serial)
+            };
+            let mut candidates = found.iter().filter(same);
+            match (candidates.next(), candidates.next()) {
+                (Some(one), None) => Some(one),
+                _ => None,
+            }
+        })
+    };
+    match entry {
+        Some(found) => Brightness::Set(found.id.clone(), found.value),
+        None if !means.detected => Brightness::Checking,
+        None if built_in(connector) => Brightness::NoBacklight,
+        None if !means.ddcutil => Brightness::NeedsDdcutil,
+        None if !means.i2c => Brightness::NoI2c,
+        None => Brightness::NoAnswer,
+    }
+}
+
+/// Whether a connector is an output with no display of its own: bento's window when it runs
+/// nested, a virtual machine's, or one without a screen.
+fn is_virtual(connector: &str) -> bool {
+    [
+        "winit",
+        "Virtual",
+        "HEADLESS",
+        "headless",
+        "Writeback",
+        "WL-",
+        "X11-",
+    ]
+    .iter()
+    .any(|kind| connector.starts_with(kind))
+}
+
+/// Whether to look for the displays again: one has come that no display the service found is,
+/// and that ddcutil could reach.
+fn redetect_for(wanted: &[Wanted], found: &[Found], means: Means) -> bool {
+    means.detected
+        && wanted
+            .iter()
+            .any(|wanted| brightness_of(wanted, found, means) == Brightness::NoAnswer)
+}
+
+/// Whether ddcutil has an I2C bus it can use: a `/dev/i2c-*` this user may open. Without the
+/// i2c-dev module there are none, and without access none opens.
+fn i2c_reachable() -> bool {
+    std::fs::read_dir("/dev")
+        .map(|dir| {
+            dir.flatten().any(|entry| {
+                entry.file_name().to_string_lossy().starts_with("i2c-")
+                    && std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(entry.path())
+                        .is_ok()
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// The displays the brightness service found.
+fn found(view: &View) -> Vec<Found> {
+    view.brightness
+        .displays()
+        .into_iter()
+        .map(Found::from)
+        .collect()
+}
+
+/// What there is to set brightness with now.
+fn means(view: &View) -> Means {
+    Means {
+        detected: view.brightness.detected(),
+        ddcutil: glib::find_program_in_path("ddcutil").is_some(),
+        i2c: i2c_reachable(),
+    }
+}
+
+fn brightness_row(view: &Rc<View>, display: &Display) -> gtk::Widget {
+    let state = brightness_of(&Wanted::of(display), &found(view), means(view));
+    let row = adw::ActionRow::builder()
+        .title("Brightness")
+        .use_markup(false)
+        .build();
+    view.ctx.anchor("displays.brightness", &row);
+    let (id, value) = match state {
+        Brightness::Set(id, value) => (id, value),
+        Brightness::Checking => {
+            row.set_subtitle("Checking…");
+            row.add_suffix(&adw::Spinner::new());
+            return row.upcast();
+        }
+        other => {
+            row.set_subtitle(match other {
+                Brightness::NoBacklight => "The kernel shows no backlight for this panel.",
+                Brightness::NeedsDdcutil => "Install ddcutil to set this display's brightness.",
+                Brightness::NoI2c => {
+                    "Monitors can't be reached: load the i2c-dev kernel module, and give yourself \
+                     access to /dev/i2c-*."
+                }
+                Brightness::Virtual => "This display's brightness can't be set.",
+                _ => {
+                    "This display didn't answer over its cable. DDC/CI may be turned off in its \
+                     own menu."
+                }
+            });
+            row.add_css_class("dim-label");
+            return row.upcast();
+        }
+    };
+    let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0., 100., 1.);
+    scale.set_value((value * 100.).round());
+    scale.set_hexpand(true);
+    scale.set_width_request(240);
+    scale.set_valign(gtk::Align::Center);
+    let weak = Rc::downgrade(view);
+    let set_id = id.clone();
+    let handler = scale.connect_value_changed(move |scale| {
+        if let Some(view) = weak.upgrade() {
+            view.brightness.set(&set_id, scale.value() / 100.);
+        }
+    });
+    row.add_suffix(&scale);
+    view.slider.replace(Some((id, scale, handler)));
+    row.upcast()
+}
+
+/// The service found the displays, or one's brightness changed.
+fn brightness_changed(view: &Rc<View>) {
+    let moved = view.slider.borrow().as_ref().map(|(id, scale, handler)| {
+        let Some(display) = view.brightness.displays().into_iter().find(|d| &d.id == id) else {
+            return;
+        };
+        let value = (display.value * 100.).round();
+        if (scale.value() - value).abs() >= 0.5 {
+            scale.block_signal(handler);
+            scale.set_value(value);
+            scale.unblock_signal(handler);
+        }
+    });
+    if moved.is_some() {
+        return;
+    }
+    // No slider: the row says it's checking, or why it can't be set, and what the service found
+    // may change that. Only the row is made again, so the page keeps its scroll.
+    let Some((group, old, display)) = view.brightness_row.take() else {
+        return;
+    };
+    group.remove(&old);
+    let row = brightness_row(view, &display);
+    group.add(&row);
+    view.brightness_row.replace(Some((group, row, display)));
 }
 
 fn combo(title: &str, labels: &[String], selected: usize) -> adw::ComboRow {
@@ -1322,6 +1632,150 @@ mod tests {
         assert_eq!(
             (mode.width, mode.height, mode.refresh_rate),
             (1920, 1080, 144000)
+        );
+    }
+
+    #[test]
+    fn brightness_goes_by_connector_and_says_why_it_cant() {
+        let found = |id: &str, value: f64, model: Option<&str>, serial: Option<&str>| Found {
+            id: id.to_owned(),
+            value,
+            model: model.map(String::from),
+            serial: serial.map(String::from),
+        };
+        let wanted = |connector| Wanted {
+            connector,
+            model: "Example 27Q",
+            serial: None,
+        };
+        let all = Means {
+            detected: true,
+            ddcutil: true,
+            i2c: true,
+        };
+        let list = vec![
+            found("DP-2", 0.4, Some("Example 27Q"), None),
+            found("backlight-intel_backlight", 0.7, None, None),
+        ];
+        assert_eq!(
+            brightness_of(&wanted("DP-2"), &list, all),
+            Brightness::Set(String::from("DP-2"), 0.4)
+        );
+        assert_eq!(
+            brightness_of(&wanted("eDP-1"), &list, all),
+            Brightness::Set(String::from("backlight-intel_backlight"), 0.7)
+        );
+        let looking = Means {
+            detected: false,
+            ..all
+        };
+        assert_eq!(
+            brightness_of(&wanted("DP-3"), &[], looking),
+            Brightness::Checking
+        );
+        let no_ddcutil = Means {
+            ddcutil: false,
+            ..all
+        };
+        assert_eq!(
+            brightness_of(&wanted("DP-3"), &list, no_ddcutil),
+            Brightness::NeedsDdcutil
+        );
+        assert_eq!(
+            brightness_of(&wanted("DP-3"), &list, all),
+            Brightness::NoAnswer
+        );
+        assert_eq!(
+            brightness_of(&wanted("eDP-1"), &[], no_ddcutil),
+            Brightness::NoBacklight
+        );
+
+        // ddcutil without a bus it can use says so, not that the monitor didn't answer.
+        let no_i2c = Means { i2c: false, ..all };
+        assert_eq!(
+            brightness_of(&wanted("DP-3"), &[], no_i2c),
+            Brightness::NoI2c
+        );
+
+        // An output with no display of its own.
+        for connector in ["winit", "Virtual-1", "HEADLESS-1"] {
+            assert_eq!(
+                brightness_of(&wanted(connector), &[], all),
+                Brightness::Virtual,
+                "{connector}"
+            );
+        }
+
+        // One ddcutil found without its output's name goes by its model and serial.
+        let unnamed = vec![found("i2c-5", 0.3, Some("Example 27Q"), Some("S1"))];
+        let hdmi = Wanted {
+            connector: "HDMI-A-1",
+            model: "Example 27Q",
+            serial: Some("S1"),
+        };
+        assert_eq!(
+            brightness_of(&hdmi, &unnamed, all),
+            Brightness::Set(String::from("i2c-5"), 0.3)
+        );
+        let other = Wanted {
+            serial: Some("S2"),
+            ..hdmi
+        };
+        assert_eq!(brightness_of(&other, &unnamed, all), Brightness::NoAnswer);
+        // Two of the same model with no serials can't be told apart.
+        let twins = vec![
+            found("i2c-5", 0.3, Some("Example 27Q"), None),
+            found("i2c-6", 0.5, Some("Example 27Q"), None),
+        ];
+        let no_serial = Wanted {
+            serial: None,
+            ..hdmi
+        };
+        assert_eq!(brightness_of(&no_serial, &twins, all), Brightness::NoAnswer);
+    }
+
+    #[test]
+    fn a_monitor_plugged_in_later_is_looked_for() {
+        let all = Means {
+            detected: true,
+            ddcutil: true,
+            i2c: true,
+        };
+        let found = vec![Found {
+            id: String::from("DP-2"),
+            value: 0.4,
+            model: None,
+            serial: None,
+        }];
+        let wanted = |connector| Wanted {
+            connector,
+            model: "Example 27Q",
+            serial: None,
+        };
+        assert!(redetect_for(&[wanted("DP-2"), wanted("DP-3")], &found, all));
+        assert!(!redetect_for(&[wanted("DP-2")], &found, all));
+        // Not while it's looking, nor for what ddcutil can't reach anyway.
+        let looking = Means {
+            detected: false,
+            ..all
+        };
+        assert!(!redetect_for(&[wanted("DP-3")], &found, looking));
+        assert!(!redetect_for(
+            &[wanted("winit"), wanted("eDP-1")],
+            &found,
+            all
+        ));
+    }
+
+    #[test]
+    fn brightness_can_be_searched_for() {
+        let sections = super::super::sections();
+        let entries = crate::search::index(&sections);
+        assert!(
+            crate::search::search(&entries, "brightness")
+                .iter()
+                .any(|hit| entries[hit.entry].anchor.as_deref() == Some("displays.brightness")),
+            "searching brightness doesn't find the Displays row"
         );
     }
 

@@ -21,6 +21,7 @@ gtk4-layer-shell = "0.9"
 libpulse-binding = "2.30"
 libpulse-glib-binding = "2.29"
 libc = "0.2.189"
+bento-brightness = { version = "26.4.0", path = "../bento-brightness" }
 bento-ipc = { version = "26.4.0", path = "../bento-ipc" }
 serde_json.workspace = true
 wayland-backend = { version = "0.3", features = ["client_system"] }
