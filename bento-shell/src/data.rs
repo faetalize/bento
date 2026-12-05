@@ -1,4 +1,5 @@
-//! `bento-shell --data`: the shell's data, for bento's own shell, without a window.
+//! `bento-shell --data`: the shell's data, for bento's own shell, without a window, and what
+//! bento's own actions do, like a laptop's brightness keys.
 //!
 //! bento starts it and reads what it says from its stdout, a JSON object per line: the speaker's
 //! volume, the sound devices, the displays' brightness, the light or dark style, the weather, the
@@ -7,6 +8,10 @@
 //! notification's image or a tray icon an app draws itself, are written as PNG files under
 //! `$XDG_RUNTIME_DIR/bento-shell` and named by their path. It takes commands on its stdin, a JSON
 //! object per line, like `{ "cmd": "volume", "value": 0.5 }`.
+//!
+//! Without bento's own shell, bento starts it with `--no-shell`, and it does only what bento's
+//! actions need: the brightness, the sound devices and what plays. It says only what those
+//! actions changed, and takes nothing another shell has, like the notifications or the tray.
 
 use std::cell::RefCell;
 use std::io::{BufRead as _, Write as _};
@@ -423,20 +428,7 @@ pub fn run() -> glib::ExitCode {
         say(&json!({ "type": "tray", "items": items }));
     });
 
-    // Commands, a line each, read on a thread of their own and handled on the main loop.
-    let (sender, receiver) = async_channel::unbounded::<Value>();
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
-            if let Ok(command) = serde_json::from_str(&line) {
-                if sender.send_blocking(command).is_err() {
-                    break;
-                }
-            }
-        }
-        // bento closed our stdin: it's gone.
-        std::process::exit(0);
-    });
+    let receiver = commands();
     let services = Rc::new(RefCell::new((audio, notifications, tray)));
     glib::spawn_future_local(async move {
         while let Ok(command) = receiver.recv().await {
@@ -594,7 +586,11 @@ pub fn run() -> glib::ExitCode {
                 "suspend" => power::suspend(),
                 "reboot" => power::reboot(),
                 "power-off" => power::power_off(),
-                other => eprintln!("bento-shell --data: no command {other:?}"),
+                other => {
+                    if !action_command(&command, &devices, &brightness, &media) {
+                        eprintln!("bento-shell --data: no command {other:?}");
+                    }
+                }
             }
         }
     });
@@ -603,6 +599,149 @@ pub fn run() -> glib::ExitCode {
     let _keep = (network, battery);
     main_loop.run();
     glib::ExitCode::SUCCESS
+}
+
+/// `--no-shell`: only what bento's own actions need, for a session without bento's own shell.
+pub fn run_no_shell() -> glib::ExitCode {
+    let main_loop = glib::MainLoop::new(None, false);
+    // What they read is for the actions alone: another shell shows its own.
+    let devices = DeviceService::start(|_| ());
+    let brightness = BrightnessService::start(|_| ());
+    let media = MediaService::start(|_| ());
+    let receiver = commands();
+    glib::spawn_future_local(async move {
+        while let Ok(command) = receiver.recv().await {
+            if !action_command(&command, &devices, &brightness, &media) {
+                let other = command["cmd"].as_str().unwrap_or_default();
+                eprintln!("bento-shell --data --no-shell: no command {other:?}");
+            }
+        }
+    });
+    main_loop.run();
+    glib::ExitCode::SUCCESS
+}
+
+/// The commands, a line each, read on a thread of their own, to handle on the main loop.
+fn commands() -> async_channel::Receiver<Value> {
+    let (sender, receiver) = async_channel::unbounded::<Value>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if let Ok(command) = serde_json::from_str(&line) {
+                if sender.send_blocking(command).is_err() {
+                    break;
+                }
+            }
+        }
+        // bento closed our stdin: it's gone.
+        std::process::exit(0);
+    });
+    receiver
+}
+
+/// Does `command` if it's one of bento's own actions, like the brightness keys, and says what it
+/// changed, for bento to tell shells. Returns whether it was one.
+fn action_command(
+    command: &Value,
+    devices: &DeviceService,
+    brightness: &Rc<BrightnessService>,
+    media: &MediaService,
+) -> bool {
+    let kind = match command["kind"].as_str() {
+        Some("input") => Kind::Input,
+        _ => Kind::Output,
+    };
+    let by = command["by"]
+        .as_f64()
+        .filter(|by| by.is_finite())
+        .unwrap_or(0.);
+    match command["cmd"].as_str().unwrap_or_default() {
+        // The output's display, as Settings → Displays finds it, or a laptop's own panel where
+        // that one can't be set.
+        "brightness-step" => {
+            let displays = brightness.displays();
+            let text = |key: &str| command[key].as_str();
+            let index = text("output").and_then(|output| {
+                bento_brightness::display_for(
+                    output,
+                    text("model"),
+                    text("serial"),
+                    displays
+                        .iter()
+                        .map(|d| (d.id.as_str(), d.model.as_deref(), d.serial.as_deref())),
+                )
+            });
+            // A monitor plugged in since they were looked for is found for a later press. Looking
+            // asks every monitor over its cable, so it's not more than once a minute, for a
+            // monitor that can't be set.
+            let output = text("output").unwrap_or_default();
+            if index.is_none() && !bento_brightness::built_in(output) && brightness.detected() {
+                thread_local! {
+                    static LOOKED: std::cell::Cell<Option<std::time::Instant>> =
+                        const { std::cell::Cell::new(None) };
+                }
+                let now = std::time::Instant::now();
+                let recent = LOOKED
+                    .get()
+                    .is_some_and(|at| now - at < std::time::Duration::from_secs(60));
+                if !recent {
+                    LOOKED.set(Some(now));
+                    brightness.detect();
+                }
+            }
+            let display = index
+                .map(|index| &displays[index])
+                .or_else(|| displays.iter().find(|d| d.id.starts_with("backlight-")));
+            if let Some(display) = display {
+                if let Some(value) = brightness.step(&display.id, by) {
+                    say(&json!({
+                        "type": "brightness-stepped",
+                        "id": display.id,
+                        "label": display.label,
+                        "value": value,
+                    }));
+                }
+            }
+        }
+        "volume-step" | "mute-toggle" => {
+            let Some(device) = devices.active(kind) else {
+                return true;
+            };
+            let (mut volume, mut muted) = (device.volume, device.muted);
+            if command["cmd"] == "mute-toggle" {
+                muted = !muted;
+                devices.set_muted(kind, &device.name, muted);
+            } else {
+                // Turning it up goes no further than 100%, but a device set louder than that
+                // elsewhere isn't turned down, and it unmutes it, as GNOME does.
+                volume = if by > 0. {
+                    (volume + by).min(volume.max(1.))
+                } else {
+                    (volume + by).max(0.)
+                };
+                devices.set_volume(kind, &device.name, volume);
+                if by > 0. && muted {
+                    muted = false;
+                    devices.set_muted(kind, &device.name, false);
+                }
+            }
+            say(&json!({
+                "type": "volume-stepped",
+                "kind": if kind == Kind::Input { "input" } else { "output" },
+                "name": device.name,
+                "volume": volume,
+                "muted": muted,
+            }));
+        }
+        // The player the shell's media card shows: the one playing, or the first.
+        "media-key" => {
+            if let Some(player) = media.first() {
+                media.control(&player, command["action"].as_str().unwrap_or_default());
+            }
+        }
+        _ => return false,
+    }
+    true
 }
 
 #[cfg(test)]

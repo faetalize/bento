@@ -1069,6 +1069,17 @@ impl State {
                     }
                 }
             }
+            // The data program does these, whichever shell runs.
+            Action::BrightnessUp(step) => self.niri.step_brightness(step_of(step)),
+            Action::BrightnessDown(step) => self.niri.step_brightness(-step_of(step)),
+            Action::VolumeUp(step) => self.niri.step_volume("output", step_of(step)),
+            Action::VolumeDown(step) => self.niri.step_volume("output", -step_of(step)),
+            Action::ToggleMute => self.niri.toggle_mute("output"),
+            Action::ToggleMicMute => self.niri.toggle_mute("input"),
+            Action::MediaPlayPause => self.niri.media_key("PlayPause"),
+            Action::MediaNext => self.niri.media_key("Next"),
+            Action::MediaPrevious => self.niri.media_key("Previous"),
+            Action::MediaStop => self.niri.media_key("Stop"),
             Action::Spawn(command) => {
                 let token = self.niri.launch_token();
                 spawn(command, Some(token));
@@ -4830,6 +4841,11 @@ fn should_reset_pointer_inactivity_timer<I: InputBackend>(event: &InputEvent<I>)
     )
 }
 
+/// A step of the brightness or the volume, as a fraction, from a bind's `step` in percent.
+fn step_of(step: Option<u8>) -> f64 {
+    f64::from(step.unwrap_or(5)) / 100.
+}
+
 fn allowed_when_locked(action: &Action) -> bool {
     matches!(
         action,
@@ -4885,6 +4901,16 @@ fn allowed_during_screenshot(action: &Action) -> bool {
             | Action::PowerOffMonitors
             | Action::PowerOnMonitors
             | Action::ToggleTouchpad
+            | Action::BrightnessUp(_)
+            | Action::BrightnessDown(_)
+            | Action::VolumeUp(_)
+            | Action::VolumeDown(_)
+            | Action::ToggleMute
+            | Action::ToggleMicMute
+            | Action::MediaPlayPause
+            | Action::MediaNext
+            | Action::MediaPrevious
+            | Action::MediaStop
             // Intended for binds such as volume up/down, lock the screen, etc.
             | Action::Spawn(_)
             | Action::SpawnSh(_)

@@ -1139,45 +1139,25 @@ struct Means {
     i2c: bool,
 }
 
-/// Whether a connector is a laptop's own panel, set by its backlight rather than over DDC/CI.
-fn built_in(connector: &str) -> bool {
-    ["eDP", "LVDS", "DSI"]
-        .iter()
-        .any(|kind| connector.starts_with(kind))
-}
-
 /// What the brightness row shows for `wanted`, given the displays the service found.
 fn brightness_of(wanted: &Wanted, found: &[Found], means: Means) -> Brightness {
     let connector = wanted.connector;
     if is_virtual(connector) {
         return Brightness::Virtual;
     }
-    // A backlight goes by its own name, which says nothing of the panel; the service gives the
-    // one that sets it.
-    let entry = if built_in(connector) {
-        found.iter().find(|f| f.id.starts_with("backlight-"))
-    } else {
-        found.iter().find(|f| f.id == connector).or_else(|| {
-            // One ddcutil didn't say the output of, like with NVIDIA's driver, goes by its model
-            // and serial number, if no other one could be it.
-            let same = |f: &&Found| {
-                f.id.starts_with("i2c-")
-                    && f.model.as_deref() == Some(wanted.model)
-                    && (f.serial.is_none()
-                        || wanted.serial.is_none()
-                        || f.serial.as_deref() == wanted.serial)
-            };
-            let mut candidates = found.iter().filter(same);
-            match (candidates.next(), candidates.next()) {
-                (Some(one), None) => Some(one),
-                _ => None,
-            }
-        })
-    };
+    let entry = bento_brightness::display_for(
+        connector,
+        Some(wanted.model),
+        wanted.serial,
+        found
+            .iter()
+            .map(|f| (f.id.as_str(), f.model.as_deref(), f.serial.as_deref())),
+    )
+    .map(|index| &found[index]);
     match entry {
         Some(found) => Brightness::Set(found.id.clone(), found.value),
         None if !means.detected => Brightness::Checking,
-        None if built_in(connector) => Brightness::NoBacklight,
+        None if bento_brightness::built_in(connector) => Brightness::NoBacklight,
         None if !means.ddcutil => Brightness::NeedsDdcutil,
         None if !means.i2c => Brightness::NoI2c,
         None => Brightness::NoAnswer,

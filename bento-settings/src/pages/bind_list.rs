@@ -102,6 +102,7 @@ pub const GENERAL_GROUPS: &[&str] = &[
     "Workspaces",
     "Monitors",
     "Screenshots & Casting",
+    "Sound & Media",
     "Input",
     "Launchers",
     "System",
@@ -118,12 +119,14 @@ pub fn general_group(name: &str) -> &'static str {
         "Floating Windows"
     } else if name.starts_with("group-window") || name == "ungroup-window" {
         "Window Groups"
-    } else if has("monitor") {
+    } else if has("monitor") || name.starts_with("brightness") {
         "Monitors"
     } else if has("workspace") || has("overview") {
         "Workspaces"
     } else if name.starts_with("screenshot") || has("cast") {
         "Screenshots & Casting"
+    } else if name.starts_with("volume") || has("mute") || name.starts_with("media") {
+        "Sound & Media"
     } else if matches!(name, "spawn" | "spawn-sh") {
         "Launchers"
     } else if matches!(

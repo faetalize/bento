@@ -28,13 +28,17 @@ pub struct MediaService {
     soon: dbus::Soon,
     generation: Cell<u64>,
     last: RefCell<Option<Value>>,
+    /// The player last playing or told something, which comes first of those not playing, as
+    /// playerctld does: pausing one and pressing play again plays the same one.
+    recent: RefCell<Option<String>>,
     on_change: Box<dyn Fn(&Value)>,
 }
 
 impl MediaService {
     /// Starts watching the players. `on_change` hears `{ "type": "media", players: [{ id, name,
     /// icon, playing, title, artist, art, artAspect, canNext, canPrevious, canPlay, canSeek,
-    /// position, length, rate, at, volume, canRaise }] }`, the playing ones first. `position` and
+    /// position, length, rate, at, volume, canRaise }] }`, the playing ones first, then the one
+    /// last playing or told something. `position` and
     /// `length` are in seconds, `position` as it was at `at`, in milliseconds since 1970:
     /// players don't say as it moves, so it's read again only when something else changes or
     /// they seek.
@@ -45,6 +49,7 @@ impl MediaService {
             soon: dbus::Soon::default(),
             generation: Cell::default(),
             last: RefCell::default(),
+            recent: RefCell::default(),
             on_change: Box::new(on_change),
         });
         let weak = Rc::downgrade(&this);
@@ -121,11 +126,19 @@ impl MediaService {
         self.generation.set(generation);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let players = read(&bus).await;
+            let mut players = read(&bus).await;
             let Some(this) = weak.upgrade() else { return };
             if this.generation.get() != generation {
                 return;
             }
+            let playing = |player: &Value| player["playing"].as_bool().unwrap_or(false);
+            if let Some(player) = players.first().filter(|player| playing(player)) {
+                *this.recent.borrow_mut() = player["id"].as_str().map(String::from);
+            }
+            let recent = this.recent.borrow().clone();
+            players.sort_by_key(|player| {
+                (!playing(player), player["id"].as_str() != recent.as_deref())
+            });
             // Told again only when something besides when it was read changed.
             let value = json!({ "type": "media", "players": players });
             let unstamped = unstamped(&value);
@@ -136,14 +149,24 @@ impl MediaService {
         });
     }
 
-    /// Asks the player `id` to `action`: `PlayPause`, `Next` or `Previous`.
+    /// The player to show: the one playing, or the one last playing or told something, or the
+    /// first.
+    pub fn first(&self) -> Option<String> {
+        let last = self.last.borrow();
+        let id = last.as_ref()?["players"].get(0)?["id"].as_str()?;
+        Some(id.to_owned())
+    }
+
+    /// Asks the player `id` to `action`: `PlayPause`, `Next`, `Previous` or `Stop`.
     pub fn control(&self, id: &str, action: &str) {
-        if !id.starts_with(PREFIX) || !matches!(action, "PlayPause" | "Next" | "Previous") {
+        let known = matches!(action, "PlayPause" | "Next" | "Previous" | "Stop");
+        if !id.starts_with(PREFIX) || !known {
             return;
         }
         let Some(bus) = self.bus.borrow().clone() else {
             return;
         };
+        *self.recent.borrow_mut() = Some(id.to_owned());
         let (id, action) = (id.to_owned(), action.to_owned());
         glib::spawn_future_local(async move {
             let _ = dbus::call(&bus, &id, PATH, PLAYER, &action, None).await;

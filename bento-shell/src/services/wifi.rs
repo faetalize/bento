@@ -39,7 +39,8 @@ const JOIN_TIME: Duration = Duration::from_secs(30);
 
 /// An access point's `Flags`: `NM_802_11_AP_FLAGS_PRIVACY`, which alone means WEP.
 const PRIVACY: u32 = 0x1;
-/// The key management in an access point's `WpaFlags` and `RsnFlags`, `NM_802_11_AP_SEC_KEY_MGMT_*`.
+/// The key management in an access point's `WpaFlags` and `RsnFlags`,
+/// `NM_802_11_AP_SEC_KEY_MGMT_*`.
 const KEY_MGMT_PSK: u32 = 0x100;
 const KEY_MGMT_802_1X: u32 = 0x200;
 const KEY_MGMT_SAE: u32 = 0x400;

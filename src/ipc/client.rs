@@ -1033,6 +1033,18 @@ fn describe_event(event: &Event) -> String {
             format!("Screenshot captured: {description}")
         }
         Event::TouchpadToggled { on } => format!("Touchpad enabled: {on}"),
+        Event::BrightnessChanged { label, value, .. } => {
+            format!("Brightness of {label}: {:.0}%", value * 100.)
+        }
+        Event::VolumeChanged {
+            device,
+            volume,
+            muted,
+            ..
+        } => {
+            let muted = if *muted { ", muted" } else { "" };
+            format!("Volume of {device}: {:.0}%{muted}", volume * 100.)
+        }
     }
 }
 
