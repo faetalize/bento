@@ -4810,6 +4810,7 @@ mod tests {
                     { "ssid": "Home", "strength": 80, "secure": true, "known": true, "active": true },
                     { "ssid": "Cafe", "strength": 40, "secure": true, "known": false, "active": false },
                     { "ssid": "Open", "strength": 30, "secure": false, "known": false, "active": false },
+                    { "ssid": "Office", "strength": 20, "secure": true, "known": true, "active": false },
                 ],
             })
             .to_string()
@@ -4867,6 +4868,27 @@ mod tests {
         host.data_line(r#"{"type":"wifi-error","ssid":"Cafe","message":"Wrong password."}"#);
         settle(&mut host, &mut now);
         assert!(shows(&host, "DP-1", "Wrong password."));
+
+        // A saved network is joined at once, and if that fails, as when its password changed,
+        // it asks for the password again.
+        let office = middle_of(&host, "DP-1", "Office");
+        click(&mut host, "DP-1", office);
+        assert_eq!(
+            commands(&host),
+            [serde_json::json!({ "cmd": "wifi-join", "ssid": "Office" })]
+        );
+        settle(&mut host, &mut now);
+        assert!(!shows(&host, "DP-1", "Password"));
+        host.data_line(
+            r#"{"type":"wifi-error","ssid":"Office","message":"Couldn't join the network. Check its password."}"#,
+        );
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "Password"));
+        type_keys(&mut host, &["n", "Return"]);
+        assert_eq!(
+            commands(&host),
+            [serde_json::json!({ "cmd": "wifi-join", "ssid": "Office", "password": "n" })]
+        );
     }
 
     #[test]

@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use gio::prelude::*;
 use gio::{BusType, DBusCallFlags};
 use gio_unix::prelude::DesktopAppInfoExtManual as _;
-use glib::{Variant, VariantDict};
+use glib::VariantDict;
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
 use serde_json::{json, Value};
@@ -605,7 +605,7 @@ pub async fn open(path: &Path, token: Option<&str>) -> Result<(), glib::Error> {
             data.insert("activation-token", token);
             data.insert("desktop-startup-id", token);
         }
-        let args = Variant::tuple_from_iter([vec![uri.as_str()].to_variant(), data.end()]);
+        let args = super::dbus::args([vec![uri.as_str()].to_variant(), data.end()]);
         let bus = gio::bus_get_future(BusType::Session).await?;
         bus.call_future(
             Some(name),

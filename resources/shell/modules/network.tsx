@@ -1,7 +1,7 @@
 // Networks: whether the computer is online and how, and Wi-Fi's networks to join.
 
 import { command, data, onData } from "bento";
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import { Button, Note, Row } from "bento:modules/ui";
 
 /** The icon for a Wi-Fi signal of `strength`, from 0 to 100. */
@@ -34,21 +34,35 @@ export function wifiState() {
 
 export const setWifi = (on: boolean) => command("wifi-enable", { on });
 
-// What went wrong joining, last.
+// What went wrong joining, last, and the network it was.
 const [error, setError] = createSignal("");
-onData("wifi-error", (event) => setError(event.message));
+const [failed, setFailed] = createSignal<string | null>(null);
+onData("wifi-error", (event) => {
+  setError(event.message);
+  setFailed(event.ssid ?? null);
+});
 
-/** The networks around, joined with a click, and with a password when one's new and has one. */
+/** The networks around, joined with a click, and with a password when one's new and has one,
+ * or when one's saved and joining it failed, as when its password changed. */
 export function WifiPage() {
   // The network a password is asked for.
   const [asking, setAsking] = createSignal<string | null>(null);
   let field: any;
   const join = (ssid: string, password?: string) => {
     setError("");
+    setFailed(null);
     setAsking(null);
     command("wifi-join", password ? { ssid, password } : { ssid });
   };
+  // A saved network that failed takes its password again.
+  const asked = (network: any) =>
+    asking() === network.ssid || (network.secure && network.known && failed() === network.ssid);
   setError("");
+  setFailed(null);
+  // The field that comes back for a saved network takes the typing.
+  createEffect(failed, (ssid) => {
+    if (ssid) queueMicrotask(() => field?.focus());
+  });
   command("wifi-scan", {});
   const wifi = () => data("wifi");
   return (
@@ -76,7 +90,7 @@ export function WifiPage() {
                     }
                   }}
                 >
-                  <Show when={network.secure}>
+                  <Show when={network.secure || network.enterprise}>
                     <image icon="system-lock-screen-symbolic" size={14} style={{ color: "fg/0.5" }} />
                   </Show>
                   <Show when={network.active}>
@@ -87,7 +101,7 @@ export function WifiPage() {
                     />
                   </Show>
                 </Row>
-                <Show when={asking() === network.ssid}>
+                <Show when={asked(network)}>
                   <box style={{ flexDirection: "row", alignItems: "center", gap: 8, padding: [4, 0, 6, 12] }}>
                     <box
                       style={{

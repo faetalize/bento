@@ -152,6 +152,22 @@ impl Soon {
     }
 }
 
+/// A method's arguments, from values already made into variants, each kept as its own type.
+///
+/// A Rust tuple's `to_variant` boxes each `Variant` in it as a `v`, so `(path, device)` made of
+/// object-path variants goes out as `(vv)`, not `(oo)`, and the service refuses it. That only
+/// suits an argument that's meant to be a `v`, like `Properties.Set`'s value.
+pub fn args(values: impl IntoIterator<Item = Variant>) -> Variant {
+    Variant::tuple_from_iter(values)
+}
+
+/// `path` as an object path, `o`, or `None` if it isn't one.
+pub fn object(path: &str) -> Option<Variant> {
+    glib::variant::ObjectPath::try_from(path.to_owned())
+        .ok()
+        .map(|path| path.to_variant())
+}
+
 /// Calls `method` on `interface`, logging what went wrong. Gives its reply.
 pub async fn call(
     bus: &DBusConnection,
@@ -188,6 +204,7 @@ pub async fn set_property(
     property: &str,
     value: Variant,
 ) -> Result<Variant, glib::Error> {
+    // `(ssv)`: the value is meant to go in as a `v`, so a tuple does here.
     let args = (interface, property, value).to_variant();
     call(bus, name, path, PROPERTIES, "Set", Some(args)).await
 }
