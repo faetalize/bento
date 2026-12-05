@@ -78,12 +78,13 @@ fn apps() -> Category {
     Category::settings("apps", "Apps")
         .icon("ph-squares-four-symbolic")
         .keywords(&["applications", "programs"])
-        .group(Group::untitled().setting(Setting::page("Startup Apps", "startup")))
         .group(
-            Group::untitled().setting(
-                Setting::planned("X11 Apps", "xwayland-satellite")
-                    .keywords(&["xwayland", "x11", "legacy"]),
-            ),
+            Group::untitled()
+                .setting(Setting::page("Startup Apps", "startup"))
+                .setting(
+                    Setting::planned("X11 Apps", "xwayland-satellite")
+                        .keywords(&["xwayland", "x11", "legacy"]),
+                ),
         )
         .subpage(startup::category())
 }
