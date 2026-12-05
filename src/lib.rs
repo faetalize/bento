@@ -8,6 +8,7 @@ pub mod backend;
 pub mod cli;
 pub mod current_monitor;
 pub mod cursor;
+pub mod data_program;
 #[cfg(feature = "dbus")]
 pub mod dbus;
 pub mod frame_clock;

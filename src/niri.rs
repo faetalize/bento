@@ -242,6 +242,8 @@ pub struct Niri {
     pub event_loop: LoopHandle<'static, State>,
     /// bento's own shell, while the config turns it on.
     pub scene: Option<crate::scene::host::SceneHost>,
+    /// The data program, which does what the shell and bento's own actions ask of it.
+    pub data_program: crate::data_program::DataProgram,
     /// The frames that took bento's main thread longer than their output has, since they were
     /// last told in the log.
     slow_frames: SlowFrames,
@@ -3042,6 +3044,7 @@ impl Niri {
 
             event_loop,
             scene: None,
+            data_program: Default::default(),
             slow_frames: SlowFrames::new(Instant::now()),
             scene_timer: None,
             scheduler,
@@ -5267,76 +5270,6 @@ impl Niri {
             .with_windows_mut(|mapped, _| mapped.set_needs_configure());
     }
 
-    /// Starts the shell's data program, `bento-shell --data`, and hands what it says to the shell.
-    fn start_scene_data(&mut self) {
-        use std::io::Read as _;
-
-        let Some(scene) = &mut self.scene else { return };
-        let spawned = crate::utils::spawning::kept("bento-shell")
-            .arg("--data")
-            .spawn();
-        let mut child = match spawned {
-            Ok(child) => child,
-            Err(err) => {
-                warn!("error starting the shell's data program: {err:?}");
-                scene.data_ended(Instant::now());
-                return;
-            }
-        };
-        let (Some(stdout), Some(stdin)) = (child.stdout.take(), child.stdin.take()) else {
-            return;
-        };
-        // A file reads from a shared reference, which the event loop gives.
-        let stdout = std::fs::File::from(std::os::fd::OwnedFd::from(stdout));
-        let _ = smithay::reexports::rustix::fs::fcntl_setfl(
-            &stdout,
-            smithay::reexports::rustix::fs::OFlags::NONBLOCK,
-        );
-        scene.data_started(child, stdin);
-
-        let mut pending: Vec<u8> = Vec::new();
-        let source = Generic::new(stdout, Interest::READ, Mode::Level);
-        let res = self
-            .event_loop
-            .insert_source(source, move |_, stdout, state| {
-                let mut chunk = [0; 16384];
-                let mut ended = false;
-                loop {
-                    match (&**stdout).read(&mut chunk) {
-                        Ok(0) => {
-                            ended = true;
-                            break;
-                        }
-                        Ok(n) => pending.extend_from_slice(&chunk[..n]),
-                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
-                        Err(_) => {
-                            ended = true;
-                            break;
-                        }
-                    }
-                }
-                let Some(scene) = &mut state.niri.scene else {
-                    return Ok(PostAction::Remove);
-                };
-                while let Some(end) = pending.iter().position(|b| *b == b'\n') {
-                    let line: Vec<u8> = pending.drain(..=end).collect();
-                    scene.data_line(&String::from_utf8_lossy(&line));
-                }
-                if ended {
-                    scene.data_ended(Instant::now());
-                }
-                state.niri.queue_redraw_all();
-                Ok(if ended {
-                    PostAction::Remove
-                } else {
-                    PostAction::Continue
-                })
-            });
-        if let Err(err) = res {
-            warn!("error reading the shell's data program: {err:?}");
-        }
-    }
-
     /// The windows as the shell hears of them: what each is, and where. A workspace's come from
     /// the front to the back.
     pub(crate) fn shell_windows(&self) -> Vec<serde_json::Value> {
@@ -5462,7 +5395,15 @@ impl Niri {
         let windows = self.shell_windows();
         let settings_file = self.shell_settings_file();
         let current_output = self.current_output().map(|o| o.name());
-        let scene = self.scene.get_or_insert_with(Default::default);
+        if self.scene.is_none() {
+            // What the data program said before the shell was there.
+            let mut scene = crate::scene::host::SceneHost::default();
+            for line in self.data_program.take_early() {
+                scene.data_line(&line);
+            }
+            self.scene = Some(scene);
+        }
+        let scene = self.scene.as_mut().unwrap();
         scene.ensure_loaded(&outputs, dir.as_deref(), &entry, settings_file, style);
         scene.set_workspaces(serde_json::Value::Object(workspaces));
         scene.set_windows(serde_json::Value::Array(windows));
@@ -5471,9 +5412,9 @@ impl Niri {
         scene.set_current_output(current_output);
         let moving = scene.advance_with(Instant::now(), slowdown, response);
         let activation = &mut self.activation_state;
-        scene.send_commands(|| activation.create_external_token(None).0.to_string());
-        if scene.wants_data_program(Instant::now()) {
-            self.start_scene_data();
+        let commands = scene.commands(|| activation.create_external_token(None).0.to_string());
+        for command in commands {
+            self.data_command(&command);
         }
         let scene = self.scene.as_mut().unwrap();
 

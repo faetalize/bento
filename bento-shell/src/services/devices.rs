@@ -470,6 +470,16 @@ impl DeviceService {
         self.state.borrow().on_pipewire
     }
 
+    /// The default device of `kind`, if there's one.
+    pub fn active(&self, kind: Kind) -> Option<Device> {
+        let state = self.state.borrow();
+        let list = match kind {
+            Kind::Output => &state.outputs,
+            Kind::Input => &state.inputs,
+        };
+        list.iter().find(|device| device.active).cloned()
+    }
+
     /// The volume of the device named `name`, as it shows.
     pub fn volume(&self, kind: Kind, name: &str) -> Option<f64> {
         self.find(kind, name).map(|device| device.volume)

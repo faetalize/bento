@@ -283,8 +283,11 @@ impl Shell {
 }
 
 fn main() -> glib::ExitCode {
-    // Just the shell's data, for bento's own shell.
+    // Just the shell's data, for bento's own shell, or only what bento's actions need, without it.
     if std::env::args().any(|arg| arg == "--data") {
+        if std::env::args().any(|arg| arg == "--no-shell") {
+            return data::run_no_shell();
+        }
         return data::run();
     }
 

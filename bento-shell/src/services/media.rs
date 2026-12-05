@@ -136,9 +136,17 @@ impl MediaService {
         });
     }
 
-    /// Asks the player `id` to `action`: `PlayPause`, `Next` or `Previous`.
+    /// The player to show: the one playing, or the first.
+    pub fn first(&self) -> Option<String> {
+        let last = self.last.borrow();
+        let id = last.as_ref()?["players"].get(0)?["id"].as_str()?;
+        Some(id.to_owned())
+    }
+
+    /// Asks the player `id` to `action`: `PlayPause`, `Next`, `Previous` or `Stop`.
     pub fn control(&self, id: &str, action: &str) {
-        if !id.starts_with(PREFIX) || !matches!(action, "PlayPause" | "Next" | "Previous") {
+        let known = matches!(action, "PlayPause" | "Next" | "Previous" | "Stop");
+        if !id.starts_with(PREFIX) || !known {
             return;
         }
         let Some(bus) = self.bus.borrow().clone() else {

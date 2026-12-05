@@ -128,7 +128,7 @@ impl IpcServer {
         })
     }
 
-    fn send_event(&mut self, event: Event) {
+    pub(crate) fn send_event(&mut self, event: Event) {
         let kind = event.kind();
         let mut to_remove = Vec::new();
         for (idx, stream) in self.event_streams.iter().enumerate() {

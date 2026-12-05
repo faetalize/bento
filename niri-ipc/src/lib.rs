@@ -395,6 +395,43 @@ pub enum Action {
     DebugToggleDamage {},
     /// Toggle the touchpad on/off at runtime.
     ToggleTouchpad {},
+    /// Make the focused monitor brighter, or the laptop's panel where the monitor can't be set.
+    BrightnessUp {
+        /// How much brighter, in percent of the whole range. 5 if left out.
+        #[cfg_attr(feature = "clap", arg(long))]
+        step: Option<u8>,
+    },
+    /// Make the focused monitor dimmer, or the laptop's panel where the monitor can't be set.
+    BrightnessDown {
+        /// How much dimmer, in percent of the whole range. 5 if left out.
+        #[cfg_attr(feature = "clap", arg(long))]
+        step: Option<u8>,
+    },
+    /// Turn the default sound output up, up to 100%, and unmute it.
+    VolumeUp {
+        /// How much louder, in percent. 5 if left out.
+        #[cfg_attr(feature = "clap", arg(long))]
+        step: Option<u8>,
+    },
+    /// Turn the default sound output down.
+    VolumeDown {
+        /// How much quieter, in percent. 5 if left out.
+        #[cfg_attr(feature = "clap", arg(long))]
+        step: Option<u8>,
+    },
+    /// Mute or unmute the default sound output.
+    ToggleMute {},
+    /// Mute or unmute the default microphone.
+    ToggleMicMute {},
+    /// Play or pause what's playing, in the player bento's shell shows: the one playing, or the
+    /// first one.
+    MediaPlayPause {},
+    /// Skip to the next track in that player.
+    MediaNext {},
+    /// Go back to the previous track in that player.
+    MediaPrevious {},
+    /// Stop that player.
+    MediaStop {},
     /// Move the focused window between the floating and the tiling layout.
     ToggleWindowFloating {
         /// Id of the window to move.

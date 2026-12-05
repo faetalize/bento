@@ -187,6 +187,9 @@ impl crate::niri::Niri {
             .unwrap_or_default();
         let display = self.display_handle.clone();
         self.shell.set_command(&display, command);
+        // The data program does bento's own actions whatever the shell, and all bento's own shell
+        // shows when that's on.
+        self.update_data_program();
 
         let style = self.shell_style();
         if self.shell.style != Some(style) {

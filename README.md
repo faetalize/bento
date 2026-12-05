@@ -103,7 +103,7 @@ The rest are optional: without one, what it's for is left out.
 | What | For |
 | ---- | --- |
 | [xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite) | X11 apps |
-| PipeWire's PulseAudio server, or PulseAudio | The volume, the sound devices, the apps' own volumes and the volume indicator |
+| PipeWire's PulseAudio server, or PulseAudio | The volume and its keys, the sound devices, the apps' own volumes and the volume indicator |
 | PipeWire's `pw-metadata`, with WirePlumber | Telling which apps are kept on a device, and making one follow the default again |
 | PipeWire's combine-stream module | Combined outputs |
 | PipeWire's filter-chain module | The equalizer, and combined outputs' lows and highs and delays |
@@ -111,7 +111,7 @@ The rest are optional: without one, what it's for is left out.
 | BlueZ | Bluetooth |
 | UPower | The battery |
 | power-profiles-daemon | The power mode |
-| `ddcutil` | Monitors' brightness, over DDC/CI, in the control center and Settings → Displays |
+| `ddcutil` | Monitors' brightness, over DDC/CI, in the control center, Settings → Displays and with the brightness keys |
 | [`fd`](https://github.com/sharkdp/fd) | Finding files in the launcher and the start menu |
 | A file manager with `org.freedesktop.FileManager1`, like Files | Showing a file in its folder |
 | AccountsService | The account's name and picture in the settings app and the start menu, which has the system's name and `~/.face` without it |
@@ -191,6 +191,9 @@ Shells get the basics from Wayland protocols: `ext-workspace`, foreign-toplevel 
 
 To run one instead of bento's, name it with `shell`, or remove the `shell` line and start it with `spawn-at-startup`.
 
+The volume, brightness and media keys still work then, so keep `bento-shell` installed: bento runs its data program, `bento-shell --data --no-shell`, for them, which takes nothing the other shell has, like the notifications or the tray.
+To show what the keys changed, a shell subscribes to the `brightnessChanged` and `volumeChanged` events, see [The socket](#the-socket).
+
 ### Settings
 
 Bento Settings is a GTK app for changing bento's settings without editing the config.
@@ -217,6 +220,10 @@ binds {
     unbind { shell-action "toggle-start-menu"; }
 }
 ```
+
+The volume, brightness and media keys run bento's own actions, `volume-up`, `volume-down`, `toggle-mute`, `toggle-mic-mute`, `brightness-up`, `brightness-down`, `media-play-pause`, `media-next`, `media-previous` and `media-stop`, which need nothing else installed and work on the lock screen.
+The brightness keys change the focused monitor, or the laptop's panel where that monitor can't be set, and the media keys work the player that's playing, or the first, as the control center shows it.
+A volume or brightness key goes 5% at a time, and `step=10` changes it: `XF86AudioRaiseVolume { volume-up step=10; }`.
 
 The engine's binds are changed in its own file the same way, see [Layout engines](#layout-engines).
 A chord binds of different owners claim goes to the shell's, then the engine's, then bento's, since those are only there while they run; `bento validate` and Settings say which chords are taken.
@@ -535,7 +542,7 @@ Requests:
 - `output` changes a monitor's configuration temporarily, `pickWindow` and `pickColor` let the user pick, `loadConfigFile` reloads the config, `focusWindow`, `focusWorkspace`, `setWindowUrgent` and `stopCast` do what they say.
 - `subscribe` takes the kinds of events to get, or all of them.
   A new subscriber first gets the current state as events like `monitorAdded` and `windowAdded`.
-  The events are `monitorAdded`, `monitorChanged`, `monitorRemoved`, the same for `workspace`, `window` and `group`, `focusChanged`, `engineChanged`, `engineStateChanged`, `keyboardLayoutsChanged`, `keyboardLayoutSwitched`, `overviewChanged`, `castsChanged`, `configLoaded`, `screenshotCaptured` and `touchpadToggled`.
+  The events are `monitorAdded`, `monitorChanged`, `monitorRemoved`, the same for `workspace`, `window` and `group`, `focusChanged`, `engineChanged`, `engineStateChanged`, `keyboardLayoutsChanged`, `keyboardLayoutSwitched`, `overviewChanged`, `castsChanged`, `configLoaded`, `screenshotCaptured`, `touchpadToggled`, and `brightnessChanged` and `volumeChanged`, which say what the brightness and volume actions changed, for a shell to show.
 
 `bento msg` is the command line for all of it, with readable output and raw JSON with `-j`.
 Its subcommands are named for the requests: `bento msg windows`, `bento msg engine-state`, `bento msg action focus-workspace 3`, `bento msg action -p focus=false move-window-to-workspace 2`, `bento msg subscribe windowAdded windowRemoved`.

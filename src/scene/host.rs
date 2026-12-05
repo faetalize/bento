@@ -290,24 +290,11 @@ pub struct SceneHost {
     pointer_at: Option<(String, [f32; 2])>,
     /// The nodes the pointer is in the place of that hear it near.
     near: Vec<NodeId>,
-    /// The data program, `bento-shell --data`, while it runs, and its stdin.
-    data: Option<(std::process::Child, std::process::ChildStdin)>,
-    /// When to start the data program again after it went.
-    data_retry: Option<Instant>,
     /// The last of each kind of data, but notifications, to tell a shell loaded again.
     data_state: HashMap<String, serde_json::Value>,
     /// Presses that haven't ended: by the button, touch or tool, what they pressed, if anything,
     /// and where.
     presses: HashMap<u32, (Option<NodeId>, String, [f32; 2], Band)>,
-}
-
-impl Drop for SceneHost {
-    fn drop(&mut self) {
-        if let Some((mut child, _)) = self.data.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
 }
 
 impl std::fmt::Debug for SceneHost {
@@ -492,30 +479,12 @@ impl SceneHost {
         }
     }
 
-    /// Whether the data program should be started now.
-    pub fn wants_data_program(&self, now: Instant) -> bool {
-        self.shell.is_some()
-            && self.data.is_none()
-            && self.data_retry.is_none_or(|retry| now >= retry)
-    }
-
-    /// The data program started.
-    pub fn data_started(&mut self, child: std::process::Child, stdin: std::process::ChildStdin) {
-        self.data = Some((child, stdin));
-        self.data_retry = None;
-        // What the shell asked of the last one, like the weather for a place, it asks again.
+    /// The data program started: the shell asks it again what it asked the last one, like the
+    /// weather for a place.
+    pub fn data_ready(&self) {
         if let Some(shell) = &self.shell {
             shell.send(&serde_json::json!({ "type": "data-ready" }));
         }
-    }
-
-    /// The data program went: it's started again in a few seconds.
-    pub fn data_ended(&mut self, now: Instant) {
-        if let Some((mut child, _)) = self.data.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        self.data_retry = Some(now + std::time::Duration::from_secs(5));
     }
 
     /// A line the data program said: hands it to the shell.
@@ -541,24 +510,20 @@ impl SceneHost {
         }
     }
 
-    /// Hands the data program the shell's commands. One with `"token": true` gets an activation
-    /// token from `token` in its place, which lets the app it reaches, like the one a
-    /// notification's action goes to, bring its window forward.
-    pub fn send_commands(&mut self, mut token: impl FnMut() -> String) {
-        let Some(shell) = &self.shell else { return };
-        let commands = shell.take_commands();
-        let Some((_, stdin)) = &mut self.data else {
-            return;
+    /// The shell's commands to the data program since this was last asked. One with
+    /// `"token": true` gets an activation token from `token` in its place, which lets the app it
+    /// reaches, like the one a notification's action goes to, bring its window forward.
+    pub fn commands(&mut self, mut token: impl FnMut() -> String) -> Vec<serde_json::Value> {
+        let Some(shell) = &self.shell else {
+            return Vec::new();
         };
-        for mut command in commands {
+        let mut commands = shell.take_commands();
+        for command in &mut commands {
             if command["token"] == serde_json::Value::Bool(true) {
                 command["token"] = serde_json::Value::String(token());
             }
-            use std::io::Write as _;
-            if writeln!(stdin, "{command}").is_err() {
-                break;
-            }
         }
+        commands
     }
 
     /// The commands of the apps the shell asked to start since this was last asked.
@@ -5455,25 +5420,11 @@ mod tests {
         assert_eq!(commands(&host), [invoke("reply")]);
 
         // bento puts an activation token in for the app, so it may bring its window forward.
-        let mut program = std::process::Command::new("cat")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stdin = program.stdin.take().unwrap();
-        let mut stdout = program.stdout.take().unwrap();
-        host.data_started(program, stdin);
         let at = middle_of(&host, "DP-1", "Reply");
         click(&mut host, "DP-1", at);
-        host.send_commands(|| String::from("a-token"));
-        let (mut program, stdin) = host.data.take().unwrap();
-        drop(stdin);
-        let mut said = String::new();
-        std::io::Read::read_to_string(&mut stdout, &mut said).unwrap();
-        program.wait().unwrap();
-        let sent: serde_json::Value = said
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        let sent = host.commands(|| String::from("a-token"));
+        let sent = sent
+            .iter()
             .find(|command| command["cmd"] == "invoke")
             .unwrap();
         assert_eq!(sent["token"], "a-token");

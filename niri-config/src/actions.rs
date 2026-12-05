@@ -39,6 +39,37 @@ pub fn native_actions() -> Vec<Declaration> {
             vec![required("vt", Type::Number, "Its number.")],
         ),
         action("toggle-touchpad", "Turn the touchpad off or on.", vec![]),
+        // The keys of a laptop or a keyboard for the brightness, the volume and what plays.
+        action(
+            "brightness-up",
+            "Make the focused monitor brighter, or the laptop's panel where it can't be set.",
+            vec![step("How much brighter, in percent of the whole range.")],
+        ),
+        action(
+            "brightness-down",
+            "Make the focused monitor dimmer, or the laptop's panel where it can't be set.",
+            vec![step("How much dimmer, in percent of the whole range.")],
+        ),
+        action(
+            "volume-up",
+            "Turn the sound output up, up to 100%, and unmute it.",
+            vec![step("How much louder, in percent.")],
+        ),
+        action(
+            "volume-down",
+            "Turn the sound output down.",
+            vec![step("How much quieter, in percent.")],
+        ),
+        action("toggle-mute", "Mute or unmute the sound output.", vec![]),
+        action("toggle-mic-mute", "Mute or unmute the microphone.", vec![]),
+        action(
+            "media-play-pause",
+            "Play or pause what's playing, in the player that's playing, or the first one.",
+            vec![],
+        ),
+        action("media-next", "Skip to the next track.", vec![]),
+        action("media-previous", "Go back to the previous track.", vec![]),
+        action("media-stop", "Stop what's playing.", vec![]),
         action(
             "toggle-keyboard-shortcuts-inhibit",
             "Let the focused window take bento's binds, or stop letting it.",
@@ -496,6 +527,15 @@ fn required(name: &str, r#type: Type, description: &str) -> Arg {
         property: false,
         choices: Vec::new(),
         description: Some(String::from(description)),
+    }
+}
+
+/// A step of the brightness or the volume, a property in percent: `step=10`.
+fn step(description: &str) -> Arg {
+    Arg {
+        property: true,
+        default: Some(Value::Number(5.)),
+        ..required("step", Type::Number, description)
     }
 }
 

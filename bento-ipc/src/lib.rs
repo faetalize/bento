@@ -726,6 +726,30 @@ pub enum Event {
         /// here.
         on: bool,
     },
+    /// A display's brightness was changed with `brightness-up` or `brightness-down`, as by a
+    /// laptop's brightness keys, for a shell to show it.
+    BrightnessChanged {
+        /// Its output's name, like `DP-2`, where it's known, or its backlight's, like
+        /// `backlight-intel_backlight`.
+        display: String,
+        /// What to call it, like "Built-in display" or the monitor's model.
+        label: String,
+        /// How bright it is now, from 0 to 1.
+        value: f64,
+    },
+    /// The default sound output's or microphone's volume, or whether it's muted, was changed with
+    /// `volume-up`, `volume-down`, `toggle-mute` or `toggle-mic-mute`, as by a keyboard's volume
+    /// keys, for a shell to show it.
+    VolumeChanged {
+        /// The device's name, as the sound server says it.
+        device: String,
+        /// Whether it's a microphone, rather than an output.
+        input: bool,
+        /// Its volume now, where 1 is 100%.
+        volume: f64,
+        /// Whether it's muted now.
+        muted: bool,
+    },
 }
 
 /// The kind of an [`Event`], for choosing which ones to subscribe to.
@@ -755,6 +779,8 @@ pub enum EventKind {
     ConfigLoaded,
     ScreenshotCaptured,
     TouchpadToggled,
+    BrightnessChanged,
+    VolumeChanged,
 }
 
 impl Event {
@@ -783,6 +809,8 @@ impl Event {
             Self::ConfigLoaded { .. } => EventKind::ConfigLoaded,
             Self::ScreenshotCaptured { .. } => EventKind::ScreenshotCaptured,
             Self::TouchpadToggled { .. } => EventKind::TouchpadToggled,
+            Self::BrightnessChanged { .. } => EventKind::BrightnessChanged,
+            Self::VolumeChanged { .. } => EventKind::VolumeChanged,
         }
     }
 }
