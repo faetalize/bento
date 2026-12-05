@@ -41,7 +41,7 @@ pub fn category() -> Category {
         .keywords(&["location", "weather", "city", "place", "where", "forecast"])
         .group(Group::custom(build).search_item(
             "location.place",
-            "Place",
+            "Location",
             &["city", "weather", "search"],
         ))
         .group(
@@ -73,16 +73,13 @@ struct State {
 
 fn build(ctx: &PageContext) -> gtk::Widget {
     let group = adw::PreferencesGroup::builder()
-        .title("Place")
-        .description(
-            "The shell shows the weather here. The place's coordinates go to Open-Meteo, which \
-             the weather comes from.",
-        )
+        .title("Location")
+        .description("Weather information comes from Open-Meteo.")
         .build();
 
     let current = adw::ActionRow::builder()
         .use_markup(false)
-        .title("Current Place")
+        .title("Current Location")
         .build();
     ctx.anchor("location.place", &current);
     let clear = gtk::Button::builder()
