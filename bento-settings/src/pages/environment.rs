@@ -485,9 +485,8 @@ fn how_values_combine() -> gtk::Widget {
 
     let caption = gtk::Label::builder()
         .label(
-            "Each box starts with every variable the box around it has, then sets its own. \
-             Where two set the same variable, programs get the inner one's value. A shell file \
-             can also build on the value it got, like PATH=~/.local/bin:$PATH.",
+            "Inner boxes inherit everything from outer boxes and override conflicting values. A \
+             shell file can also extend an inherited value, such as PATH=~/.local/bin:$PATH.",
         )
         .xalign(0.)
         .wrap(true)
