@@ -966,11 +966,9 @@ fn startup_group(view: &Rc<View>, displays: &[Display]) -> gtk::Widget {
 /// The settings of one display.
 fn display_group(view: &Rc<View>, displays: &[Display], selected: usize) -> gtk::Widget {
     let display = &displays[selected];
-    // A group's title and description are markup, which an `&` in a name breaks.
-    let group = adw::PreferencesGroup::builder()
-        .title(glib::markup_escape_text(&display.title()))
-        .description(glib::markup_escape_text(&display.subtitle()))
-        .build();
+    // Untitled: the picker above already names the display, and its tooltip gives
+    // the connector and size.
+    let group = adw::PreferencesGroup::new();
 
     if displays.len() > 1 {
         let row = adw::SwitchRow::builder()
