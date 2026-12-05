@@ -4893,24 +4893,15 @@ fn should_record_release_bind(
 }
 
 fn allowed_during_screenshot(action: &Action) -> bool {
-    matches!(
-        action,
-        Action::Quit(_)
+    action.is_media_key()
+        || matches!(
+            action,
+            Action::Quit(_)
             | Action::ChangeVt(_)
             | Action::Suspend
             | Action::PowerOffMonitors
             | Action::PowerOnMonitors
             | Action::ToggleTouchpad
-            | Action::BrightnessUp(_)
-            | Action::BrightnessDown(_)
-            | Action::VolumeUp(_)
-            | Action::VolumeDown(_)
-            | Action::ToggleMute
-            | Action::ToggleMicMute
-            | Action::MediaPlayPause
-            | Action::MediaNext
-            | Action::MediaPrevious
-            | Action::MediaStop
             // Intended for binds such as volume up/down, lock the screen, etc.
             | Action::Spawn(_)
             | Action::SpawnSh(_)
@@ -4926,7 +4917,7 @@ fn allowed_during_screenshot(action: &Action) -> bool {
             | Action::CancelScreenshot
             | Action::ConfirmScreenshot { .. }
             | Action::ScreenshotTogglePointer
-    )
+        )
 }
 
 fn bind_allowed_during_screenshot(bind: &Bind, pressed: bool) -> bool {
