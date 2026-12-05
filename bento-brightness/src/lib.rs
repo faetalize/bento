@@ -22,6 +22,10 @@ pub struct Display {
     pub label: String,
     /// From 0 to 1.
     pub value: f64,
+    /// A monitor's model and serial number, as it says over DDC/CI, to tell which output it is
+    /// where ddcutil doesn't say.
+    pub model: Option<String>,
+    pub serial: Option<String>,
     how: How,
     max: u32,
 }
@@ -32,14 +36,21 @@ enum How {
     Backlight(String),
     /// A monitor, by its I2C bus.
     Ddc(u32),
+    /// For tests: a display whose writes take a moment and whose reading, this raw value, takes a
+    /// little longer.
+    #[cfg(test)]
+    Fake(u32),
 }
 
 pub struct BrightnessService {
     displays: RefCell<Vec<Display>>,
     /// Whether the displays have been looked for yet.
     detected: Cell<bool>,
+    detecting: Cell<bool>,
     /// The displays being set, each with the value to send once the one on its way is there.
     setting: RefCell<HashMap<String, Option<f64>>>,
+    /// How many times each display has been set, so a reading started before a set is dropped.
+    sets: RefCell<HashMap<String, u64>>,
     on_change: OnChange,
 }
 
@@ -51,20 +62,29 @@ impl BrightnessService {
         let this = Rc::new(Self {
             displays: RefCell::default(),
             detected: Cell::new(false),
+            detecting: Cell::new(false),
             setting: RefCell::default(),
+            sets: RefCell::default(),
             on_change: Box::new(on_change),
         });
         this.detect();
         this
     }
 
-    /// Finds the displays and reads how bright each is.
-    fn detect(self: &Rc<Self>) {
+    /// Finds the displays and reads how bright each is: when it starts, and again when a monitor is
+    /// plugged in. Until it's done, [`detected`](Self::detected) is false.
+    pub fn detect(self: &Rc<Self>) {
+        if self.detecting.replace(true) {
+            return;
+        }
+        if self.detected.replace(false) {
+            self.notify();
+        }
         let this = self.clone();
         glib::spawn_future_local(async move {
             let mut displays = backlights();
             if let Some(found) = run(&["ddcutil", "detect", "--brief"]).await {
-                for (bus, connector, label) in parse_detect(&found) {
+                for (bus, connector, model, serial) in parse_detect(&found) {
                     let bus_arg = bus.to_string();
                     let read = ["ddcutil", "getvcp", "10", "--brief", "--bus", &bus_arg];
                     let Some((current, max)) = run(&read).await.as_deref().and_then(parse_vcp)
@@ -73,8 +93,10 @@ impl BrightnessService {
                     };
                     displays.push(Display {
                         id: connector.unwrap_or_else(|| format!("i2c-{bus}")),
-                        label,
+                        label: model.clone().unwrap_or_else(|| String::from("Monitor")),
                         value: f64::from(current) / f64::from(max),
+                        model,
+                        serial,
                         how: How::Ddc(bus),
                         max,
                     });
@@ -82,6 +104,7 @@ impl BrightnessService {
             }
             *this.displays.borrow_mut() = displays;
             this.detected.set(true);
+            this.detecting.set(false);
             this.notify();
         });
     }
@@ -103,11 +126,17 @@ impl BrightnessService {
         glib::spawn_future_local(async move {
             let displays = this.displays.borrow().clone();
             for display in displays {
-                // One that's being set says where it is once it's there.
+                // One that's being set is where it was asked to be.
                 if this.setting.borrow().contains_key(&display.id) {
                     continue;
                 }
+                let sets = this.sets_of(&display.id);
                 let value = match &display.how {
+                    #[cfg(test)]
+                    How::Fake(reading) => {
+                        glib::timeout_future(std::time::Duration::from_millis(30)).await;
+                        Some((*reading, display.max))
+                    }
                     How::Backlight(name) => read_backlight(name),
                     How::Ddc(bus) => {
                         let bus = bus.to_string();
@@ -117,6 +146,10 @@ impl BrightnessService {
                             .and_then(parse_vcp)
                     }
                 };
+                // A set while it was read is newer than the reading.
+                if this.sets_of(&display.id) != sets {
+                    continue;
+                }
                 if let Some((now, max)) = value {
                     this.took(&display.id, f64::from(now) / f64::from(max.max(1)));
                 }
@@ -134,6 +167,10 @@ impl BrightnessService {
         let Some(display) = self.displays.borrow().iter().find(|d| d.id == id).cloned() else {
             return;
         };
+        *self.sets.borrow_mut().entry(id.to_owned()).or_default() += 1;
+        // It's at what was asked for from now on: a slider being dragged stays under the pointer
+        // while the writes on the way catch up, rather than going back to each as it lands.
+        self.took(id, value);
         if let Some(waiting) = self.setting.borrow_mut().get_mut(id) {
             *waiting = Some(value);
             return;
@@ -145,6 +182,11 @@ impl BrightnessService {
             loop {
                 let raw = (value * f64::from(display.max)).round() as u32;
                 match &display.how {
+                    #[cfg(test)]
+                    How::Fake(_) => {
+                        let _ = raw;
+                        glib::timeout_future(std::time::Duration::from_millis(5)).await;
+                    }
                     How::Backlight(name) => set_backlight(name, raw).await,
                     How::Ddc(bus) => {
                         let (bus, raw) = (bus.to_string(), raw.to_string());
@@ -152,7 +194,6 @@ impl BrightnessService {
                         run(&set).await;
                     }
                 }
-                this.took(&display.id, value);
                 // The last of what was asked for meanwhile, if anything.
                 let next = this
                     .setting
@@ -166,6 +207,10 @@ impl BrightnessService {
             }
             this.setting.borrow_mut().remove(&display.id);
         });
+    }
+
+    fn sets_of(&self, id: &str) -> u64 {
+        self.sets.borrow().get(id).copied().unwrap_or(0)
     }
 
     /// The display `id` is at `value` now.
@@ -202,13 +247,16 @@ async fn run(command: &[&str]) -> Option<String> {
 
 /// The monitors `ddcutil detect --brief` found: each one's I2C bus, its output's name where it
 /// says, and what it's called.
-fn parse_detect(text: &str) -> Vec<(u32, Option<String>, String)> {
+/// A monitor ddcutil found: its I2C bus, its output's name, its model and its serial number.
+type Detected = (u32, Option<String>, Option<String>, Option<String>);
+
+fn parse_detect(text: &str) -> Vec<Detected> {
+    type Found = (Option<u32>, Option<String>, Option<String>, Option<String>);
     let mut found = Vec::new();
-    let mut current: Option<(Option<u32>, Option<String>, Option<String>)> = None;
-    let mut push = |display: Option<(Option<u32>, Option<String>, Option<String>)>| {
-        if let Some((Some(bus), connector, label)) = display {
-            let label = label.unwrap_or_else(|| String::from("Monitor"));
-            found.push((bus, connector, label));
+    let mut current: Option<Found> = None;
+    let mut push = |display: Option<Found>| {
+        if let Some((Some(bus), connector, model, serial)) = display {
+            found.push((bus, connector, model, serial));
         }
     };
     for line in text.lines() {
@@ -217,7 +265,7 @@ fn parse_detect(text: &str) -> Vec<(u32, Option<String>, String)> {
         if !line.starts_with(char::is_whitespace) {
             push(current.take());
             if trimmed.starts_with("Display ") {
-                current = Some((None, None, None));
+                current = Some((None, None, None, None));
             }
             continue;
         }
@@ -236,11 +284,14 @@ fn parse_detect(text: &str) -> Vec<(u32, Option<String>, String)> {
         } else if let Some(monitor) = trimmed.strip_prefix("Monitor:") {
             // Maker, model and serial number, between colons.
             let mut parts = monitor.trim().split(':');
-            let (_maker, model) = (parts.next(), parts.next());
-            display.2 = model
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .map(String::from);
+            let words = |part: Option<&str>| {
+                part.map(str::trim)
+                    .filter(|word| !word.is_empty())
+                    .map(String::from)
+            };
+            let _maker = parts.next();
+            display.2 = words(parts.next());
+            display.3 = words(parts.next());
         }
     }
     push(current.take());
@@ -275,19 +326,47 @@ fn read_backlight(name: &str) -> Option<(u32, u32)> {
     (max > 0).then_some((read("brightness")?, max))
 }
 
+/// Which of the backlights the kernel shows, by name and type, set the panel.
+/// One panel can show up as several, like `acpi_video0` and `intel_backlight`, so one is chosen,
+/// the way logind and GNOME do: the firmware's, then the platform's, then the raw one.
+fn chosen_backlights(found: &[(String, String)]) -> Vec<String> {
+    let rank = |kind: &str| match kind {
+        "firmware" => 0,
+        "platform" => 1,
+        _ => 2,
+    };
+    found
+        .iter()
+        .min_by_key(|(_, kind)| rank(kind))
+        .map(|(name, _)| name.clone())
+        .into_iter()
+        .collect()
+}
+
 /// The backlights the kernel shows.
 fn backlights() -> Vec<Display> {
     let Ok(entries) = std::fs::read_dir(backlight_dir()) else {
         return Vec::new();
     };
-    entries
-        .filter_map(|entry| {
-            let name = entry.ok()?.file_name().to_string_lossy().into_owned();
+    let mut found: Vec<(String, String)> = entries
+        .flatten()
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let kind = std::fs::read_to_string(entry.path().join("type")).unwrap_or_default();
+            (name, kind.trim().to_owned())
+        })
+        .collect();
+    found.sort();
+    chosen_backlights(&found)
+        .into_iter()
+        .filter_map(|name| {
             let (now, max) = read_backlight(&name)?;
             Some(Display {
                 id: format!("backlight-{name}"),
                 label: String::from("Built-in display"),
                 value: f64::from(now) / f64::from(max),
+                model: None,
+                serial: None,
                 how: How::Backlight(name),
                 max,
             })
@@ -325,6 +404,105 @@ async fn set_backlight(name: &str, value: u32) {
 mod tests {
     use super::*;
 
+    /// A service with one fake display at 40 of 100, and what it's said since.
+    fn fake() -> (Rc<BrightnessService>, Rc<RefCell<Vec<f64>>>) {
+        let heard: Rc<RefCell<Vec<f64>>> = Rc::default();
+        let said = heard.clone();
+        let service = Rc::new(BrightnessService {
+            displays: RefCell::new(vec![Display {
+                id: String::from("DP-2"),
+                label: String::from("Monitor"),
+                value: 0.4,
+                model: None,
+                serial: None,
+                how: How::Fake(40),
+                max: 100,
+            }]),
+            detected: Cell::new(true),
+            detecting: Cell::new(false),
+            setting: RefCell::default(),
+            sets: RefCell::default(),
+            on_change: Box::new(move |displays| said.borrow_mut().push(displays[0].value)),
+        });
+        (service, heard)
+    }
+
+    /// Runs what's queued on this thread's main context for a while.
+    fn run_for(millis: u64) {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(millis);
+        let context = glib::MainContext::ref_thread_default();
+        while std::time::Instant::now() < until {
+            context.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_write_finishing_doesnt_take_the_value_back_from_a_newer_one() {
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let (service, heard) = fake();
+                // A drag: the first value goes out, and the next waits for it.
+                service.set("DP-2", 0.41);
+                service.set("DP-2", 0.7);
+                let asked_last = heard.borrow().len();
+                run_for(100);
+                assert_eq!(service.displays()[0].value, 0.7);
+                assert!(
+                    heard.borrow()[asked_last..]
+                        .iter()
+                        .all(|value| *value == 0.7),
+                    "said {:?} after 0.7 was asked for",
+                    heard.borrow()
+                );
+                assert_eq!(heard.borrow().last(), Some(&0.7));
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_reading_started_before_a_write_doesnt_replace_it() {
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let (service, _) = fake();
+                // The reading, 40, takes longer than the write.
+                service.refresh();
+                run_for(1);
+                service.set("DP-2", 0.7);
+                run_for(100);
+                assert_eq!(service.displays()[0].value, 0.7);
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn of_a_panels_backlights_the_firmwares_is_used() {
+        let found = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(name, kind)| ((*name).to_owned(), (*kind).to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            chosen_backlights(&found(&[
+                ("acpi_video0", "firmware"),
+                ("intel_backlight", "raw")
+            ])),
+            [String::from("acpi_video0")]
+        );
+        assert_eq!(
+            chosen_backlights(&found(&[
+                ("amdgpu_bl1", "raw"),
+                ("dell_backlight", "platform")
+            ])),
+            [String::from("dell_backlight")]
+        );
+        assert_eq!(
+            chosen_backlights(&found(&[("intel_backlight", "raw")])),
+            [String::from("intel_backlight")]
+        );
+        assert!(chosen_backlights(&[]).is_empty());
+    }
+
     #[test]
     fn it_reads_the_monitors_ddcutil_finds() {
         let text = "\
@@ -346,8 +524,18 @@ Display 2
         assert_eq!(
             parse_detect(text),
             vec![
-                (7, Some(String::from("DP-2")), String::from("Example 27Q")),
-                (8, None, String::from("Other 24")),
+                (
+                    7,
+                    Some(String::from("DP-2")),
+                    Some(String::from("Example 27Q")),
+                    None
+                ),
+                (
+                    8,
+                    None,
+                    Some(String::from("Other 24")),
+                    Some(String::from("SERIAL123"))
+                ),
             ]
         );
     }
