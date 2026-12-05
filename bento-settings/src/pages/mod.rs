@@ -14,6 +14,7 @@ mod control_center;
 mod declared;
 mod displays;
 mod engine;
+mod environment;
 mod input;
 mod layout;
 mod layouts;
@@ -25,6 +26,7 @@ mod planned;
 mod preview;
 mod settings_file;
 mod shell;
+mod startup;
 mod system;
 mod theme;
 mod title_buttons;
@@ -32,43 +34,62 @@ mod wallpaper;
 
 pub use declared::{placed, search_index};
 
-use crate::model::{Category, Section};
+use crate::model::{Category, Group, Section, Setting};
 
 pub fn sections() -> Vec<Section> {
     vec![
         Section::untitled(vec![account::category()]),
-        Section::new(
-            "Personalization",
-            vec![appearance::category(), layout::category()],
-        ),
         Section::new(
             "Desktop",
             vec![
                 engine::category(),
                 multitasking::category(),
                 control_center::category(),
+                binds::category(),
             ],
+        ),
+        Section::new(
+            "Personalization",
+            vec![appearance::category(), layout::category()],
         ),
         Section::new(
             "Devices",
             vec![
                 displays::category(),
+                planned::audio(),
+                planned::power(),
                 input::keyboard(),
-                binds::category(),
                 mouse_and_touchpad(),
                 planned::tablet(),
             ],
         ),
         Section::new(
-            "System",
+            "General",
             vec![
-                planned::startup(),
+                apps(),
+                planned::notifications(),
                 location::category(),
                 system::category(),
                 about::category(),
             ],
         ),
     ]
+}
+
+/// What apps get from bento: what starts at login, and whether X11 apps run.
+fn apps() -> Category {
+    Category::settings("apps", "Apps")
+        .icon("ph-squares-four-symbolic")
+        .keywords(&["applications", "programs"])
+        .group(
+            Group::untitled()
+                .setting(Setting::page("Startup Apps", "startup"))
+                .setting(
+                    Setting::planned("X11 Apps", "xwayland-satellite")
+                        .keywords(&["xwayland", "x11", "legacy"]),
+                ),
+        )
+        .subpage(startup::category())
 }
 
 /// One page with a tab for each, like GNOME's. Each tab keeps its own id, which settings name.

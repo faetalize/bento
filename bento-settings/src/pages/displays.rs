@@ -594,38 +594,15 @@ fn name_blocks(displays: &mut [Display]) {
 /// The file with the `output` block bento uses for the display `matcher` tells, in a config at
 /// `main`: the config itself if no file has one.
 fn output_file(main: &Path, matcher: &Matcher) -> PathBuf {
-    output_file_in(main, matcher, 0).unwrap_or_else(|| main.to_owned())
-}
-
-/// The file with the first `output` block `matcher` takes, in `file` or the files it includes,
-/// read in the order bento reads them.
-fn output_file_in(file: &Path, matcher: &Matcher, depth: u32) -> Option<PathBuf> {
-    // As deep as bento follows includes.
-    if depth > 10 {
-        return None;
-    }
-    let doc = Document::parse(std::fs::read_to_string(file).ok()?).ok()?;
-    for (name, arg) in doc.heads() {
-        match (name.as_str(), arg) {
-            ("output", Some(arg)) if matcher.matches(&arg) => return Some(file.to_owned()),
-            ("include", Some(arg)) => {
-                let included = include_path(file, &arg);
-                if let Some(found) = output_file_in(&included, matcher, depth + 1) {
-                    return Some(found);
-                }
-            }
-            _ => (),
+    let mut found = None;
+    crate::includes::walk(main, &mut |file, name, args| {
+        let named = matches!(args.first(), Some(Value::Str(arg)) if matcher.matches(arg));
+        if name == "output" && named {
+            found = Some(file.to_owned());
         }
-    }
-    None
-}
-
-/// The file an `include` in `from` names: from the home folder for `~`, or from `from`'s folder.
-fn include_path(from: &Path, name: &str) -> PathBuf {
-    match Path::new(name).strip_prefix("~") {
-        Ok(rest) => glib::home_dir().join(rest),
-        Err(_) => from.parent().unwrap_or(Path::new("")).join(name),
-    }
+        found.is_some()
+    });
+    found.unwrap_or_else(|| main.to_owned())
 }
 
 /// Changes the file with the display's `output` block: `f` gets the file, how to tell the block,
@@ -989,11 +966,9 @@ fn startup_group(view: &Rc<View>, displays: &[Display]) -> gtk::Widget {
 /// The settings of one display.
 fn display_group(view: &Rc<View>, displays: &[Display], selected: usize) -> gtk::Widget {
     let display = &displays[selected];
-    // A group's title and description are markup, which an `&` in a name breaks.
-    let group = adw::PreferencesGroup::builder()
-        .title(glib::markup_escape_text(&display.title()))
-        .description(glib::markup_escape_text(&display.subtitle()))
-        .build();
+    // Untitled: the picker above already names the display, and its tooltip gives
+    // the connector and size.
+    let group = adw::PreferencesGroup::new();
 
     if displays.len() > 1 {
         let row = adw::SwitchRow::builder()

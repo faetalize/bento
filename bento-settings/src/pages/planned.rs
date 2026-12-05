@@ -3,6 +3,37 @@
 
 use crate::model::Category;
 
+pub fn audio() -> Category {
+    Category::planned("audio", "Audio")
+        .icon("ph-speaker-high-symbolic")
+        .keywords(&[
+            "sound",
+            "volume",
+            "speakers",
+            "microphone",
+            "output",
+            "input",
+        ])
+}
+
+pub fn notifications() -> Category {
+    Category::planned("notifications", "Notifications")
+        .icon("ph-bell-symbolic")
+        .keywords(&["do not disturb", "banners", "alerts"])
+}
+
+pub fn power() -> Category {
+    Category::planned("power", "Power")
+        .icon("ph-battery-charging-symbolic")
+        .keywords(&[
+            "battery",
+            "suspend",
+            "sleep",
+            "screen blank",
+            "power profile",
+        ])
+}
+
 pub fn tablet() -> Category {
     Category::planned("tablet", "Tablet & Touch")
         .icon("ph-pencil-simple-symbolic")
@@ -12,18 +43,6 @@ pub fn tablet() -> Category {
             "pen",
             "touchscreen",
             "map to output",
-        ])
-}
-
-pub fn startup() -> Category {
-    Category::planned("startup", "Startup Apps")
-        .icon("ph-rocket-launch-symbolic")
-        .keywords(&[
-            "autostart",
-            "spawn at startup",
-            "environment",
-            "variables",
-            "login",
         ])
 }
 

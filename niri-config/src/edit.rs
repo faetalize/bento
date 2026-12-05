@@ -82,6 +82,8 @@ pub struct Node {
     pub children: Vec<Node>,
     /// Its first argument, if that's a string, like the `"DP-2"` of `output "DP-2"`.
     pub arg: Option<String>,
+    /// Its arguments, like the command of a `spawn-at-startup`. A `null` is left out.
+    pub args: Vec<Value>,
 }
 
 pub struct Document {
@@ -495,13 +497,66 @@ impl Document {
         self.edit_found(found, name, f);
     }
 
-    /// The name and first string argument of each top-level node, in order, like `include` and
-    /// the file it names.
-    pub fn heads(&self) -> Vec<(String, Option<String>)> {
+    /// The name and arguments of each top-level node, in order, like each `spawn-at-startup` and
+    /// the command it runs.
+    pub fn top_level(&self) -> Vec<(String, Vec<Value>)> {
         self.nodes()
             .into_iter()
-            .map(|node| (node.name, node.arg))
+            .map(|node| (node.name, node.args))
             .collect()
+    }
+
+    /// Removes the first top-level `name` node whose arguments are `args`, like one
+    /// `spawn-at-startup` of several. Returns whether there was one.
+    pub fn remove_top_level(&mut self, name: &str, args: &[Value]) -> bool {
+        let nodes = self.nodes();
+        let Some(node) = nodes
+            .iter()
+            .find(|node| node.name == name && node.args == args)
+        else {
+            return false;
+        };
+        let (start, end) = removal_range(&self.text, node);
+        self.text.replace_range(start..end, "");
+        true
+    }
+
+    /// Adds a top-level `name` node with `args`, after the last one called `name`, or at the end
+    /// if there's none, for nodes that come several times, like `spawn-at-startup`.
+    pub fn add_top_level(&mut self, name: &str, args: Vec<Value>) {
+        let head = head_text(
+            name,
+            Values {
+                args: &args,
+                properties: &[],
+            },
+        );
+        let nodes = self.nodes();
+        match nodes.iter().rfind(|node| node.name == name) {
+            Some(last) => {
+                let indent = indent_at(&self.text, last.start).to_owned();
+                let rest_of_line = self.text[last.end..].split('\n').next().unwrap_or_default();
+                if self.text[..last.end].ends_with('\n') {
+                    self.text.insert_str(last.end, &format!("{indent}{head}\n"));
+                } else if !rest_of_line.trim().is_empty() {
+                    // The last one ends in `;` with another node after it on its line, so this one
+                    // goes between them and ends itself the same way.
+                    self.text.insert_str(last.end, &format!(" {head};"));
+                } else {
+                    self.text.insert_str(last.end, &format!("\n{indent}{head}"));
+                }
+            }
+            None => {
+                if !self.text.is_empty() {
+                    if !self.text.ends_with('\n') {
+                        self.text.push('\n');
+                    }
+                    self.text.push('\n');
+                }
+                self.text.push_str(&head);
+                self.text.push('\n');
+            }
+        }
     }
 
     /// The contents of the first top-level `name` block whose argument `matches`, as a document
@@ -759,6 +814,11 @@ fn locate(node: &ast::SpannedNode<Span>, text: &str) -> Node {
             .as_ref()
             .map(|children| children.iter().map(|child| locate(child, text)).collect())
             .unwrap_or_default(),
+        args: node
+            .arguments
+            .iter()
+            .filter_map(|arg| value(&arg.literal))
+            .collect(),
         arg: node
             .arguments
             .first()
@@ -1240,6 +1300,78 @@ mod tests {
             )
         });
         assert_eq!(out, "output \"DP-1\" {\n    off\n}\n");
+    }
+
+    #[test]
+    fn nodes_that_come_several_times_are_added_and_removed_one_by_one() {
+        let words = |words: &[&str]| -> Vec<Value> {
+            words.iter().map(|w| Value::Str((*w).to_owned())).collect()
+        };
+        let text = "// Apps.\nspawn-at-startup \"waybar\"\nspawn-at-startup \"mako\"\n\nlayout {\n    gaps 8\n}\n";
+
+        // A new one goes after the others.
+        let out = edit(text, |doc| {
+            doc.add_top_level("spawn-at-startup", words(&["qs", "-c", "noctalia-shell"]))
+        });
+        assert_eq!(
+            out,
+            "// Apps.\nspawn-at-startup \"waybar\"\nspawn-at-startup \"mako\"\nspawn-at-startup \"qs\" \"-c\" \"noctalia-shell\"\n\nlayout {\n    gaps 8\n}\n"
+        );
+        let doc = Document::parse(out.clone()).unwrap();
+        let spawned: Vec<Vec<Value>> = doc
+            .top_level()
+            .into_iter()
+            .filter(|(name, _)| name == "spawn-at-startup")
+            .map(|(_, args)| args)
+            .collect();
+        assert_eq!(spawned[2], words(&["qs", "-c", "noctalia-shell"]));
+
+        // One goes, the others stay.
+        let out = edit(&out, |doc| {
+            assert!(doc.remove_top_level("spawn-at-startup", &words(&["mako"])));
+            assert!(!doc.remove_top_level("spawn-at-startup", &words(&["nope"])));
+        });
+        assert_eq!(
+            out,
+            "// Apps.\nspawn-at-startup \"waybar\"\nspawn-at-startup \"qs\" \"-c\" \"noctalia-shell\"\n\nlayout {\n    gaps 8\n}\n"
+        );
+
+        // The first of its kind goes at the end.
+        let out = edit("layout {\n    gaps 8\n}\n", |doc| {
+            doc.add_top_level("spawn-sh-at-startup", words(&["swaybg -i ~/bg.png"]))
+        });
+        assert_eq!(
+            out,
+            "layout {\n    gaps 8\n}\n\nspawn-sh-at-startup \"swaybg -i ~/bg.png\"\n"
+        );
+    }
+
+    #[test]
+    fn a_node_added_after_one_that_shares_its_line_ends_itself() {
+        let text = "spawn-at-startup \"waybar\"; spawn-sh-at-startup \"mako\"\n";
+        let out = edit(text, |doc| {
+            doc.add_top_level("spawn-at-startup", vec![Value::Str(String::from("x"))])
+        });
+        let names: Vec<(String, Vec<Value>)> = Document::parse(out.clone())
+            .unwrap_or_else(|err| panic!("{out:?} doesn't parse: {err:?}"))
+            .top_level();
+        assert_eq!(
+            names,
+            [
+                (
+                    String::from("spawn-at-startup"),
+                    vec![Value::Str(String::from("waybar"))]
+                ),
+                (
+                    String::from("spawn-at-startup"),
+                    vec![Value::Str(String::from("x"))]
+                ),
+                (
+                    String::from("spawn-sh-at-startup"),
+                    vec![Value::Str(String::from("mako"))]
+                ),
+            ]
+        );
     }
 
     fn spawn(key: &str, command: &str) -> BindNode {

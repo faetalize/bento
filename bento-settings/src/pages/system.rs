@@ -5,18 +5,13 @@ pub fn category() -> Category {
         .icon("ph-gear-six-symbolic")
         .keywords(&["general", "misc"])
         .group(
-            Group::untitled()
-                .setting(
-                    Setting::switch("Power Button", "input.disable-power-key-handling", |c| {
-                        c.input.disable_power_key_handling
-                    })
-                    .inverted()
-                    .keywords(&["power key", "suspend", "logind"]),
-                )
-                .setting(
-                    Setting::planned("X11 Apps", "xwayland-satellite")
-                        .keywords(&["xwayland", "x11", "legacy"]),
-                ),
+            Group::untitled().setting(
+                Setting::switch("Power Button", "input.disable-power-key-handling", |c| {
+                    c.input.disable_power_key_handling
+                })
+                .inverted()
+                .keywords(&["power key", "suspend", "logind"]),
+            ),
         )
         .group(
             Group::untitled()
@@ -36,4 +31,6 @@ pub fn category() -> Category {
                     .keywords(&["failed", "warning"]),
                 ),
         )
+        .group(Group::untitled().setting(Setting::page("Environment Variables", "environment")))
+        .subpage(super::environment::category())
 }

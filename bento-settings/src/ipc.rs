@@ -41,3 +41,18 @@ pub fn shell() -> Result<bento_ipc::Shell, String> {
         _ => Err(String::from("bento sent an unexpected reply")),
     }
 }
+
+/// Runs one of bento's actions, like `quit`, which asks before logging out.
+pub fn action(name: &str) -> Result<(), String> {
+    let action = Request::Action {
+        name: name.to_owned(),
+        args: Vec::new(),
+        properties: serde_json::Map::new(),
+        window: None,
+        workspace: None,
+    };
+    match request(action)? {
+        Response::Error(err) => Err(err),
+        _ => Ok(()),
+    }
+}

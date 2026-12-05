@@ -55,6 +55,21 @@ statuspage.compact > scrolledwindow > viewport > box {
   color: @accent_fg_color;
 }
 
+/* Where an environment variable's value is set. */
+.env-tag {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background-color: alpha(currentColor, 0.1);
+  font-weight: bold;
+}
+
+.env-layer {
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid alpha(currentColor, 0.15);
+  background: alpha(currentColor, 0.03);
+}
+
 .tab-switcher {
   margin-top: 12px;
 }
