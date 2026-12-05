@@ -736,7 +736,14 @@ impl State {
                         modifiers,
                         this.niri.config.borrow().input.disable_power_key_handling,
                         is_inhibiting_shortcuts
-                            || holds_binds(shell_holds, engine_holds, modifiers, mod_key, modified),
+                            || holds_binds(
+                                shell_holds,
+                                engine_holds,
+                                modifiers,
+                                mod_key,
+                                modified,
+                                raw,
+                            ),
                         is_locked,
                         is_in_screenshot,
                     )
@@ -4504,18 +4511,27 @@ fn should_intercept_key<'a>(
 
 /// Whether what holds the keyboard keeps binds from running, as an app inhibiting shortcuts
 /// does. The layout engine keeps them all. bento's own shell keeps only those without the mod
-/// key: it takes typing and editing keys, and Mod binds, like a screenshot, run over it. So do
-/// a device's own keys, like volume, brightness and media keys, which type nothing.
+/// key: it takes typing and editing keys, and Mod binds, like a screenshot, run over it. Two kinds
+/// of key run over it too: a device's own XF86 keys, like volume, brightness and media keys, and
+/// Print and Sys_Req, so a screenshot can be of the open control center. Other keys that type
+/// nothing, like arrows, Escape and F-keys, are the shell's.
 fn holds_binds(
     shell_holds: bool,
     engine_holds: bool,
     mods: Modifiers,
     mod_key: ModKey,
     key: Option<Keysym>,
+    raw: &[Keysym],
 ) -> bool {
-    // The XF86 keysyms are the ones vendors' extra keys send.
-    let devices_own = key.is_some_and(|key| (0x1008_0000..=0x1008_ffff).contains(&key.raw()));
-    engine_holds || (shell_holds && !mods.contains(mod_key.to_modifiers()) && !devices_own)
+    // By the keysym the layout gives and by the raw ones, as binds are matched.
+    let mut keys = key.into_iter().chain(raw.iter().copied());
+    let let_through = keys.any(|key| {
+        // The XF86 keysyms are the ones vendors' extra keys send. Alt+Print is Sys_Req.
+        (0x1008_0000..=0x1008_ffff).contains(&key.raw())
+            || key == Keysym::Print
+            || key == Keysym::Sys_Req
+    });
+    engine_holds || (shell_holds && !mods.contains(mod_key.to_modifiers()) && !let_through)
 }
 
 fn find_bind<'a, I: Iterator<Item = &'a Bind> + Clone>(
@@ -5454,9 +5470,16 @@ mod tests {
         let mod_key = ModKey::Super;
         let a = Some(Keysym::a);
         // Typing into the shell: its keys, not binds.
-        assert!(holds_binds(true, false, Modifiers::empty(), mod_key, a));
-        assert!(holds_binds(true, false, Modifiers::SHIFT, mod_key, a));
-        assert!(holds_binds(true, false, Modifiers::CTRL, mod_key, a));
+        assert!(holds_binds(
+            true,
+            false,
+            Modifiers::empty(),
+            mod_key,
+            a,
+            &[]
+        ));
+        assert!(holds_binds(true, false, Modifiers::SHIFT, mod_key, a, &[]));
+        assert!(holds_binds(true, false, Modifiers::CTRL, mod_key, a, &[]));
         // Mod+Shift+S over the shell: a bind, like a screenshot.
         assert!(!holds_binds(
             true,
@@ -5464,18 +5487,63 @@ mod tests {
             Modifiers::SUPER | Modifiers::SHIFT,
             mod_key,
             Some(Keysym::S),
+            &[],
         ));
         // The layout engine keeps them all.
-        assert!(holds_binds(false, true, Modifiers::SUPER, mod_key, a));
-        assert!(!holds_binds(false, false, Modifiers::empty(), mod_key, a));
+        assert!(holds_binds(false, true, Modifiers::SUPER, mod_key, a, &[]));
+        assert!(!holds_binds(
+            false,
+            false,
+            Modifiers::empty(),
+            mod_key,
+            a,
+            &[]
+        ));
 
         // Mod+Q runs while the shell holds the keyboard.
         let bindings = Binds(vec![close_bind(BoundAction::Press(Action::CloseWindow))]);
         let mut state = create_test_state();
-        state.is_inhibiting = holds_binds(true, false, Modifiers::SUPER, mod_key, a);
+        state.is_inhibiting = holds_binds(true, false, Modifiers::SUPER, mod_key, a, &[]);
         assert!(matches!(
             process_close_key(&mut state, &bindings, Modifiers::SUPER, KeyState::Pressed),
             ShouldInterceptResult::InterceptAndHandle(_)
+        ));
+    }
+
+    #[test]
+    fn print_runs_over_the_shell() {
+        let mod_key = ModKey::Super;
+        // A screenshot of the open control center: Print types nothing into it, Ctrl+Print is the
+        // default screen screenshot, and Alt+Print is Sys_Req.
+        for (mods, key) in [
+            (Modifiers::empty(), Keysym::Print),
+            (Modifiers::SHIFT, Keysym::Print),
+            (Modifiers::CTRL, Keysym::Print),
+            (Modifiers::ALT, Keysym::Sys_Req),
+        ] {
+            assert!(
+                !holds_binds(true, false, mods, mod_key, Some(key), &[]),
+                "{key:?}"
+            );
+        }
+        // On a layout where it gives another keysym, a Print bind still matches by the raw one,
+        // so that's let through too.
+        assert!(!holds_binds(
+            true,
+            false,
+            Modifiers::CTRL,
+            mod_key,
+            Some(Keysym::Terminate_Server),
+            &[Keysym::Print],
+        ));
+        // The layout engine still keeps it.
+        assert!(holds_binds(
+            false,
+            true,
+            Modifiers::empty(),
+            mod_key,
+            Some(Keysym::Print),
+            &[],
         ));
     }
 
@@ -5490,7 +5558,7 @@ mod tests {
             Keysym::XF86_MonBrightnessUp,
         ] {
             assert!(
-                !holds_binds(true, false, Modifiers::empty(), mod_key, Some(key)),
+                !holds_binds(true, false, Modifiers::empty(), mod_key, Some(key), &[]),
                 "{key:?}"
             );
         }
@@ -5501,7 +5569,8 @@ mod tests {
             true,
             Modifiers::empty(),
             mod_key,
-            volume
+            volume,
+            &[],
         ));
     }
 

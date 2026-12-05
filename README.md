@@ -480,7 +480,7 @@ The tray shows the status icons pinned to it, and the rest behind a chevron. A r
 
 A sound output can be pinned in the control center. While any are, the island has a button that switches to the next pinned output, and the shell's `switch-audio-output` does the same from a bind.
 
-When the volume changes elsewhere, by a volume key or a headset's knob, its level grows out of nothing at the bottom middle of the screen for a moment. Volume, brightness and media keys work while a panel is open, since the shell only holds the keys it types with.
+When the volume changes elsewhere, by a volume key or a headset's knob, its level grows out of nothing at the bottom middle of the screen for a moment. Volume, brightness and media keys, and Print, work while a panel is open, since the shell only holds the keys it types with.
 
 The clipboard's button opens its history, and so does the shell's `toggle-clipboard`: what was copied, newest first, found by typing, and copied again with a click or Enter (Shift+Delete forgets one). It's kept for the session only, text in memory and pictures in the runtime directory, and what a password manager marks as secret isn't kept. When the app that copied something closes, its copy stays on the clipboard.
 
