@@ -254,10 +254,13 @@ export function QuickSettings(props: { output: string; onClose: () => void; chil
   const main = () => (
     <box style={{ flexDirection: "column", gap: 14 }} enter={{ opacity: 0, blur: 6 }}>
       <box style={{ flexDirection: "row", alignItems: "center", gap: GAP }}>
-        <box style={{ flexGrow: 1 }}>
-          <text style={{ color: "fg/0.7", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
-            {battery()?.words ?? ""}
-          </text>
+        <box style={{ flexGrow: 1, flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Show when={battery()}>
+            <image icon={battery()!.icon} style={{ color: "fg/0.7" }} />
+            <text style={{ color: "fg/0.7", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+              {battery()!.words}
+            </text>
+          </Show>
         </box>
         <Round icon="camera-photo-symbolic" onClick={() => capture("screenshot")} />
         <Round icon="media-record-symbolic" onClick={() => capture("record")} />

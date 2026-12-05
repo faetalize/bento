@@ -19,6 +19,8 @@ const DISPLAY_DEVICE: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
 const TYPE_BATTERY: u32 = 2;
 /// UPower's `State` while charging.
 const STATE_CHARGING: u32 = 1;
+/// UPower's `State` once it's full and plugged in.
+const STATE_FULLY_CHARGED: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Battery {
@@ -27,7 +29,7 @@ pub struct Battery {
     /// From 0 to 100.
     pub percentage: f64,
     pub charging: bool,
-    /// UPower's symbolic icon for the charge and state.
+    /// The symbolic icon for the charge and state, in steps of ten percent.
     pub icon_name: String,
 }
 
@@ -38,16 +40,28 @@ impl Battery {
         if !present {
             return Self::default();
         }
+        let percentage = dbus::lookup::<f64>(properties, "Percentage")
+            .unwrap_or(0.)
+            .clamp(0., 100.);
+        let state = dbus::lookup::<u32>(properties, "State");
         Self {
             present,
-            percentage: dbus::lookup::<f64>(properties, "Percentage")
-                .unwrap_or(0.)
-                .clamp(0., 100.),
-            charging: dbus::lookup::<u32>(properties, "State") == Some(STATE_CHARGING),
-            icon_name: dbus::lookup::<String>(properties, "IconName")
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| String::from("battery-missing-symbolic")),
+            percentage,
+            charging: state == Some(STATE_CHARGING),
+            icon_name: level_icon(percentage, state),
         }
+    }
+}
+
+/// The icon for `percentage` and UPower's `state`. UPower's own `IconName` only has four
+/// levels, and calls anything over 60% full, so the icon is picked here from the
+/// `battery-level-N` icons, ten percent apart, as GNOME's are.
+fn level_icon(percentage: f64, state: Option<u32>) -> String {
+    let level = (percentage / 10.).floor() as u32 * 10;
+    match state {
+        Some(STATE_FULLY_CHARGED) => String::from("battery-level-100-charged-symbolic"),
+        Some(STATE_CHARGING) => format!("battery-level-{level}-charging-symbolic"),
+        _ => format!("battery-level-{level}-symbolic"),
     }
 }
 
@@ -180,7 +194,7 @@ mod tests {
                 present: true,
                 percentage: 42.5,
                 charging: true,
-                icon_name: String::from("battery-good-charging-symbolic"),
+                icon_name: String::from("battery-level-40-charging-symbolic"),
             }
         );
     }
@@ -204,6 +218,25 @@ mod tests {
             ("State", 2u32.to_variant()),
         ]));
         assert!(battery.present && !battery.charging);
-        assert_eq!(battery.icon_name, "battery-missing-symbolic");
+        assert_eq!(battery.icon_name, "battery-level-80-symbolic");
+    }
+
+    #[test]
+    fn the_icon_follows_the_charge_past_what_upower_calls_full() {
+        let battery = Battery::from_properties(&properties(&[
+            ("IsPresent", true.to_variant()),
+            ("Type", 2u32.to_variant()),
+            ("Percentage", 69f64.to_variant()),
+            ("State", 2u32.to_variant()),
+            ("IconName", "battery-full-symbolic".to_variant()),
+        ]));
+        assert_eq!(battery.icon_name, "battery-level-60-symbolic");
+    }
+
+    #[test]
+    fn a_full_battery_on_the_charger_is_charged() {
+        assert_eq!(level_icon(100., Some(4)), "battery-level-100-charged-symbolic");
+        assert_eq!(level_icon(100., Some(2)), "battery-level-100-symbolic");
+        assert_eq!(level_icon(9.9, Some(1)), "battery-level-0-charging-symbolic");
     }
 }
