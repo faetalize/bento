@@ -56,6 +56,7 @@ pub fn sections() -> Vec<Section> {
             "Devices",
             vec![
                 displays::category(),
+                planned::audio(),
                 input::keyboard(),
                 mouse_and_touchpad(),
                 planned::tablet(),
@@ -65,6 +66,8 @@ pub fn sections() -> Vec<Section> {
             "General",
             vec![
                 apps(),
+                planned::notifications(),
+                planned::power(),
                 location::category(),
                 system::category(),
                 about::category(),
