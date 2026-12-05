@@ -454,6 +454,54 @@ fn refresh(view: &Rc<View>) {
     });
     group.add(&add);
     view.column.append(&group);
+    view.column.append(&how_values_combine());
+}
+
+/// Where each scope sits inside the next, drawn as boxes in boxes, with how a value passes
+/// inward under it.
+fn how_values_combine() -> gtk::Widget {
+    let layer = |name: &str, says: &str, inner: Option<gtk::Box>| {
+        let layer = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        layer.add_css_class("env-layer");
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        head.append(&tag(name));
+        let label = gtk::Label::builder()
+            .label(says)
+            .xalign(0.)
+            .wrap(true)
+            .css_classes(["dim-label"])
+            .build();
+        head.append(&label);
+        layer.append(&head);
+        if let Some(inner) = inner {
+            layer.append(&inner);
+        }
+        layer
+    };
+    let shells = layer("Shells", "Terminals, from ~/.bashrc and the like", None);
+    let bento = layer(Scope::Bento.name(), Scope::Bento.says(), Some(shells));
+    let session = layer(Scope::Session.name(), Scope::Session.says(), Some(bento));
+    let system = layer(Scope::System.name(), Scope::System.says(), Some(session));
+
+    let caption = gtk::Label::builder()
+        .label(
+            "Each box starts with every variable the box around it has, then sets its own. \
+             Where two set the same variable, programs get the inner one's value. A shell file \
+             can also build on the value it got, like PATH=~/.local/bin:$PATH.",
+        )
+        .xalign(0.)
+        .wrap(true)
+        .css_classes(["dim-label"])
+        .build();
+
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    column.append(&system);
+    column.append(&caption);
+    let group = adw::PreferencesGroup::builder()
+        .title("How Values Combine")
+        .build();
+    group.add(&column);
+    group.upcast()
 }
 
 fn source_name(source: &Source) -> &'static str {
@@ -552,25 +600,6 @@ fn variable_row(view: &Rc<View>, variable: &Variable) -> adw::ExpanderRow {
         row.add_row(&add);
     }
 
-    let mut notes = Vec::new();
-    if let [inner, _, ..] = taken.as_slice() {
-        notes.push(format!("Where both reach, {}'s value wins.", inner.name()));
-    }
-    if let Some(shell) = variable.entries.iter().find_map(|e| match e.source {
-        Source::Shell(shell) => Some(shell),
-        _ => None,
-    }) {
-        notes.push(format!("In {shell}, its shell file's value wins."));
-    }
-    if !notes.is_empty() {
-        let note = gtk::Label::builder()
-            .label(notes.join(" "))
-            .xalign(0.)
-            .wrap(true)
-            .css_classes(["caption", "dim-label", "environment-note"])
-            .build();
-        row.add_row(&note);
-    }
     row
 }
 

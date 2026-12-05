@@ -45,6 +45,7 @@ pub fn sections() -> Vec<Section> {
                 engine::category(),
                 multitasking::category(),
                 control_center::category(),
+                binds::category(),
             ],
         ),
         Section::new(
@@ -56,7 +57,6 @@ pub fn sections() -> Vec<Section> {
             vec![
                 displays::category(),
                 input::keyboard(),
-                binds::category(),
                 mouse_and_touchpad(),
                 planned::tablet(),
             ],
@@ -73,12 +73,18 @@ pub fn sections() -> Vec<Section> {
     ]
 }
 
-/// What apps do with bento, each a page of its own: what starts at login, for now.
+/// What apps get from bento: what starts at login, and whether X11 apps run.
 fn apps() -> Category {
     Category::settings("apps", "Apps")
         .icon("ph-squares-four-symbolic")
         .keywords(&["applications", "programs"])
         .group(Group::untitled().setting(Setting::page("Startup Apps", "startup")))
+        .group(
+            Group::untitled().setting(
+                Setting::planned("X11 Apps", "xwayland-satellite")
+                    .keywords(&["xwayland", "x11", "legacy"]),
+            ),
+        )
         .subpage(startup::category())
 }
 
