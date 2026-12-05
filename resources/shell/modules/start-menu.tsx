@@ -218,7 +218,8 @@ function Menu(props: {
   props.back(() => {
     if (renaming()) setRenaming(false);
     else if (open()) openGroup(null);
-    else if (page() !== "main" && !search.query().trim()) setPage("main");
+    // The power options are over what's found too; the other pages are under it.
+    else if (page() === "power" || (page() !== "main" && !search.query().trim())) setPage("main");
     else return false;
     field?.focus();
     return true;
@@ -327,6 +328,7 @@ function Menu(props: {
             placeholder={search.placeholder()}
             onInput={(text) => {
               openGroup(null);
+              if (page() === "power") setPage("main");
               search.type(text);
             }}
             onSubmit={search.submit}
@@ -336,54 +338,54 @@ function Menu(props: {
           <FilesPill search={search} />
         </box>
         <box style={{ height: props.list, flexDirection: "column" }}>
-          <Show
-            when={!search.query().trim()}
-            fallback={
-              <Found
-                search={search}
-                height={props.list}
-                onMenu={(event, line) =>
-                  menuAt(event, line.kind === "app" ? appMenu(line.app) : fileMenu(line.file, close))}
-              />
-            }
-          >
+          {/* The power options show over what's found, since the power button is always there. */}
+          <Show when={page() !== "power"} fallback={<PowerPage onDone={close} />}>
             <Show
-              when={!search.filesOnly()}
-              fallback={<Middle height={props.list}>Type to find files and folders by name</Middle>}
+              when={!search.query().trim()}
+              fallback={
+                <Found
+                  search={search}
+                  height={props.list}
+                  onMenu={(event, line) =>
+                    menuAt(event, line.kind === "app" ? appMenu(line.app) : fileMenu(line.file, close))}
+                />
+              }
             >
-              <Show when={page() === "main"}>
-                <MainPage
-                  height={props.list}
-                  recent={recent()}
-                  onOpen={(key) => openGroup(key)}
-                  onLaunch={launch}
-                  onAll={() => setPage("all")}
-                  onMore={() => setPage("recent")}
-                  onClose={close}
-                  appMenu={(event, app, group) => menuAt(event, appMenu(app, group))}
-                  groupMenu={(event, item) => menuAt(event, groupMenu(item))}
-                  fileMenu={(event, file) => menuAt(event, fileMenu(file, close))}
-                />
-              </Show>
-              <Show when={page() === "all"}>
-                <AllApps
-                  height={props.list}
-                  onBack={() => setPage("main")}
-                  onLaunch={launch}
-                  appMenu={(event, app) => menuAt(event, appMenu(app))}
-                />
-              </Show>
-              <Show when={page() === "recent"}>
-                <RecentPage
-                  height={props.list}
-                  files={recent()}
-                  onBack={() => setPage("main")}
-                  onClose={close}
-                  fileMenu={(event, file) => menuAt(event, fileMenu(file, close))}
-                />
-              </Show>
-              <Show when={page() === "power"}>
-                <PowerPage onDone={close} />
+              <Show
+                when={!search.filesOnly()}
+                fallback={<Middle height={props.list}>Type to find files and folders by name</Middle>}
+              >
+                <Show when={page() === "main"}>
+                  <MainPage
+                    height={props.list}
+                    recent={recent()}
+                    onOpen={(key) => openGroup(key)}
+                    onLaunch={launch}
+                    onAll={() => setPage("all")}
+                    onMore={() => setPage("recent")}
+                    onClose={close}
+                    appMenu={(event, app, group) => menuAt(event, appMenu(app, group))}
+                    groupMenu={(event, item) => menuAt(event, groupMenu(item))}
+                    fileMenu={(event, file) => menuAt(event, fileMenu(file, close))}
+                  />
+                </Show>
+                <Show when={page() === "all"}>
+                  <AllApps
+                    height={props.list}
+                    onBack={() => setPage("main")}
+                    onLaunch={launch}
+                    appMenu={(event, app) => menuAt(event, appMenu(app))}
+                  />
+                </Show>
+                <Show when={page() === "recent"}>
+                  <RecentPage
+                    height={props.list}
+                    files={recent()}
+                    onBack={() => setPage("main")}
+                    onClose={close}
+                    fileMenu={(event, file) => menuAt(event, fileMenu(file, close))}
+                  />
+                </Show>
               </Show>
             </Show>
           </Show>
