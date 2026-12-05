@@ -2093,6 +2093,30 @@ mod tests {
         (host, now)
     }
 
+    #[test]
+    fn the_power_options_open_over_a_search() {
+        let (mut host, mut now) = start_menu_with("", (1920., 1080.));
+        type_keys(&mut host, &["q", "z"]);
+        settle(&mut host, &mut now);
+        assert!(!shows(&host, "DP-1", "Suspend"));
+        // The power button opens them over what's found.
+        let power = middle_of(&host, "DP-1", "system-shutdown-symbolic");
+        click(&mut host, "DP-1", power);
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "Suspend"));
+        // Its back button goes back to what's found, and so does typing.
+        let back = middle_of(&host, "DP-1", "go-previous-symbolic");
+        click(&mut host, "DP-1", back);
+        settle(&mut host, &mut now);
+        assert!(!shows(&host, "DP-1", "Suspend"));
+        let power = middle_of(&host, "DP-1", "system-shutdown-symbolic");
+        click(&mut host, "DP-1", power);
+        settle(&mut host, &mut now);
+        type_keys(&mut host, &["x"]);
+        settle(&mut host, &mut now);
+        assert!(!shows(&host, "DP-1", "Suspend"));
+    }
+
     /// The start menu's pins as the settings have them.
     fn start_pins(host: &SceneHost) -> serde_json::Value {
         let settings = host.settings.clone().unwrap();
