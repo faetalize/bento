@@ -60,8 +60,8 @@ export function WifiPage() {
   setError("");
   setFailed(null);
   // The field that comes back for a saved network takes the typing.
-  createEffect(() => {
-    if (failed()) queueMicrotask(() => field?.focus());
+  createEffect(failed, (ssid) => {
+    if (ssid) queueMicrotask(() => field?.focus());
   });
   command("wifi-scan", {});
   const wifi = () => data("wifi");
