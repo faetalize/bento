@@ -1022,11 +1022,27 @@ where
 
         if let Some(node) = allow_when_locked_node {
             for action in press_action.iter().chain(release_action.iter()) {
-                if !matches!(action, Action::Spawn(_) | Action::SpawnSh(_)) {
+                // Spawns, and the keys of a laptop or a keyboard for the brightness, the volume
+                // and what plays, which bento's default binds allow on the lock screen.
+                if !matches!(
+                    action,
+                    Action::Spawn(_)
+                        | Action::SpawnSh(_)
+                        | Action::BrightnessUp(_)
+                        | Action::BrightnessDown(_)
+                        | Action::VolumeUp(_)
+                        | Action::VolumeDown(_)
+                        | Action::ToggleMute
+                        | Action::ToggleMicMute
+                        | Action::MediaPlayPause
+                        | Action::MediaNext
+                        | Action::MediaPrevious
+                        | Action::MediaStop
+                ) {
                     ctx.emit_error(DecodeError::unexpected(
                         node,
                         "property",
-                        "allow-when-locked can only be set on spawn binds",
+                        "allow-when-locked can only be set on spawn, volume, brightness and media binds",
                     ));
                 }
             }
