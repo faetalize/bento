@@ -35,7 +35,7 @@ fn longitude() -> Setting {
 }
 
 pub fn category() -> Category {
-    // Its id stays `location`, which settings name.
+    // Its id is `location`, which settings name.
     Category::settings("location", "Time & Region")
         .icon("ph-map-pin-symbolic")
         .keywords(&["location", "weather", "city", "place", "where", "forecast"])

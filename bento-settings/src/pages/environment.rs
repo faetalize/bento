@@ -262,6 +262,40 @@ fn shell_files() -> Vec<(PathBuf, &'static str)> {
 
 /// Every variable, by name, each value tagged with where it's set. Within a scope, the value
 /// that counts is the last one set.
+/// The config and the files it includes that have an `environment {}`, in the order bento reads
+/// them, each with its text.
+fn environment_files(main: &Path) -> Vec<(PathBuf, Document)> {
+    let mut files = Vec::new();
+    crate::includes::walk(main, &mut |file, name, _| {
+        if name == "environment" && !files.iter().any(|f: &PathBuf| f == file) {
+            files.push(file.to_owned());
+        }
+        false
+    });
+    files
+        .into_iter()
+        .filter_map(|file| {
+            let doc = Document::parse(std::fs::read_to_string(&file).ok()?).ok()?;
+            Some((file, doc))
+        })
+        .collect()
+}
+
+/// The files of the config at `main` whose `environment {}` sets `name`, which removing it takes
+/// it out of.
+fn files_setting(main: &Path, name: &str) -> Vec<PathBuf> {
+    let sets = |doc: &Document| {
+        doc.blocks("environment")
+            .iter()
+            .any(|block| block.top_level().iter().any(|(n, _)| n == name))
+    };
+    environment_files(main)
+        .into_iter()
+        .filter(|(_, doc)| sets(doc))
+        .map(|(file, _)| file)
+        .collect()
+}
+
 fn read(ctx: &PageContext) -> Vec<Variable> {
     let mut entries: Vec<(String, Entry)> = Vec::new();
     let mut put = |name: String, entry: Entry| {
@@ -271,20 +305,7 @@ fn read(ctx: &PageContext) -> Vec<Variable> {
     };
 
     // Bento's, from the config and the files it includes, in the order bento reads them.
-    let mut files = Vec::new();
-    crate::includes::walk(ctx.store.config_path(), &mut |file, name, _| {
-        if name == "environment" && !files.iter().any(|f: &PathBuf| f == file) {
-            files.push(file.to_owned());
-        }
-        false
-    });
-    for file in files {
-        let Some(doc) = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|text| Document::parse(text).ok())
-        else {
-            continue;
-        };
+    for (file, doc) in environment_files(ctx.store.config_path()) {
         for block in doc.blocks("environment") {
             for (name, args) in block.top_level() {
                 let value = match args.first() {
@@ -439,8 +460,10 @@ fn refresh(view: &Rc<View>) {
     }
     let group = adw::PreferencesGroup::new();
     view.ctx.anchor("environment.variables", &group);
-    for variable in read(&view.ctx) {
-        group.add(&variable_row(view, &variable));
+    let variables = read(&view.ctx);
+    let editor = editor(variable_value("EDITOR", &variables));
+    for variable in &variables {
+        group.add(&variable_row(view, variable, &editor));
     }
     let add = adw::ButtonRow::builder()
         .title("Add Variable…")
@@ -510,7 +533,11 @@ fn source_name(source: &Source) -> &'static str {
     }
 }
 
-fn variable_row(view: &Rc<View>, variable: &Variable) -> adw::ExpanderRow {
+fn variable_row(
+    view: &Rc<View>,
+    variable: &Variable,
+    editor: &Option<Vec<String>>,
+) -> adw::ExpanderRow {
     let shown = |entry: &Entry| entry.value.clone().unwrap_or_else(|| String::from("Unset"));
     let subtitle = match variable.entries.as_slice() {
         [one] => shown(one),
@@ -560,7 +587,7 @@ fn variable_row(view: &Rc<View>, variable: &Variable) -> adw::ExpanderRow {
                         let draft = Draft::Edit {
                             name: name.clone(),
                             scope,
-                            value: entry.value.clone().unwrap_or_default(),
+                            value: entry.value.clone(),
                         };
                         dialog(&view, row, draft);
                     }
@@ -575,7 +602,7 @@ fn variable_row(view: &Rc<View>, variable: &Variable) -> adw::ExpanderRow {
                 value.add_suffix(&gtk::Image::from_icon_name("document-edit-symbolic"));
                 value.set_tooltip_text(Some("Open in your editor"));
                 let (file, line) = (entry.file.clone(), entry.line);
-                let editor = editor(variable_value("EDITOR", view));
+                let editor = editor.clone();
                 value.connect_activated(move |row| open_in_editor(row, &editor, &file, line));
             }
         }
@@ -614,14 +641,14 @@ fn scopes_of(variable: &Variable) -> Vec<Scope> {
 }
 
 /// A variable's value as this page reads it, innermost first: what a program would get.
-fn variable_value(name: &str, view: &View) -> Option<String> {
+fn variable_value(name: &str, variables: &[Variable]) -> Option<String> {
     std::env::var(name).ok().or_else(|| {
-        read(&view.ctx)
-            .into_iter()
+        variables
+            .iter()
             .find(|v| v.name == name)?
             .entries
-            .into_iter()
-            .find_map(|e| e.value)
+            .iter()
+            .find_map(|e| e.value.clone())
     })
 }
 
@@ -677,12 +704,27 @@ enum Draft {
     New,
     /// Another value for a variable.
     Value { name: String },
-    /// A value that's there.
+    /// A value that's there, `None` for one set to be unset.
     Edit {
         name: String,
         scope: Scope,
-        value: String,
+        value: Option<String>,
     },
+}
+
+/// The scopes a value can't be added to, as the variable already has one there: the variable the
+/// draft is for, or for a new one, the name typed. The value being edited doesn't count.
+fn taken_scopes(variables: &[Variable], draft: &Draft, typed: &str) -> Vec<Scope> {
+    let name = match draft {
+        Draft::New => Some(typed.trim()),
+        Draft::Value { name } | Draft::Edit { name, .. } => Some(name.as_str()),
+    };
+    name.and_then(|name| variables.iter().find(|v| v.name == name))
+        .map(scopes_of)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|scope| !matches!(draft, Draft::Edit { scope: editing, .. } if editing == scope))
+        .collect()
 }
 
 fn dialog(view: &Rc<View>, parent: &impl IsA<gtk::Widget>, draft: Draft) {
@@ -692,15 +734,7 @@ fn dialog(view: &Rc<View>, parent: &impl IsA<gtk::Widget>, draft: Draft) {
         Draft::Value { name } | Draft::Edit { name, .. } => Some(name.clone()),
     };
     let fixed = name_of(&draft);
-    // The scopes the variable already has a value in, but the one being edited.
-    let taken: Vec<Scope> = fixed
-        .as_ref()
-        .and_then(|name| variables.iter().find(|v| v.name == *name))
-        .map(scopes_of)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|scope| !matches!(&draft, Draft::Edit { scope: editing, .. } if editing == scope))
-        .collect();
+    let taken = taken_scopes(&variables, &draft, "");
     let first = match &draft {
         Draft::Edit { scope, .. } => *scope,
         _ => Scope::ALL
@@ -719,7 +753,10 @@ fn dialog(view: &Rc<View>, parent: &impl IsA<gtk::Widget>, draft: Draft) {
     if fixed.is_none() {
         fields.add(&name_row);
     }
-    if let Draft::Edit { value, .. } = &draft {
+    if let Draft::Edit {
+        value: Some(value), ..
+    } = &draft
+    {
         value_row.set_text(value);
     }
     fields.add(&value_row);
@@ -821,6 +858,7 @@ fn dialog(view: &Rc<View>, parent: &impl IsA<gtk::Widget>, draft: Draft) {
         }
     };
     let mut group: Option<gtk::CheckButton> = None;
+    let mut choices: Vec<(Scope, adw::ActionRow, gtk::CheckButton)> = Vec::new();
     for (option, reach) in reaches.iter() {
         let option = *option;
         let used = taken.contains(&option);
@@ -850,13 +888,39 @@ fn dialog(view: &Rc<View>, parent: &impl IsA<gtk::Widget>, draft: Draft) {
         });
         scopes.append(&row);
         scopes.append(reach);
+        choices.push((option, row, check));
     }
     show();
+
+    // Marks the scopes that have a value already, moving the choice off one, and says whether one
+    // is left.
+    let mark_taken = {
+        let scope = scope.clone();
+        move |taken: &[Scope]| {
+            for (option, row, _) in &choices {
+                let used = taken.contains(option);
+                row.set_sensitive(!used);
+                row.set_subtitle(if used {
+                    "Has a value already"
+                } else {
+                    option.says()
+                });
+            }
+            let free = choices.iter().find(|(option, ..)| !taken.contains(option));
+            if taken.contains(&scope.get()) {
+                if let Some((_, _, check)) = free {
+                    check.set_active(true);
+                }
+            }
+            free.is_some()
+        }
+    };
 
     // A whole line pasted into the Name field, or an `export` or `set -x` one into Value, fills
     // both: a value like `a=b` stays a value.
     if fixed.is_none() {
         let (value_target, save) = (value_row.clone(), save.clone());
+        let variables = variables.clone();
         name_row.connect_changed(move |row| {
             let text = row.text().to_string();
             if let Some((name, value)) = read_line(&text)
@@ -867,7 +931,8 @@ fn dialog(view: &Rc<View>, parent: &impl IsA<gtk::Widget>, draft: Draft) {
                 value_target.grab_focus();
                 return;
             }
-            save.set_sensitive(variable_name(text.trim()));
+            let left = mark_taken(&taken_scopes(&variables, &Draft::New, &text));
+            save.set_sensitive(variable_name(text.trim()) && left);
         });
         let name_row = name_row.clone();
         value_row.connect_changed(move |row| {
@@ -903,8 +968,22 @@ fn dialog(view: &Rc<View>, parent: &impl IsA<gtk::Widget>, draft: Draft) {
             if !variable_name(&name) {
                 return;
             }
-            let value = value_row.text().to_string();
+            let typed = value_row.text().to_string();
             let to = scope.get();
+            let value = match &draft {
+                Draft::Edit { value, .. } => saved_value(value.as_deref(), &typed),
+                _ => Some(typed),
+            };
+            let Some(value) = value else {
+                // Still unset, which only Bento's config can say.
+                if matches!(&draft, Draft::Edit { scope: from, .. } if *from != to) {
+                    view.ctx
+                        .toast("Only Bento can unset a variable. Type a value to move it.");
+                    return;
+                }
+                dialog.close();
+                return;
+            };
             // A value moved to another scope leaves the one it was in.
             if let Draft::Edit { scope: from, .. } = &draft {
                 if *from != to {
@@ -917,6 +996,13 @@ fn dialog(view: &Rc<View>, parent: &impl IsA<gtk::Widget>, draft: Draft) {
         });
     }
     dialog.present(Some(parent));
+}
+
+/// What saving an edited value writes, given the value it had, `None` for one set to be unset, and
+/// what's typed: `None` leaves it as it is.
+fn saved_value(had: Option<&str>, typed: &str) -> Option<String> {
+    // An unset one shows empty, so empty means nothing was typed.
+    (had.is_some() || !typed.is_empty()).then(|| typed.to_owned())
 }
 
 /// What a scope reaches, as a row under its choice.
@@ -985,31 +1071,31 @@ fn set(view: &Rc<View>, name: &str, value: &str, scope: Scope) {
 
 /// Takes `name` out of `scope`.
 fn unset(view: &Rc<View>, name: &str, scope: Scope) {
-    let variables = read(&view.ctx);
-    let Some(entry) = variables
+    let has = read(&view.ctx)
         .iter()
-        .find(|v| v.name == name)
-        .and_then(|v| v.entries.iter().find(|e| e.source == Source::Scope(scope)))
-        .cloned()
-    else {
+        .any(|v| v.name == name && v.entries.iter().any(|e| e.source == Source::Scope(scope)));
+    if !has {
         return;
-    };
+    }
     view.expanded.borrow_mut().insert(name.to_owned());
     match scope {
         Scope::Bento => {
-            let name = name.to_owned();
-            edit_config(view, &entry.file, move |doc| {
-                // Every copy in the file, so an earlier one doesn't take its place.
-                while doc.remove(&["environment", &name]) {}
-                // An `environment {}` left empty goes too.
-                if doc
-                    .blocks("environment")
-                    .iter()
-                    .all(|block| block.top_level().is_empty())
-                {
-                    while doc.remove(&["environment"]) {}
-                }
-            });
+            for file in files_setting(view.ctx.store.config_path(), name) {
+                let name = name.to_owned();
+                edit_file(view, &file, move |doc| {
+                    // Every copy, so an earlier one doesn't take its place.
+                    while doc.remove(&["environment", &name]) {}
+                    // An `environment {}` left empty goes too.
+                    if doc
+                        .blocks("environment")
+                        .iter()
+                        .all(|block| block.top_level().is_empty())
+                    {
+                        while doc.remove(&["environment"]) {}
+                    }
+                });
+            }
+            say_when(view, Scope::Bento);
         }
         Scope::Session => {
             // From every file of the session, so an earlier one doesn't take its place.
@@ -1036,8 +1122,15 @@ fn unset(view: &Rc<View>, name: &str, scope: Scope) {
     }
 }
 
-/// Changes the config, or a file it includes, through the store, which checks it first.
+/// Changes the config, or a file it includes, through the store, which checks it first, and says
+/// when the change applies.
 fn edit_config(view: &Rc<View>, file: &Path, f: impl FnOnce(&mut Document) + Send + 'static) {
+    edit_file(view, file, f);
+    say_when(view, Scope::Bento);
+}
+
+/// Changes the config, or a file it includes, through the store, which checks it first.
+fn edit_file(view: &Rc<View>, file: &Path, f: impl FnOnce(&mut Document) + Send + 'static) {
     let key = view.key("bento");
     if file == view.ctx.store.config_path() {
         view.ctx.store.edit(&key, f);
@@ -1046,19 +1139,24 @@ fn edit_config(view: &Rc<View>, file: &Path, f: impl FnOnce(&mut Document) + Sen
             .store
             .edit_in(File::Included(file.to_owned()), &key, f);
     }
-    say_when(view, Scope::Bento);
 }
 
 /// Writes `/etc/environment` through pkexec, which asks for the password.
 fn write_as_admin(view: &Rc<View>, scope: Scope, text: String) {
-    let temp = glib::tmp_dir().join(format!("bento-environment-{}", std::process::id()));
-    if let Err(err) = std::fs::write(&temp, text) {
-        done(view, scope, Err(err.to_string()));
-        return;
-    }
+    let temp = match staged(&text) {
+        Ok(temp) => temp,
+        Err(err) => {
+            done(view, scope, Err(err.to_string()));
+            return;
+        }
+    };
+    // The staged file is its owner's only, so `install` gives the new one the mode everyone can
+    // read it with.
     let argv = [
         std::ffi::OsStr::new("pkexec"),
-        std::ffi::OsStr::new("cp"),
+        std::ffi::OsStr::new("install"),
+        std::ffi::OsStr::new("-m"),
+        std::ffi::OsStr::new("644"),
         temp.as_os_str(),
         std::ffi::OsStr::new(SYSTEM_FILE),
     ];
@@ -1082,6 +1180,22 @@ fn write_as_admin(view: &Rc<View>, scope: Scope, text: String) {
             done(&view, scope, result);
         }
     });
+}
+
+/// Writes `text` to a temporary file for root to copy into place. GLib makes it new, with a name
+/// no one can guess, and readable by its owner only, so another user can't make it first or change
+/// it while the password is asked for.
+fn staged(text: &str) -> std::io::Result<PathBuf> {
+    use std::io::Write as _;
+
+    let (fd, temp) = glib::file_open_tmp(Some("bento-environment-XXXXXX"))
+        .map_err(|err| std::io::Error::other(err.to_string()))?;
+    let written = std::fs::File::from(fd).write_all(text.as_bytes());
+    if let Err(err) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err);
+    }
+    Ok(temp)
 }
 
 /// Shows the page again after a file it wrote itself, and says when the change applies.
@@ -1155,6 +1269,88 @@ mod tests {
             without_assignment(text, "QT_QPA_PLATFORM"),
             "# Mine.\nPATH=$HOME/bin:$PATH\n"
         );
+    }
+
+    #[test]
+    fn a_bento_variable_is_taken_out_of_every_file_that_sets_it() {
+        let root = std::env::temp_dir().join(format!("bento-env-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let main = root.join("config.kdl");
+        std::fs::write(
+            &main,
+            "environment {\n    QT_QPA_PLATFORM \"xcb\"\n}\ninclude \"env.kdl\"\ninclude \"other.kdl\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("env.kdl"),
+            "environment {\n    QT_QPA_PLATFORM \"wayland\"\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("other.kdl"),
+            "environment {\n    EDITOR \"nvim\"\n}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            files_setting(&main, "QT_QPA_PLATFORM"),
+            [main.clone(), root.join("env.kdl")]
+        );
+    }
+
+    #[test]
+    fn a_new_variable_cant_take_a_scope_its_name_has_a_value_in() {
+        let variables = [Variable {
+            name: String::from("PATH"),
+            entries: vec![Entry {
+                source: Source::Scope(Scope::Session),
+                value: Some(String::from("/bin")),
+                file: PathBuf::from("10-path.conf"),
+                line: 1,
+            }],
+        }];
+        assert_eq!(
+            taken_scopes(&variables, &Draft::New, "PATH"),
+            [Scope::Session]
+        );
+        assert_eq!(taken_scopes(&variables, &Draft::New, "EDITOR"), []);
+        let path = || String::from("PATH");
+        assert_eq!(
+            taken_scopes(&variables, &Draft::Value { name: path() }, ""),
+            [Scope::Session]
+        );
+        let editing = Draft::Edit {
+            name: path(),
+            scope: Scope::Session,
+            value: None,
+        };
+        assert_eq!(taken_scopes(&variables, &editing, ""), []);
+    }
+
+    #[test]
+    fn an_unset_value_saved_without_typing_stays_unset() {
+        assert_eq!(saved_value(None, ""), None);
+        assert_eq!(saved_value(None, "x"), Some(String::from("x")));
+        // A value emptied on purpose is empty.
+        assert_eq!(saved_value(Some("a"), ""), Some(String::new()));
+        assert_eq!(saved_value(Some("a"), "b"), Some(String::from("b")));
+    }
+
+    #[test]
+    fn text_for_root_is_staged_where_no_one_else_can_change_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (a, b) = (staged("A=1\n").unwrap(), staged("B=2\n").unwrap());
+        let (text_a, text_b) = (
+            std::fs::read_to_string(&a).unwrap(),
+            std::fs::read_to_string(&b).unwrap(),
+        );
+        let mode = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
+        let _ = (std::fs::remove_file(&a), std::fs::remove_file(&b));
+        // Its own new file each time, not a name another user could make first.
+        assert_ne!(a, b);
+        assert_eq!((text_a.as_str(), text_b.as_str()), ("A=1\n", "B=2\n"));
+        assert_eq!(mode, 0o600);
     }
 
     #[test]

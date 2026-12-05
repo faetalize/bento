@@ -320,6 +320,120 @@ fn autostart_dir() -> PathBuf {
     glib::user_config_dir().join("autostart")
 }
 
+/// The folders autostart files are read from, the user's first.
+fn autostart_dirs() -> Vec<PathBuf> {
+    std::iter::once(autostart_dir())
+        .chain(
+            glib::system_config_dirs()
+                .into_iter()
+                .map(|dir| dir.join("autostart")),
+        )
+        .collect()
+}
+
+/// The autostart files that count: each name from the first folder that has it, so a user's file
+/// replaces the system's of the same name.
+fn autostart_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    for dir in dirs {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map(|dir| {
+                dir.flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.extension().is_some_and(|ext| ext == "desktop"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        found.retain(|path| !files.iter().any(|f| f.file_name() == path.file_name()));
+        files.extend(found);
+    }
+    files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    files
+}
+
+/// The desktops the session says it is, like `bento` and `niri`.
+fn current_desktops() -> Vec<String> {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|name| !name.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Whether an autostart file starts in a session that's one of `desktops`.
+fn starts(file: &glib::KeyFile, desktops: &[String]) -> bool {
+    const GROUP: &str = "Desktop Entry";
+    // A hidden one counts as removed, and one switched off doesn't start.
+    if file.boolean(GROUP, "Hidden").unwrap_or(false)
+        || !file
+            .boolean(GROUP, "X-GNOME-Autostart-enabled")
+            .unwrap_or(true)
+    {
+        return false;
+    }
+    let names = |key: &str| -> Option<Vec<String>> {
+        file.string_list(GROUP, key)
+            .ok()
+            .map(|names| names.iter().map(|name| name.to_string()).collect())
+    };
+    let here = |names: &[String]| names.iter().any(|name| desktops.contains(name));
+    if names("OnlyShowIn").is_some_and(|only| !here(&only))
+        || names("NotShowIn").is_some_and(|not| here(&not))
+    {
+        return false;
+    }
+    // One whose program isn't installed doesn't start.
+    match file.string(GROUP, "TryExec") {
+        Ok(program) if Path::new(program.as_str()).is_absolute() => {
+            Path::new(program.as_str()).exists()
+        }
+        Ok(program) => glib::find_program_in_path(program.as_str()).is_some(),
+        Err(_) => true,
+    }
+}
+
+/// How an autostart file shown at `path` is taken out.
+#[derive(Debug, PartialEq)]
+enum Removal {
+    /// Deleted: nothing of its name is left to start.
+    Delete(PathBuf),
+    /// Written to the user's folder, at this path, with `Hidden=true`, which keeps one of the same
+    /// name in a system folder from starting.
+    Hide(PathBuf),
+}
+
+fn removal(path: &Path, dirs: &[PathBuf]) -> Removal {
+    let Some((user, system)) = dirs.split_first() else {
+        return Removal::Delete(path.to_owned());
+    };
+    let Some(name) = path.file_name() else {
+        return Removal::Delete(path.to_owned());
+    };
+    if system.iter().any(|dir| dir.join(name).exists()) {
+        Removal::Hide(user.join(name))
+    } else {
+        Removal::Delete(path.to_owned())
+    }
+}
+
+/// Takes out the autostart file shown at `path`.
+fn remove_autostart(path: &Path) -> Result<(), String> {
+    match removal(path, &autostart_dirs()) {
+        Removal::Delete(path) => std::fs::remove_file(&path).map_err(|err| err.to_string()),
+        Removal::Hide(to) => {
+            let file = glib::KeyFile::new();
+            file.load_from_file(path, glib::KeyFileFlags::KEEP_TRANSLATIONS)
+                .map_err(|err| err.to_string())?;
+            file.set_boolean("Desktop Entry", "Hidden", true);
+            if let Some(dir) = to.parent() {
+                std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+            }
+            file.save_to_file(&to).map_err(|err| err.to_string())
+        }
+    }
+}
+
 /// Where an app's `.desktop` file is, by its id.
 fn desktop_file(id: &str) -> Option<PathBuf> {
     std::iter::once(glib::user_data_dir())
@@ -344,32 +458,17 @@ struct Entry {
 fn entries(ctx: &PageContext, apps: &[App]) -> Vec<Entry> {
     let mut entries = Vec::new();
 
-    let mut desktop: Vec<PathBuf> = std::fs::read_dir(autostart_dir())
-        .map(|dir| {
-            dir.flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.extension().is_some_and(|ext| ext == "desktop"))
-                .collect()
-        })
-        .unwrap_or_default();
-    desktop.sort();
-    for path in desktop {
+    let desktops = current_desktops();
+    for path in autostart_files(&autostart_dirs()) {
         let file = glib::KeyFile::new();
         if file
             .load_from_file(&path, glib::KeyFileFlags::NONE)
             .is_err()
+            || !starts(&file, &desktops)
         {
             continue;
         }
         const GROUP: &str = "Desktop Entry";
-        // A hidden one counts as removed, and one switched off doesn't start.
-        let off = file.boolean(GROUP, "Hidden").unwrap_or(false)
-            || !file
-                .boolean(GROUP, "X-GNOME-Autostart-enabled")
-                .unwrap_or(true);
-        if off {
-            continue;
-        }
         let command = file
             .string(GROUP, "Exec")
             .ok()
@@ -547,7 +646,7 @@ fn apps_group(view: &Rc<View>) -> gtk::Widget {
             let Some(view) = weak.upgrade() else { return };
             match entry.kind.node() {
                 None => {
-                    if let Err(err) = std::fs::remove_file(&entry.file) {
+                    if let Err(err) = remove_autostart(&entry.file) {
                         view.ctx.toast(&format!("Couldn't remove it: {err}"));
                     }
                     refresh(&view);
@@ -644,13 +743,13 @@ fn add_dialog(view: &Rc<View>, parent: &impl IsA<gtk::Widget>) {
             read_row.clone(),
         );
         command_row.connect_changed(move |row| {
-            let pasted = read_pasted(&row.text());
-            add.set_sensitive(pasted.is_some());
             if picked.borrow().as_ref().is_some_and(|app| {
                 app.command.as_ref().map(Command::text) != Some(row.text().to_string())
             }) {
                 picked.replace(None);
             }
+            let pasted = command_for(&row.text(), picked.borrow().as_ref());
+            add.set_sensitive(pasted.is_some());
             let Some(pasted) = pasted else {
                 read_row.set_visible(false);
                 return;
@@ -724,11 +823,11 @@ fn add_dialog(view: &Rc<View>, parent: &impl IsA<gtk::Widget>) {
             let (Some(view), Some(dialog)) = (weak.upgrade(), dialog_weak.upgrade()) else {
                 return;
             };
-            let Some(pasted) = read_pasted(&command_row.text()) else {
+            let picked = picked.borrow().clone();
+            let Some(pasted) = command_for(&command_row.text(), picked.as_ref()) else {
                 return;
             };
             let kind = Kind::ALL[kind_row.selected() as usize];
-            let picked = picked.borrow().clone();
             match add_entry(&view, kind, pasted.command, picked) {
                 Ok(()) => {
                     dialog.close();
@@ -777,11 +876,7 @@ fn add_entry(
                         Command::Line(_) => String::from("startup"),
                     };
                     let path = free_path(&dir, &name);
-                    let text = format!(
-                        "[Desktop Entry]\nType=Application\nName={name}\nExec={}\n",
-                        command.exec()
-                    );
-                    std::fs::write(&path, text)
+                    std::fs::write(&path, desktop_text(&name, &command))
                         .map_err(|err| format!("Couldn't write {}: {err}", path.display()))?;
                 }
             }
@@ -789,6 +884,34 @@ fn add_entry(
             Ok(())
         }
     }
+}
+
+/// What the command field runs: the picked app's own command while the field still shows it, or
+/// what's typed or pasted.
+fn command_for(text: &str, picked: Option<&App>) -> Option<Pasted> {
+    // Read again, its words could turn into a line for `sh`, which expands what Exec doesn't.
+    let own = picked
+        .and_then(|app| app.command.clone())
+        .filter(|command| command.text() == text);
+    match own {
+        Some(command) => Some(Pasted {
+            command,
+            kind: None,
+            from: None,
+        }),
+        None => read_pasted(text),
+    }
+}
+
+/// An autostart `.desktop` file that runs `command`. A key file escapes its values once more,
+/// over `Exec`'s own quoting, so GLib writes them.
+fn desktop_text(name: &str, command: &Command) -> String {
+    const GROUP: &str = "Desktop Entry";
+    let file = glib::KeyFile::new();
+    file.set_string(GROUP, "Type", "Application");
+    file.set_string(GROUP, "Name", name);
+    file.set_string(GROUP, "Exec", &command.exec());
+    file.to_data().to_string()
 }
 
 /// A `.desktop` file name in `dir` for `name` that isn't taken.
@@ -954,5 +1077,122 @@ mod tests {
             without_field_codes("firefox %u --new %%x"),
             "firefox --new %x"
         );
+    }
+
+    /// Folders of autostart files for a test, each a list of file names and their contents.
+    fn autostart_folders(test: &str, folders: &[&[(&str, &str)]]) -> Vec<PathBuf> {
+        let root =
+            std::env::temp_dir().join(format!("bento-startup-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        folders
+            .iter()
+            .enumerate()
+            .map(|(idx, files)| {
+                let dir = root.join(idx.to_string());
+                std::fs::create_dir_all(&dir).unwrap();
+                for (name, text) in *files {
+                    std::fs::write(dir.join(name), text).unwrap();
+                }
+                dir
+            })
+            .collect()
+    }
+
+    const APP: &str = "[Desktop Entry]\nType=Application\nName=A\nExec=a\n";
+
+    #[test]
+    fn autostart_files_come_from_the_users_and_the_systems_folders() {
+        let dirs = autostart_folders(
+            "files",
+            &[
+                &[("mine.desktop", APP), ("both.desktop", APP)],
+                &[("both.desktop", APP), ("system.desktop", APP)],
+            ],
+        );
+        assert_eq!(
+            autostart_files(&dirs),
+            [
+                dirs[0].join("both.desktop"),
+                dirs[0].join("mine.desktop"),
+                dirs[1].join("system.desktop"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_autostart_file_for_another_desktop_doesnt_start() {
+        let file = |extra: &str| {
+            let file = glib::KeyFile::new();
+            file.load_from_data(&format!("{APP}{extra}"), glib::KeyFileFlags::NONE)
+                .unwrap();
+            file
+        };
+        let here = [String::from("bento"), String::from("niri")];
+        assert!(starts(&file(""), &here));
+        assert!(starts(&file("OnlyShowIn=niri;\n"), &here));
+        assert!(!starts(&file("OnlyShowIn=GNOME;KDE;\n"), &here));
+        assert!(!starts(&file("NotShowIn=bento;\n"), &here));
+        assert!(!starts(&file("TryExec=bento-no-such-program\n"), &here));
+        assert!(!starts(&file("Hidden=true\n"), &here));
+    }
+
+    #[test]
+    fn removing_one_the_system_also_has_hides_it() {
+        let dirs = autostart_folders(
+            "removal",
+            &[
+                &[("mine.desktop", APP), ("both.desktop", APP)],
+                &[("both.desktop", APP), ("system.desktop", APP)],
+            ],
+        );
+        assert_eq!(
+            removal(&dirs[0].join("mine.desktop"), &dirs),
+            Removal::Delete(dirs[0].join("mine.desktop"))
+        );
+        assert_eq!(
+            removal(&dirs[0].join("both.desktop"), &dirs),
+            Removal::Hide(dirs[0].join("both.desktop"))
+        );
+        assert_eq!(
+            removal(&dirs[1].join("system.desktop"), &dirs),
+            Removal::Hide(dirs[0].join("system.desktop"))
+        );
+    }
+
+    #[test]
+    fn a_picked_app_runs_its_own_command_as_it_is() {
+        let app = App {
+            name: String::from("App"),
+            icon: None,
+            program: Some(String::from("app")),
+            command: Some(words(&["app", "--filter=*.txt"])),
+            id: Some(String::from("app.desktop")),
+        };
+        let shown = app.command.as_ref().map(Command::text).unwrap();
+        assert_eq!(
+            command_for(&shown, Some(&app)).map(|pasted| pasted.command),
+            Some(words(&["app", "--filter=*.txt"]))
+        );
+        // Once it's changed, it's read as typed.
+        assert_eq!(
+            command_for("app --filter=*.md | tee x", Some(&app)).map(|pasted| pasted.command),
+            Some(Command::Line(String::from("app --filter=*.md | tee x")))
+        );
+    }
+
+    #[test]
+    fn a_written_desktop_file_reads_back_as_its_command() {
+        for command in [
+            Command::Line(String::from("echo $HOME > /tmp/x")),
+            words(&["app", "a\\b", "say \"hi\""]),
+        ] {
+            let file = glib::KeyFile::new();
+            file.load_from_data(&desktop_text("x", &command), glib::KeyFileFlags::NONE)
+                .unwrap();
+            let exec = file
+                .string("Desktop Entry", "Exec")
+                .unwrap_or_else(|err| panic!("{command:?}'s Exec can't be read: {err}"));
+            assert_eq!(exec.as_str(), command.exec());
+        }
     }
 }

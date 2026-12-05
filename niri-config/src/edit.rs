@@ -535,8 +535,13 @@ impl Document {
         match nodes.iter().rfind(|node| node.name == name) {
             Some(last) => {
                 let indent = indent_at(&self.text, last.start).to_owned();
+                let rest_of_line = self.text[last.end..].split('\n').next().unwrap_or_default();
                 if self.text[..last.end].ends_with('\n') {
                     self.text.insert_str(last.end, &format!("{indent}{head}\n"));
+                } else if !rest_of_line.trim().is_empty() {
+                    // The last one ends in `;` with another node after it on its line, so this one
+                    // goes between them and ends itself the same way.
+                    self.text.insert_str(last.end, &format!(" {head};"));
                 } else {
                     self.text.insert_str(last.end, &format!("\n{indent}{head}"));
                 }
@@ -1338,6 +1343,34 @@ mod tests {
         assert_eq!(
             out,
             "layout {\n    gaps 8\n}\n\nspawn-sh-at-startup \"swaybg -i ~/bg.png\"\n"
+        );
+    }
+
+    #[test]
+    fn a_node_added_after_one_that_shares_its_line_ends_itself() {
+        let text = "spawn-at-startup \"waybar\"; spawn-sh-at-startup \"mako\"\n";
+        let out = edit(text, |doc| {
+            doc.add_top_level("spawn-at-startup", vec![Value::Str(String::from("x"))])
+        });
+        let names: Vec<(String, Vec<Value>)> = Document::parse(out.clone())
+            .unwrap_or_else(|err| panic!("{out:?} doesn't parse: {err:?}"))
+            .top_level();
+        assert_eq!(
+            names,
+            [
+                (
+                    String::from("spawn-at-startup"),
+                    vec![Value::Str(String::from("waybar"))]
+                ),
+                (
+                    String::from("spawn-at-startup"),
+                    vec![Value::Str(String::from("x"))]
+                ),
+                (
+                    String::from("spawn-sh-at-startup"),
+                    vec![Value::Str(String::from("mako"))]
+                ),
+            ]
         );
     }
 
