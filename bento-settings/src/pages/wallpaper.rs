@@ -1,8 +1,10 @@
-//! The wallpaper: the current one shown large, and the pictures in its folder to pick from.
+//! The wallpaper: the current one shown large, and the pictures in its folder to pick from, and
+//! without one, the color behind the workspaces.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use adw::prelude::*;
 use gtk::gdk_pixbuf::Pixbuf;
@@ -10,11 +12,20 @@ use gtk::{gdk, gio, glib};
 
 use self::ratio::Ratio;
 use crate::kdl::Value;
-use crate::page::{open_file, PageContext};
+use crate::model::Setting;
+use crate::page::{open_file, setting_row, PageContext};
 use crate::store::{tilde, Store};
 
 const KEY: &str = "layout.background-image";
 const PATH: &[&str] = &["layout", "background-image"];
+
+/// The color bento paints behind the workspaces, which only shows without a wallpaper.
+static BACKGROUND: LazyLock<Setting> = LazyLock::new(|| {
+    Setting::color("Background Color", "layout.background-color", |c| {
+        c.layout.background_color
+    })
+    .keywords(&["wallpaper", "workspace", "backdrop", "color"])
+});
 
 /// What bento can decode.
 const EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp"];
@@ -68,6 +79,12 @@ pub fn build(ctx: &PageContext) -> gtk::Widget {
     let add = add_tile();
     grid.append(&add);
     content.append(&grid);
+    let background = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    background.append(&setting_row(&BACKGROUND, ctx));
+    content.append(&background);
     group.add(&content);
 
     {
@@ -93,6 +110,7 @@ pub fn build(ctx: &PageContext) -> gtk::Widget {
                 return;
             }
             let current = current(&ctx.store);
+            background.set_visible(current.is_none());
             preview.show(current.as_deref());
             mark(&tiles.borrow(), current.as_deref());
         }

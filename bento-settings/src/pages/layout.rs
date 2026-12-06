@@ -119,6 +119,18 @@ pub fn category() -> Category {
                 ),
         )
         .group(
+            Group::untitled().setting(
+                Setting::switch("App Title Bars", "prefer-no-csd", |c| c.prefer_no_csd)
+                    .inverted()
+                    .keywords(&[
+                        "csd",
+                        "client-side decorations",
+                        "header bar",
+                        "decorations",
+                    ]),
+            ),
+        )
+        .group(
             Group::custom(super::title_buttons::build)
                 .search_item(
                     "layout.title-buttons.maximize",

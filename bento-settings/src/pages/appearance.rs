@@ -17,11 +17,19 @@ pub fn category() -> Category {
                     &["highlight", "color", "theme"],
                 ),
         )
-        .group(Group::custom(super::wallpaper::build).search_item(
-            "appearance.wallpaper",
-            "Wallpaper",
-            &["background", "picture", "image", "desktop"],
-        ))
+        .group(
+            Group::custom(super::wallpaper::build)
+                .search_item(
+                    "appearance.wallpaper",
+                    "Wallpaper",
+                    &["background", "picture", "image", "desktop"],
+                )
+                .search_item(
+                    "layout.background-color",
+                    "Background Color",
+                    &["wallpaper", "workspace", "backdrop", "color"],
+                ),
+        )
         .group(
             Group::untitled().setting(Setting::page("Blur & Glass", "blur").keywords(&[
                 "frosted",
@@ -29,25 +37,6 @@ pub fn category() -> Category {
                 "translucency",
                 "background effect",
             ])),
-        )
-        .group(
-            Group::untitled()
-                .setting(
-                    Setting::switch("App Title Bars", "prefer-no-csd", |c| c.prefer_no_csd)
-                        .inverted()
-                        .keywords(&["csd", "client-side decorations", "header bar"]),
-                )
-                .setting(
-                    Setting::color("Background Color", "layout.background-color", |c| {
-                        c.layout.background_color
-                    })
-                    .keywords(&[
-                        "wallpaper",
-                        "workspace",
-                        "backdrop",
-                        "color",
-                    ]),
-                ),
         )
         .group(
             Group::new("Cursor")
