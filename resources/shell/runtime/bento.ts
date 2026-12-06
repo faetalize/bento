@@ -142,18 +142,26 @@ const read = <T>(json: string | undefined, fallback: T): T => {
 const [outputList, setOutputList] = createSignal<string[]>(read(native.outputs(), []));
 export const outputs = outputList;
 
+/** What the stores have been given whole. They aren't keyed: `reconcile` throws when what a store
+ * holds and what it's given go by different keys, as the network does once its name changes. */
+const roots = new WeakSet<object>();
+
 /** What tells the items of a list in bento's state apart, for its rows to stay as it changes. */
 const key = (item: any) =>
   typeof item !== "object" || item === null
     ? item
-    : item.id ?? item.ssid ?? item.path ?? item.name ?? item.date ?? item.label;
+    : roots.has(item)
+      ? undefined
+      : item.id ?? item.ssid ?? item.path ?? item.name ?? item.date ?? item.label;
 
 /** A store of what bento says, its lists' items kept as they change, with whether it said. */
 function keyed<T extends object>(initial: T) {
   return createRoot(() => {
+    roots.add(initial);
     const [store, setStore] = createStore<any>(initial);
     const [said, setSaid] = createSignal(false);
     const set = (value: T) => {
+      roots.add(value);
       setStore(reconcile(value, key));
       setSaid(true);
     };

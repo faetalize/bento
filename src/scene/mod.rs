@@ -2899,6 +2899,99 @@ mod tests {
     }
 
     #[test]
+    fn the_network_follows_bento_when_its_name_changes() {
+        let shell = Shell::load(
+            &[(String::from("DP-1"), (1920., 1080.))],
+            None,
+            crate::scene::host::UNIX,
+            serde_json::json!({ "gaps": 8 }),
+            Default::default(),
+        )
+        .unwrap();
+        let shows = |icon: &str| {
+            let mut scene = shell.scene.borrow_mut();
+            scene.lay_out();
+            scene.advance(1., Some(1.));
+            !scene.find("DP-1", icon).is_empty()
+        };
+        // One Wi-Fi network, then none while it switches, then another, by another name. A
+        // shell that throws fails the test.
+        let wifi = |name: Option<&str>, icon: &str| {
+            shell.send(&serde_json::json!({
+                "type": "network", "connected": name.is_some(), "icon": icon, "name": name,
+            }));
+        };
+        wifi(Some("Home"), "network-wireless-signal-good-symbolic");
+        assert!(shows("network-wireless-signal-good-symbolic"));
+        wifi(None, "network-offline-symbolic");
+        assert!(shows("network-offline-symbolic"));
+        wifi(Some("Cafe"), "network-wireless-acquiring-symbolic");
+        wifi(Some("Cafe"), "network-wireless-signal-excellent-symbolic");
+        assert!(shows("network-wireless-signal-excellent-symbolic"));
+        assert!(!shows("network-wireless-acquiring-symbolic"));
+    }
+
+    #[test]
+    fn the_weather_and_settings_follow_bento_when_what_they_go_by_changes() {
+        // A shell that shows the weather's label, and a setting called `label`.
+        let dir = std::env::temp_dir().join(format!("bento-keyed-roots-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("labels.tsx");
+        std::fs::write(
+            &entry,
+            r#"
+import { Surface, data, useModule } from "bento";
+
+const { settings } = useModule(import.meta, {
+  settings: { label: { type: "string", default: "Desk", description: "What it's called." } },
+});
+
+export default function Labels() {
+  return (
+    <Surface output="DP-1" anchor={["top", "left"]} layer="overlay">
+      <box style={{ flexDirection: "column" }}>
+        <text>{`sky ${data("weather")?.label ?? "unknown"}`}</text>
+        <text>{`setting ${settings.label}`}</text>
+      </box>
+    </Surface>
+  );
+}
+"#,
+        )
+        .unwrap();
+        super::modules::TEST_ENTRY
+            .with(|test| *test.borrow_mut() = Some(entry.to_string_lossy().into_owned()));
+        let shell = Shell::load(
+            &[(String::from("DP-1"), (1920., 1080.))],
+            None,
+            crate::scene::host::UNIX,
+            serde_json::json!({ "gaps": 8 }),
+            Default::default(),
+        );
+        super::modules::TEST_ENTRY.with(|test| *test.borrow_mut() = None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let shell = shell.unwrap();
+        let shows = |text: &str| {
+            let mut scene = shell.scene.borrow_mut();
+            scene.lay_out();
+            scene.advance(1., Some(1.));
+            !scene.find("DP-1", text).is_empty()
+        };
+
+        assert!(shows("setting Desk"));
+        for label in ["Mostly clear", "Rain", "Mostly clear"] {
+            shell.send(&serde_json::json!({ "type": "weather", "ok": true, "label": label }));
+            assert!(shows(&format!("sky {label}")), "{label}");
+        }
+        for label in ["Window", "Door"] {
+            shell.send(&serde_json::json!({
+                "type": "settings", "settings": { "labels": { "label": label } },
+            }));
+            assert!(shows(&format!("setting {label}")), "{label}");
+        }
+    }
+
+    #[test]
     fn typing_into_an_input_edits_it_with_its_caret_and_selection() {
         let mut scene = Scene::new();
         let root = screen(&mut scene);
