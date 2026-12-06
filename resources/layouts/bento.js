@@ -1,12 +1,13 @@
 // bento's layout engine: windows on a grid of cells.
 //
-// The workspace is a strip of cells, 12 rows tall, that scrolls horizontally without end. The view
-// is a multiple of 12 columns wide, whichever makes the cells closest to square. Every tiled
-// window covers a rectangle of whole cells: a starting column and row plus a span. Windows are
-// independent of each other: they can sit in different rows, stack on top of each other and leave
-// holes. Moving or resizing one pushes the others out of the way, in order, and with left gravity
-// (the `gravity` setting, on by default) windows slide left within their rows until they touch
-// another window or column 0, which is the fixed left edge of the strip.
+// The workspace is a strip of cells, 12 rows tall by default (the `rows` setting), that scrolls
+// horizontally without end. The view is a multiple of 12 columns wide, whichever makes the cells
+// closest to square. Every tiled window covers a rectangle of whole cells: a starting column and
+// row plus a span. Windows are independent of each other: they can sit in different rows, stack
+// on top of each other and leave holes. Moving or resizing one pushes the others out of the way,
+// in order, and with left gravity (the `gravity` setting, on by default) windows slide left within
+// their rows until they touch another window or column 0, which is the fixed left edge of the
+// strip.
 //
 // This file has two parts:
 //
@@ -266,6 +267,12 @@ export const meta = {
             default: true,
             description: "Windows fall to the left.",
         },
+        rows: {
+            type: "number",
+            page: "engine",
+            default: 12,
+            description: "How many rows of cells the grid has, from 1 to 48.",
+        },
         "center-focused-window": {
             type: "choice",
             page: "engine",
@@ -342,6 +349,8 @@ export const meta = {
 
 /** Default number of rows in the grid. 12 divides evenly into halves, thirds, quarters, sixths. */
 export const DEFAULT_ROWS = 12;
+/** Most rows the `rows` setting can give the grid. */
+export const MAX_ROWS = 48;
 
 /** The number of columns across the view is a multiple of this, for the same reason. */
 export const COLS_MULTIPLE = 12;
@@ -599,17 +608,22 @@ export class Grid {
 
     /**
      * Resizes every window to its span from `span(key)`, which returns `[cols, rows]`, and scales
-     * column positions by `ratio`, for a grid with different cells.
+     * column positions by `ratio`, for a grid with different cells, and `rows` rows, see
+     * `rowsFor`.
      *
      * Windows keep their order and rows; ones that would overlap the windows before them move
      * right.
      */
-    rescale(ratio, span) {
-        for (const item of this.items) {
-            const [cols, rows] = span(item.key);
+    rescale(ratio, span, rows = this.rows) {
+        const oldRows = this.rows;
+        this.rows = rows;
+        const vertical = rows === oldRows ? null : this.rowsFor(oldRows, span);
+        this.items.forEach((item, i) => {
+            const [cols, spanRows] = span(item.key);
             const col = round(item.area.col * ratio);
-            item.area = this.clampArea(new Area(col, item.area.row, cols, rows));
-        }
+            const [row, height] = vertical?.get(i) ?? [item.area.row, spanRows];
+            item.area = this.clampArea(new Area(col, row, cols, height));
+        });
 
         // Going left to right, every window before the current one is already in its final place.
         const order = sortBy([...this.items.keys()], (i) => [
@@ -629,6 +643,43 @@ export class Grid {
         });
 
         this.normalize();
+    }
+
+    /**
+     * Where each window goes, `[row, rows]` by index, on the grid's rows from `oldRows`. A window
+     * takes its span from `span(key)` and its top from its place scaled, except that windows that
+     * met still meet, and ones that reached the bottom still do: a stack still fills the height.
+     * The span comes from the size the window was given, so going back to as many rows as before
+     * puts windows back as they were.
+     */
+    rowsFor(oldRows, span) {
+        const ratio = this.rows / oldRows;
+        const order = sortBy([...this.items.keys()], (i) => [
+            this.items[i].area.row,
+            this.items[i].area.col,
+        ]);
+        /** `[top, bottom]` of the windows placed so far, by index. */
+        const placed = new Map();
+        for (const i of order) {
+            const area = this.items[i].area;
+            const above = [...placed.keys()].filter((j) => {
+                const b = this.items[j].area;
+                return b.col < area.right && area.col < b.right && b.bottom <= area.row;
+            });
+            const meeting = above.filter((j) => this.items[j].area.bottom === area.row);
+            const bottomOf = (j) => placed.get(j)[1];
+            let top =
+                meeting.length > 0
+                    ? Math.max(...meeting.map(bottomOf))
+                    : Math.max(round(area.row * ratio), ...above.map(bottomOf));
+            top = Math.min(top, this.rows - 1);
+            const bottom =
+                area.bottom === oldRows
+                    ? this.rows
+                    : Math.min(top + span(this.items[i].key)[1], this.rows);
+            placed.set(i, [top, Math.max(bottom, top + 1)]);
+        }
+        return new Map([...placed].map(([i, [top, bottom]]) => [i, [top, bottom - top]]));
     }
 
     /** Removes a window, leaving its cells empty. Returns its area, or `null`. */
@@ -1311,8 +1362,8 @@ function createSpace(bento, ws) {
     //   from a window rule, or `{ cells: n, of }` when the window was resized on a grid that was
     //   `of` cells across. `null` follows the width, or takes the full height.
 
-    /** Cell grid, with one item per window or group. */
-    let grid = new Grid(DEFAULT_ROWS);
+    /** Cell grid, with one item per window or group, made once the cells are known. */
+    let grid;
     /** Items sorted top-left first by their place on the grid, see `sync`. */
     let items = [];
     /** Item with the focused window, or `null` when there are no windows. */
@@ -1393,17 +1444,23 @@ function createSpace(bento, ws) {
     const pixel = (value) => ws.monitor.round(value);
 
     updateGeometry();
+    grid = new Grid(metrics.rows);
     grid.setGravity(gravityOption());
 
     function gravityOption() {
         return setting("gravity") !== false;
     }
 
+    function rowsOption() {
+        const rows = setting("rows");
+        return Number.isFinite(rows) ? clamp(round(rows), 1, MAX_ROWS) : DEFAULT_ROWS;
+    }
+
     function updateGeometry() {
         viewSize = ws.monitor.size;
         parentArea = ws.monitor.workingArea;
         workingArea = ws.tilingArea;
-        metrics = new CellMetrics(workingArea, DEFAULT_ROWS, ws.config.gaps);
+        metrics = new CellMetrics(workingArea, rowsOption(), ws.config.gaps);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -4064,8 +4121,12 @@ function createSpace(bento, ws) {
             const [cols, rows] = spans.get(item);
             return area.cols !== cols || area.rows !== rows;
         });
-        if (resized || metrics.colsPerView !== prevColsPerView) {
-            grid.rescale(metrics.colsPerView / prevColsPerView, (item) => spans.get(item));
+        if (resized || metrics.colsPerView !== prevColsPerView || grid.rows !== metrics.rows) {
+            grid.rescale(
+                metrics.colsPerView / prevColsPerView,
+                (item) => spans.get(item),
+                metrics.rows,
+            );
         }
     }
 
@@ -4474,6 +4535,7 @@ function createSpace(bento, ws) {
             version: 1,
             gravity: grid.gravity,
             colsPerView: metrics.colsPerView,
+            rows: grid.rows,
             items: items.map((item) => ({
                 key: item.key,
                 windows: item.windows.map((win) => win.id),
@@ -4585,8 +4647,13 @@ function createSpace(bento, ws) {
         }
 
         // The saved areas came from a grid, so they don't overlap, unless the state is broken.
-        // Put them back as they were, then apply the current cells and gravity.
+        // Put them back as they were, on as many rows as they had, then apply the current cells
+        // and gravity. State saved before the `rows` setting is on the default rows.
         grid.gravity = state.gravity === true;
+        grid.rows =
+            Number.isInteger(state.rows) && state.rows > 0
+                ? Math.min(state.rows, MAX_ROWS)
+                : DEFAULT_ROWS;
         const overlapping = placed.some(([, a], i) =>
             placed.slice(0, i).some(([, b]) => a.overlaps(b)),
         );
@@ -4596,7 +4663,8 @@ function createSpace(bento, ws) {
             grid.place(placed);
         }
         items = placed.map(([item]) => item);
-        sync();
+        // No `sync` before the rescale: it would take the saved areas for sizes on the current
+        // cells.
         rescale(
             Number.isInteger(state.colsPerView) && state.colsPerView > 0
                 ? state.colsPerView

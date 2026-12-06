@@ -19,6 +19,7 @@ import {
     DEFAULT_ROWS,
     Direction,
     Grid,
+    MAX_ROWS,
     cellsForDelta,
     nextPresetSpan,
     scaleSpan,
@@ -1291,6 +1292,7 @@ describe("layout API", () => {
             host.meta.settings.map(({ name, default: value }) => [name, value]),
             [
                 ["gravity", true],
+                ["rows", 12],
                 ["center-focused-window", "never"],
                 ["always-center-single-window", false],
                 ["default-width", "50%"],
@@ -1677,6 +1679,55 @@ describe("layout API", () => {
         host.action("move-right");
         host.setSettings({ gravity: true });
         assert.deepEqual(cells(host, [3]), ["2 × 6 at 2, 6"]);
+    });
+
+    test("the rows setting changes the rows of the grid", async () => {
+        const host = await setUpTwoOverOne();
+        const areas = () => {
+            const { rows, items } = exposed(host);
+            const byId = new Map(items.map((item) => [item.windows[0], item.area]));
+            return [rows, [1, 2, 3].map((id) => {
+                const a = byId.get(id);
+                return `${a.row}+${a.rows}`;
+            })];
+        };
+        assert.deepEqual(areas(), [12, ["0+6", "0+6", "6+6"]]);
+
+        // Edges scale, so stacked windows still meet and fill the height.
+        host.setSettings({ ...host.settings, rows: 8 });
+        assert.deepEqual(areas(), [8, ["0+4", "0+4", "4+4"]]);
+        host.setSettings({ ...host.settings, rows: 9 });
+        assert.deepEqual(areas(), [9, ["0+5", "0+5", "5+4"]]);
+
+        // Back on 12 rows, the windows are as they were.
+        host.setSettings({ ...host.settings, rows: 12 });
+        assert.deepEqual(areas(), [12, ["0+6", "0+6", "6+6"]]);
+        assert.deepEqual(host.errors, []);
+
+        // Out of range, the setting is clamped.
+        host.setSettings({ ...host.settings, rows: 0 });
+        assert.equal(exposed(host).rows, 1);
+        host.setSettings({ ...host.settings, rows: 500 });
+        assert.equal(exposed(host).rows, MAX_ROWS);
+    });
+
+    test("a reload keeps the rows, and takes a new rows setting", async () => {
+        const host = await setUpTwoOverOne();
+        host.setSettings({ ...host.settings, rows: 8 });
+        const before = exposed(host);
+        host.reload();
+        assert.deepEqual(host.errors, []);
+        assert.deepEqual(exposed(host), before);
+
+        // The setting changed while the engine wasn't running.
+        host.settings = { ...host.settings, rows: 12 };
+        host.reload();
+        const { rows, items } = exposed(host);
+        assert.equal(rows, 12);
+        assert.deepEqual(
+            items.map(({ area }) => [area.row, area.rows]).sort(),
+            [[0, 6], [0, 6], [6, 6]],
+        );
     });
 
     test("sizes stay proportional on a view with different cells", async () => {
@@ -2520,6 +2571,21 @@ describe("grid", () => {
         assert.deepEqual(area(g, 1), at(0, 0, 14, 6));
         assert.deepEqual(area(g, 2), at(14, 0, 14, 6));
         assert.deepEqual(area(g, 3), at(0, 6, 14, 6));
+    });
+
+    test("rescaling to other rows keeps stacks filling the height", () => {
+        const g = gravityGrid([
+            [1, A(0, 0, 4, R)],
+            [2, A(4, 0, 4, 6)],
+            [3, A(4, 6, 4, 6)],
+        ]);
+        // Half of 9 rows rounds to 5, which leaves 4 for the window below.
+        g.rescale(1, (key) => [4, key === 1 ? 9 : 5], 9);
+        g.verifyInvariants();
+        assert.equal(g.rows, 9);
+        assert.deepEqual(area(g, 1), at(0, 0, 4, 9));
+        assert.deepEqual(area(g, 2), at(4, 0, 4, 5));
+        assert.deepEqual(area(g, 3), at(4, 5, 4, 4));
     });
 
     test("metrics in twelfths", () => {
