@@ -77,9 +77,9 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set))]
         path: Option<String>,
     },
-    /// Start recording the screen with the screen recorder, `screen-recorder` in the config, or
-    /// waytator where that's unset and it's installed, or stop it. With neither, it opens Settings
-    /// to set one.
+    /// Run the screen recorder, `screen-recorder` in the config, or waytator where that's unset
+    /// and it's installed, which starts a recording or stops the one going. With neither, it opens
+    /// Settings to set one.
     ToggleScreenRecording {},
     /// Deprecated: screenshot the focused screen with bento's own screenshot code. Use a
     /// screenshot tool, which `screenshot` runs.

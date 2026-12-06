@@ -228,15 +228,15 @@ A volume or brightness key goes 5% at a time, and `step=10` changes it: `XF86Aud
 
 ### Screenshots and recordings
 
-Your own tools take screenshots and record the screen: `screenshot`, on <kbd>Print</kbd>, runs the screenshot tool, and `toggle-screen-recording`, on <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Alt</kbd><kbd>R</kbd>, runs the screen recorder, which it stops on the next press. The control center's buttons run the same. Settings → System sets them, as commands run with `sh`:
+Your own tools take screenshots and record the screen: `screenshot`, on <kbd>Print</kbd>, runs the screenshot command, and `toggle-screen-recording`, on <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Alt</kbd><kbd>R</kbd>, runs the screen recording command. The control center's buttons run the same. Settings → System → Capture sets them, as commands run with `sh`.
+bento only runs the recording command, on every press: the command starts a recording, or stops the one going. waytator does that when it's run again; for a recorder that doesn't, a line can:
 
 ```kdl
 screenshot-tool "flameshot gui"
-screen-recorder "wf-recorder -f ~/Videos/recording.mp4"
+screen-recorder "pkill -INT -x wf-recorder || wf-recorder -f ~/Videos/recording.mp4"
 ```
 
 Where one isn't set, [waytator](https://github.com/faetalize/waytator) does it if it's installed, as `waytator --screenshot` and `waytator --record`; with neither, the key opens Settings → System to set one.
-The recording is stopped as <kbd>Ctrl</kbd><kbd>C</kbd> would stop it in a terminal, which lets a recorder like wf-recorder finish its file. A recorder that stops itself when it's run again, like waytator, is run again instead, since what started it has ended.
 
 bento's own screenshot code is deprecated: `screenshot-screen`, `screenshot-window`, and `screenshot` with a `path`, which opens bento's own screenshot screen, still work, and say so in the log.
 The control center's `screenshot-command` and `record-command` from before still count while the config sets no tool, and say so in the log too; Settings → System is where they're set now.

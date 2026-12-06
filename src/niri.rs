@@ -254,8 +254,6 @@ pub struct Niri {
     pub scene: Option<crate::scene::host::SceneHost>,
     /// The data program, which does what the shell and bento's own actions ask of it.
     pub data_program: crate::data_program::DataProgram,
-    /// The screen recording `toggle-screen-recording` started, until it ends or is stopped.
-    pub recorder: Option<crate::utils::spawning::Recorder>,
     /// The frames that took bento's main thread longer than their output has, since they were
     /// last told in the log.
     slow_frames: SlowFrames,
@@ -3078,7 +3076,6 @@ impl Niri {
             event_loop,
             scene: None,
             data_program: Default::default(),
-            recorder: None,
             slow_frames: SlowFrames::new(Instant::now()),
             scene_timer: None,
             scheduler,

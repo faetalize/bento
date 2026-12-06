@@ -7,7 +7,7 @@
 //! `screenshot-screen` and `screenshot-window` are deprecated.
 
 use crate::niri::State;
-use crate::utils::spawning::{spawn, spawn_recorder, spawn_sh};
+use crate::utils::spawning::{spawn, spawn_sh};
 
 /// What runs where the config sets no tool and waytator is installed: whether it opens its editor
 /// after is waytator's own preference.
@@ -32,21 +32,15 @@ impl State {
         }
     }
 
-    /// Starts recording the screen with the screen recorder, or stops the recording bento
-    /// started. A recorder that stops itself when it's run again, like waytator, is run again:
-    /// the one bento started has ended by then.
+    /// Runs the screen recorder, which starts a recording or stops the one going: bento only runs
+    /// it, and the command itself toggles, as waytator does when it's run again, or a line like
+    /// `pkill -INT -x wf-recorder || wf-recorder -f ~/Videos/recording.mp4`.
     pub fn toggle_screen_recording(&mut self) {
-        if let Some(recorder) = self.niri.recorder.take() {
-            if recorder.running() {
-                recorder.stop();
-                return;
-            }
-        }
         match self.capture_command(Capture::Recording) {
-            Some(line) => match spawn_recorder(&line) {
-                Ok(recorder) => self.niri.recorder = Some(recorder),
-                Err(err) => warn!("error starting the screen recorder {line:?}: {err:?}"),
-            },
+            Some(line) => {
+                let token = self.niri.launch_token();
+                spawn_sh(line, Some(token));
+            }
             None => open_system_settings(),
         }
     }

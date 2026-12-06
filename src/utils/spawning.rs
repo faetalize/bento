@@ -150,7 +150,42 @@ fn spawn_sync(
         }
     }
 
-    let mut process = prepared(command, args);
+    let mut process = Command::new(command);
+    process
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    // Remove RUST_BACKTRACE and RUST_LIB_BACKTRACE from the environment if needed.
+    if REMOVE_ENV_RUST_BACKTRACE.load(Ordering::Relaxed) {
+        process.env_remove("RUST_BACKTRACE");
+    }
+    if REMOVE_ENV_RUST_LIB_BACKTRACE.load(Ordering::Relaxed) {
+        process.env_remove("RUST_LIB_BACKTRACE");
+    }
+
+    // Remove the systemd NOTIFY_SOCKET variable.
+    process.env_remove("NOTIFY_SOCKET");
+
+    // Set DISPLAY if needed.
+    let display = CHILD_DISPLAY.read().unwrap();
+    if let Some(display) = &*display {
+        process.env("DISPLAY", display);
+    } else {
+        process.env_remove("DISPLAY");
+    }
+
+    // Set configured environment.
+    let env = CHILD_ENV.read().unwrap();
+    for var in &env.0 {
+        if let Some(value) = &var.value {
+            process.env(&var.name, value);
+        } else {
+            process.env_remove(&var.name);
+        }
+    }
+    drop(env);
 
     if let Some(token) = token.as_ref() {
         process.env("XDG_ACTIVATION_TOKEN", token.as_str());
@@ -190,105 +225,6 @@ fn spawn_sync(
             warn!("error waiting for child: {err:?}");
         }
     }
-}
-
-/// `command` with `args`, as programs bento starts for the user run: without a terminal, and
-/// with the environment the config gives them.
-fn prepared(
-    command: impl AsRef<OsStr>,
-    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
-) -> Command {
-    let mut process = Command::new(command);
-    process
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    // Remove RUST_BACKTRACE and RUST_LIB_BACKTRACE from the environment if needed.
-    if REMOVE_ENV_RUST_BACKTRACE.load(Ordering::Relaxed) {
-        process.env_remove("RUST_BACKTRACE");
-    }
-    if REMOVE_ENV_RUST_LIB_BACKTRACE.load(Ordering::Relaxed) {
-        process.env_remove("RUST_LIB_BACKTRACE");
-    }
-
-    // Remove the systemd NOTIFY_SOCKET variable.
-    process.env_remove("NOTIFY_SOCKET");
-
-    // Set DISPLAY if needed.
-    let display = CHILD_DISPLAY.read().unwrap();
-    if let Some(display) = &*display {
-        process.env("DISPLAY", display);
-    } else {
-        process.env_remove("DISPLAY");
-    }
-
-    // Set configured environment.
-    let env = CHILD_ENV.read().unwrap();
-    for var in &env.0 {
-        if let Some(value) = &var.value {
-            process.env(&var.name, value);
-        } else {
-            process.env_remove(&var.name);
-        }
-    }
-    drop(env);
-
-    process
-}
-
-/// A screen recorder bento started, which it stops when asked.
-pub struct Recorder {
-    pid: u32,
-    /// Whether it ended, by itself or stopped.
-    ended: std::sync::Arc<AtomicBool>,
-}
-
-impl Recorder {
-    /// Whether it's still running.
-    pub fn running(&self) -> bool {
-        !self.ended.load(Ordering::SeqCst)
-    }
-
-    /// Asks it to stop, as Ctrl+C in a terminal would, which lets a recorder like wf-recorder
-    /// finish writing its file: it and what it started, which share its process group.
-    pub fn stop(&self) {
-        if self.running() {
-            let pid = i32::try_from(self.pid).unwrap_or(0);
-            if pid > 0 {
-                unsafe { libc::kill(-pid, libc::SIGINT) };
-            }
-        }
-    }
-}
-
-/// Runs `line` with `sh` as a screen recorder: in a process group of its own, so it and what it
-/// starts can be stopped together, and kept rather than left to run on its own like other
-/// programs bento starts, so bento can stop it.
-pub fn spawn_recorder(line: &str) -> io::Result<Recorder> {
-    let mut process = prepared("sh", ["-c", line]);
-    process.process_group(0);
-    unsafe {
-        process.pre_exec(|| {
-            crate::utils::signals::unblock_all()?;
-            restore_nofile_rlimit();
-            Ok(())
-        })
-    };
-    let mut child = process.spawn()?;
-    let ended = std::sync::Arc::new(AtomicBool::new(false));
-    let recorder = Recorder {
-        pid: child.id(),
-        ended: ended.clone(),
-    };
-    thread::Builder::new()
-        .name("Screen Recorder".to_owned())
-        .spawn(move || {
-            let _ = child.wait();
-            ended.store(true, Ordering::SeqCst);
-        })?;
-    Ok(recorder)
 }
 
 #[cfg(not(feature = "systemd"))]

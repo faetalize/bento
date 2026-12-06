@@ -130,7 +130,7 @@ pub fn native_actions() -> Vec<Declaration> {
         ),
         action(
             "toggle-screen-recording",
-            "Start or stop recording the screen with the screen recorder set on System.",
+            "Run the screen recording command set on System, which starts or stops a recording.",
             vec![],
         ),
         action(
