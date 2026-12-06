@@ -54,6 +54,14 @@ function dragEnd(h, id, dropped = true) {
 /** How window `id`'s node is drawn moved and scaled. */
 const transformOf = (h, id) => h.tree().node(`w${id}`).props.transform ?? { scale: 1, x: 0, y: 0 };
 
+/** The id of the interactive box drawn at `r` on the active workspace, like Snap Assist's panel. */
+const boxAt = (h, r) =>
+    h.tree().order().find((id) => {
+        const { kind, props } = h.tree().node(id);
+        const at = JSON.stringify(props.rect) === JSON.stringify(r);
+        return kind === "box" && props.interactive && at;
+    });
+
 /** The boxes drawn on the active workspace, as their props. */
 function boxes(h) {
     const tree = h.tree();
@@ -189,6 +197,101 @@ test("a window dragged away from its zone or maximized gets its own size back", 
     // A free window stays where it's dropped.
     h.drag(a, ws, [{ x: 300, y: 100 }]);
     assert.deepEqual(h.rect(a), rect(290, 90, 640, 400));
+});
+
+test("a maximized window stays maximized when its app asks to leave fullscreen", async () => {
+    const h = await load({ settings: { "snap-assist": false } });
+    const a = h.open({ size: SIZE });
+    h.requestMode(a, "maximized");
+    assert.deepEqual(h.rect(a), rect(0, 0, 1280, 720));
+
+    // GTK asks to leave fullscreen as it starts a move by the title bar.
+    h.requestMode(a, "normal", { fullscreen: false });
+    assert.equal(h.mode(a), "maximized");
+    assert.deepEqual(h.rect(a), rect(0, 0, 1280, 720));
+    h.send({ type: "dragstart", id: a, offset: { x: 1100, y: 20 }, pointer: { x: 1100, y: 20 } });
+    assert.equal(h.mode(a), "normal");
+    assert.deepEqual(h.rect(a), rect(550, 9, 640, 400));
+    h.send({ type: "dragend", id: a, dropped: false });
+
+    // Leaving maximized when it's fullscreen changes nothing either.
+    h.requestMode(a, "fullscreen");
+    h.requestMode(a, "normal", { maximized: false });
+    assert.equal(h.mode(a), "fullscreen");
+    h.requestMode(a, "normal", { fullscreen: false });
+    assert.equal(h.mode(a), "normal");
+});
+
+test("a fullscreen window stays fullscreen when maximized, and leaves to maximized", async () => {
+    const h = await load({ settings: { "snap-assist": false } });
+    const a = h.open({ size: SIZE });
+    h.requestMode(a, "maximized");
+    h.requestMode(a, "fullscreen");
+    assert.equal(h.mode(a), "fullscreen");
+    // Toggling maximized under fullscreen is remembered, and the same each time.
+    h.requestMode(a, "normal", { maximized: false });
+    assert.equal(h.mode(a), "fullscreen");
+    h.requestMode(a, "maximized", { maximized: true });
+    assert.equal(h.mode(a), "fullscreen");
+    // bento asks for "normal" as it leaves fullscreen, but the window was maximized.
+    h.requestMode(a, "normal", { fullscreen: false });
+    assert.equal(h.mode(a), "maximized");
+    assert.deepEqual(h.rect(a), rect(0, 0, 1280, 720));
+
+    // Not maximized under it, it goes back to its place.
+    h.requestMode(a, "normal", { maximized: false });
+    h.requestMode(a, "fullscreen");
+    h.requestMode(a, "normal", { fullscreen: false });
+    assert.equal(h.mode(a), "normal");
+    assert.deepEqual(h.rect(a), CENTRED);
+});
+
+test("a window that left fullscreen itself as its drag began stays under the pointer", async () => {
+    const h = await load({ settings: { "snap-assist": false } });
+    const a = h.open({ size: SIZE });
+    h.requestMode(a, "fullscreen");
+    h.settleSizes();
+    assert.deepEqual(h.rect(a), rect(0, 0, 1280, 720));
+
+    // The app leaves fullscreen as it asks for the move, so the window is free when the drag
+    // begins, but still drawn fullscreen: it's held near the right of the screen.
+    h.windows.get(a).lagging = true;
+    h.requestMode(a, "normal");
+    assert.equal(h.mode(a), "normal");
+    h.send({ type: "dragstart", id: a, offset: { x: 1100, y: 20 }, pointer: { x: 1100, y: 20 } });
+    // It's held at the same spot on it in proportion, not 1100 px to the right of it.
+    assert.deepEqual(h.rect(a), rect(550, 9, 640, 400));
+    const workspace = h.activeWorkspace().id;
+    h.send({ type: "dragmove", id: a, workspace, pointer: { x: 900, y: 300 } });
+    assert.deepEqual(h.rect(a), rect(350, 289, 640, 400));
+    h.send({ type: "dragend", id: a, dropped: true });
+    assert.deepEqual(h.rect(a), rect(350, 289, 640, 400));
+});
+
+test("a window restored by a drag stays under the pointer, wherever it's held", async () => {
+    const h = await load({ settings: { "snap-assist": false } });
+    const a = h.open({ size: SIZE });
+    h.requestMode(a, "maximized");
+    // Held off its bottom right, like on a window still drawn where it was a moment ago: as far
+    // off the restored window, not pulled onto it.
+    h.send({ type: "dragstart", id: a, offset: { x: 1400, y: 800 }, pointer: { x: 1270, y: 700 } });
+    assert.deepEqual(h.rect(a), rect(510, 220, 640, 400));
+    h.send({ type: "dragend", id: a, dropped: false });
+
+    // A free window is held where bento says, even off it.
+    const b = h.open({ size: SIZE });
+    const at = h.rect(b);
+    const held = { x: at.x - 50, y: at.y + 10 };
+    h.send({ type: "dragstart", id: b, offset: { x: -50, y: 10 }, pointer: held });
+    assert.deepEqual(h.rect(b), at);
+    h.send({ type: "dragend", id: b, dropped: false });
+
+    // And one that hasn't answered its size yet doesn't jump onto the pointer either.
+    h.windows.get(b).lagging = true;
+    h.windows.get(b).size = { w: 800, h: 500 };
+    h.send({ type: "dragstart", id: b, offset: { x: -50, y: 10 }, pointer: held });
+    assert.deepEqual(h.rect(b), rect(at.x, at.y + 2, 640, 400));
+    h.send({ type: "dragend", id: b, dropped: false });
 });
 
 test("snapping by a drop keeps the place it had, which the keyboard restores", async () => {
@@ -628,6 +731,42 @@ test("Snap Assist follows a drop, with the pointer, and can be turned off", asyn
     off.open({ size: SIZE });
     off.action("snap-left");
     assert.equal(showing(off), null);
+});
+
+test("a click on the space Snap Assist offers windows for dismisses it", async () => {
+    const h = await load();
+    const a = h.open({ size: SIZE });
+    const b = h.open({ size: SIZE });
+    const ws = h.activeWorkspace().id;
+
+    // After a drop, the keyboard stays with the apps, so a click is the only way out.
+    h.drag(b, ws, [{ x: 1275, y: 360 }]);
+    assert.deepEqual(showing(h).windows, [a]);
+    // A click just beside a card is a near miss, which does nothing.
+    const card = h.tree().node(parentOf(h, a)).props.rect;
+    const around = { x: card.x - 6, y: card.y - 6, w: card.w + 12, h: card.h + 12 };
+    assert.notEqual(boxAt(h, around), undefined);
+    h.pointer(boxAt(h, around), "click");
+    assert.deepEqual(showing(h).windows, [a]);
+    assert.notEqual(boxAt(h, LEFT), undefined);
+    h.pointer(boxAt(h, LEFT), "click");
+    assert.equal(showing(h), null);
+    // The space stays empty, and the window that was offered is back where it was.
+    assert.deepEqual(h.rect(a), CENTRED);
+    assert.equal(parentOf(h, a), "r1");
+    assert.deepEqual(transformOf(h, a), { scale: 1, x: 0, y: 0 });
+
+    // From the keyboard, it gives the keyboard back too.
+    const k = await load();
+    const c = k.open({ size: SIZE });
+    k.open({ size: SIZE });
+    k.action("snap-left");
+    assert.deepEqual(showing(k).windows, [c]);
+    assert.equal(k.keyboard.grabbed, true);
+    k.pointer(boxAt(k, RIGHT), "click");
+    assert.equal(showing(k), null);
+    assert.equal(k.keyboard.grabbed, false);
+    assert.deepEqual(k.rect(c), CENTRED);
 });
 
 test("show-layouts snaps the focused window into a zone, then offers the rest", async () => {
