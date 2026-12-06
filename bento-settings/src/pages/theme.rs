@@ -1,13 +1,25 @@
 //! Light or dark style and the accent color, from GNOME's interface settings. libadwaita apps
-//! follow these through the settings portal, so they apply to every app right away.
+//! follow these through the settings portal, so they apply to every app right away. Under them,
+//! the way to the Blur & Glass page, which is how bento's own surfaces look.
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use adw::prelude::*;
 use gtk::gio;
 
-use crate::page::PageContext;
+use crate::model::Setting;
+use crate::page::{setting_row, PageContext};
+
+static BLUR: LazyLock<Setting> = LazyLock::new(|| {
+    Setting::page("Blur & Glass", "blur").keywords(&[
+        "frosted",
+        "transparency",
+        "translucency",
+        "background effect",
+    ])
+});
 
 const SCHEMA: &str = "org.gnome.desktop.interface";
 
@@ -31,18 +43,16 @@ const ACCENTS: &[(&str, &str)] = &[
 
 pub fn build(ctx: &PageContext) -> gtk::Widget {
     let group = adw::PreferencesGroup::new();
-    // Without the schema there's nothing to change; the group stays empty and out of the way.
-    let Some((settings, schema)) = interface_settings() else {
-        group.set_visible(false);
-        return group.upcast();
-    };
-
-    if schema.has_key("color-scheme") {
-        group.add(&style_row(ctx, &settings));
+    // Without the schema, the style and the accent have nothing to change and are left out.
+    if let Some((settings, schema)) = interface_settings() {
+        if schema.has_key("color-scheme") {
+            group.add(&style_row(ctx, &settings));
+        }
+        if schema.has_key("accent-color") {
+            group.add(&accent_row(ctx, &settings));
+        }
     }
-    if schema.has_key("accent-color") {
-        group.add(&accent_row(ctx, &settings));
-    }
+    group.add(&setting_row(&BLUR, ctx));
     group.upcast()
 }
 

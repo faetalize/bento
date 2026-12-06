@@ -15,6 +15,17 @@ pub fn category() -> Category {
                     "appearance.accent",
                     "Accent Color",
                     &["highlight", "color", "theme"],
+                )
+                .search_item(
+                    "page:blur",
+                    "Blur & Glass",
+                    &[
+                        "frosted",
+                        "transparency",
+                        "translucency",
+                        "background effect",
+                        "blur",
+                    ],
                 ),
         )
         .group(
@@ -29,14 +40,6 @@ pub fn category() -> Category {
                     "Background Color",
                     &["wallpaper", "workspace", "backdrop", "color"],
                 ),
-        )
-        .group(
-            Group::untitled().setting(Setting::page("Blur & Glass", "blur").keywords(&[
-                "frosted",
-                "transparency",
-                "translucency",
-                "background effect",
-            ])),
         )
         .group(
             Group::new("Cursor")
