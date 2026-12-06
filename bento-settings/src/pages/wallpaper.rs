@@ -103,14 +103,21 @@ pub fn build(ctx: &PageContext) -> gtk::Widget {
     }
 
     let show = {
-        let ctx = ctx.clone();
+        let (ctx, group) = (ctx.clone(), group.clone());
         move || {
             // A pick still on its way to the config shouldn't flicker back.
             if ctx.store.is_pending(KEY) {
                 return;
             }
             let current = current(&ctx.store);
-            background.set_visible(current.is_none());
+            // Search finds the group while the row is hidden.
+            let shown = background_shown(current.as_deref());
+            background.set_visible(shown);
+            if !shown {
+                ctx.anchor(BACKGROUND.path, &group);
+            } else if let Some(row) = background.row_at_index(0) {
+                ctx.anchor(BACKGROUND.path, &row);
+            }
             preview.show(current.as_deref());
             mark(&tiles.borrow(), current.as_deref());
         }
@@ -128,6 +135,20 @@ pub(super) fn current(store: &Store) -> Option<PathBuf> {
         Some(rest) => glib::home_dir().join(rest),
         None => PathBuf::from(path),
     })
+}
+
+/// Whether the background color shows, with `current` the wallpaper the config names: wherever
+/// no wallpaper is drawn, which is when none is set, or the one set isn't a file that's there of
+/// a kind bento decodes.
+fn background_shown(current: Option<&Path>) -> bool {
+    let drawable = |path: &Path| {
+        path.is_file()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| EXTENSIONS.contains(&ext.to_lowercase().as_str()))
+    };
+    !current.is_some_and(drawable)
 }
 
 /// Where to find pictures: next to the current wallpaper, or the usual wallpaper folders.
@@ -440,5 +461,27 @@ mod ratio {
             child.set_parent(&ratio);
             ratio
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_background_color_shows_wherever_no_wallpaper_is_drawn() {
+        let dir = std::env::temp_dir().join(format!("bento-wallpaper-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let picture = dir.join("sea.png");
+        std::fs::write(&picture, b"png").unwrap();
+        let notes = dir.join("notes.txt");
+        std::fs::write(&notes, b"text").unwrap();
+        // None set, or one set that's gone or isn't a picture bento draws, leaves the color.
+        assert!(background_shown(None));
+        assert!(background_shown(Some(&dir.join("deleted.png"))));
+        assert!(background_shown(Some(&notes)));
+        // A picture covers it.
+        assert!(!background_shown(Some(&picture)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

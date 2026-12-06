@@ -975,7 +975,7 @@ Every window is the engine's, so bento's floating layer is off under it, and win
 - **Switching and minimizing.**
   `Alt+Tab` shows the workspace's windows, minimized ones included, most recently used first, and letting go of Alt picks one.
   Apps' minimize buttons and taskbars minimize windows, and so does `Mod+Down`; `Mod+Comma` minimizes every window on the workspace, or brings them back.
-  GTK apps show a minimize button only under an engine that minimizes, like this one, and only with it turned on in bento Settings, under Appearance, Title Bar Buttons.
+  GTK apps show a minimize button only under an engine that minimizes, like this one, and only with it turned on in bento Settings, under Windows, Title Bar Buttons.
 - **Options.**
   `snap-assist` and `edge-snap` in `engines/windows11.kdl` turn Snap Assist and snapping by dragging off.
 

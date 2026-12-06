@@ -253,6 +253,9 @@ pub fn setting_row_watched(
                 .action_name("win.open-page")
                 .action_target(&id.to_variant())
                 .build();
+            if let Some(subtitle) = setting.subtitle {
+                row.set_subtitle(subtitle);
+            }
             if ctx.planned.contains(id) {
                 row.add_suffix(&planned_badge());
             } else if ctx.wip.contains(id) {
@@ -267,6 +270,9 @@ pub fn setting_row_watched(
                 .use_markup(false)
                 .title(setting.title)
                 .build();
+            if let Some(subtitle) = setting.subtitle {
+                row.set_subtitle(subtitle);
+            }
             row.add_suffix(&planned_badge());
             ctx.anchor(&setting.anchor(), &row);
             return row.upcast();
@@ -412,10 +418,13 @@ pub fn setting_row_watched(
             (row.upcast(), Box::new(show))
         }
     };
+    // Plain text, which an `&` would break as markup.
     if let Some(subtitle) = setting.subtitle {
         if let Some(row) = row.downcast_ref::<adw::ActionRow>() {
+            row.set_use_markup(false);
             row.set_subtitle(subtitle);
         } else if let Some(row) = row.downcast_ref::<adw::ExpanderRow>() {
+            row.set_use_markup(false);
             row.set_subtitle(subtitle);
         }
     }

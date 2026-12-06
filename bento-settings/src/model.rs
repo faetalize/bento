@@ -448,12 +448,18 @@ impl Setting {
         self
     }
 
-    /// Puts settings under this switch, shown when it's on.
+    /// A line under its title that says what it's for. A text setting's row can't show one: it's
+    /// an entry, whose title is its placeholder.
     pub fn subtitle(mut self, subtitle: &'static str) -> Self {
+        assert!(
+            !matches!(self.control, Control::Text { .. }),
+            "a text setting's row can't show a subtitle"
+        );
         self.subtitle = Some(subtitle);
         self
     }
 
+    /// Puts settings under this switch, shown when it's on.
     pub fn expands(mut self, children: Vec<Setting>) -> Self {
         assert!(
             matches!(self.control, Control::Switch { .. }),

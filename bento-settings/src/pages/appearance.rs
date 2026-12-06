@@ -38,7 +38,14 @@ pub fn category() -> Category {
                 .search_item(
                     "layout.background-color",
                     "Background Color",
-                    &["wallpaper", "workspace", "backdrop", "color"],
+                    &[
+                        "wallpaper",
+                        "workspace",
+                        "backdrop",
+                        "color",
+                        "layout",
+                        "background-color",
+                    ],
                 ),
         )
         .group(
