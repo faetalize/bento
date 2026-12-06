@@ -122,6 +122,7 @@ pub fn category() -> Category {
             Group::untitled().setting(
                 Setting::switch("App Title Bars", "prefer-no-csd", |c| c.prefer_no_csd)
                     .inverted()
+                    .subtitle("Enable if you prefer CSD, disable if you want SSD")
                     .keywords(&[
                         "csd",
                         "client-side decorations",
