@@ -2222,7 +2222,31 @@ impl State {
 
         self.backend.on_output_config_changed(&mut self.niri);
 
+        // The pointer keeps its place on the monitor it's on as the monitors move, rather than
+        // its place in the space they're all in, where another monitor, or none, may be now.
+        let pointer = self.niri.seat.get_pointer().unwrap().current_location();
+        let held = self
+            .niri
+            .global_space
+            .output_under(pointer)
+            .next()
+            .cloned()
+            .and_then(|output| {
+                let geo = self.niri.global_space.output_geometry(&output)?;
+                let at = pointer - geo.loc.to_f64();
+                let size = geo.size.to_f64();
+                Some((output, at.x / size.w, at.y / size.h))
+            });
         self.niri.reposition_outputs(None);
+        if let Some((output, x, y)) = held {
+            if let Some(geo) = self.niri.global_space.output_geometry(&output) {
+                let size = geo.size.to_f64();
+                let location = geo.loc.to_f64() + Point::from((x * size.w, y * size.h));
+                if location != pointer {
+                    self.move_cursor(location);
+                }
+            }
+        }
 
         if let Some(touch) = self.niri.seat.get_touch() {
             touch.cancel(self);

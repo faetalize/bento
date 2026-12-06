@@ -274,3 +274,18 @@ fn the_pointer_comes_along_with_the_focus_unless_its_kept() {
     assert_eq!(active(&mut f), f.niri_output(2));
     assert!(pointer(&mut f).x < 1920.);
 }
+
+#[test]
+fn the_pointer_stays_on_its_monitor_as_the_monitors_move() {
+    let (mut f, id) = set_up();
+    point_at(&mut f, id, 2);
+    assert_eq!(pointer(&mut f), Point::from((1920. + 640., 300.)));
+    // Monitor 2 goes from the right of monitor 1 to its left.
+    let moved =
+        Config::parse_mem("output \"headless-2\" {\n    position x=-1280 y=0\n}\n").unwrap();
+    f.niri().config.borrow_mut().outputs = moved.outputs;
+    f.niri_state().reload_output_config();
+    f.double_roundtrip(id);
+    // The pointer is still in the middle of monitor 2, wherever that is now.
+    assert_eq!(pointer(&mut f), Point::from((-640., 300.)));
+}
