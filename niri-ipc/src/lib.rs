@@ -61,22 +61,28 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(short, long))]
         delay_ms: Option<u16>,
     },
-    /// Open the screenshot UI.
+    /// Take a screenshot with the screenshot tool, `screenshot-tool` in the config, or waytator
+    /// where that's unset and it's installed. With neither, it opens Settings to set one.
     Screenshot {
-        ///  Whether to show the mouse pointer by default in the screenshot UI.
+        /// Deprecated: whether bento's own screenshot screen shows the pointer at first. The
+        /// screenshot tool decides that itself.
         #[serde(default = "default_true")]
         #[cfg_attr(feature = "clap", arg(short = 'p', long, action = clap::ArgAction::Set, default_value_t = true))]
         show_pointer: bool,
 
-        /// Path to save the screenshot to.
+        /// Deprecated: a path opens bento's own screenshot screen, which saves the screenshot
+        /// there, rather than running the screenshot tool.
         ///
         /// The path must be absolute, otherwise an error is returned.
-        ///
-        /// If `None`, the screenshot is saved according to the `screenshot-path` config setting.
         #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set))]
         path: Option<String>,
     },
-    /// Screenshot the focused screen.
+    /// Run the screen recorder, `screen-recorder` in the config, or waytator where that's unset
+    /// and it's installed, which starts a recording or stops the one going. With neither, it opens
+    /// Settings to set one.
+    ToggleScreenRecording {},
+    /// Deprecated: screenshot the focused screen with bento's own screenshot code. Use a
+    /// screenshot tool, which `screenshot` runs.
     ScreenshotScreen {
         /// Write the screenshot to disk in addition to putting it in your clipboard.
         ///
@@ -98,8 +104,12 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set))]
         path: Option<String>,
     },
-    /// Screenshot a window.
-    #[cfg_attr(feature = "clap", clap(about = "Screenshot the focused window"))]
+    /// Deprecated: screenshot a window with bento's own screenshot code. Use a screenshot tool,
+    /// which `screenshot` runs.
+    #[cfg_attr(
+        feature = "clap",
+        clap(about = "Screenshot the focused window (deprecated)")
+    )]
     ScreenshotWindow {
         /// Id of the window to screenshot.
         ///

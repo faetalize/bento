@@ -301,6 +301,13 @@ fn collect_actions<'a>(config: &Config, binds: &'a [Bind]) -> Vec<&'a Action> {
     {
         actions.push(action);
     }
+    if let Some(action) = binds
+        .iter()
+        .flat_map(bind_actions)
+        .find(|action| matches!(action, Action::ToggleScreenRecording))
+    {
+        actions.push(action);
+    }
 
     // Add actions with a custom hotkey-overlay-title.
     for bind in binds {
@@ -540,6 +547,7 @@ fn action_name(action: &Action, descriptions: &ActionDescriptions) -> String {
         }
         Action::ToggleOverview => String::from("Open the Overview"),
         Action::Screenshot(_, _) => String::from("Take a Screenshot"),
+        Action::ToggleScreenRecording => String::from("Record the Screen"),
         Action::Spawn(args) => format!(
             "Spawn <span face='monospace' bgcolor='#000000'>{}</span>",
             args.first().unwrap_or(&String::new())

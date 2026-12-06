@@ -113,6 +113,7 @@ The rest are optional: without one, what it's for is left out.
 | power-profiles-daemon | The power mode |
 | `ddcutil` | Monitors' brightness, over DDC/CI, in the control center, Settings → Displays and with the brightness keys |
 | [`fd`](https://github.com/sharkdp/fd) | Finding files in the launcher and the start menu |
+| [waytator](https://github.com/faetalize/waytator) | Screenshots and screen recordings, where no screenshot tool or screen recorder is set |
 | A file manager with `org.freedesktop.FileManager1`, like Files | Showing a file in its folder |
 | AccountsService | The account's name and picture in the settings app and the start menu, which has the system's name and `~/.face` without it |
 | gnome-keyring or oo7-portal | The secrets portal |
@@ -224,6 +225,21 @@ binds {
 The volume, brightness and media keys run bento's own actions, `volume-up`, `volume-down`, `toggle-mute`, `toggle-mic-mute`, `brightness-up`, `brightness-down`, `media-play-pause`, `media-next`, `media-previous` and `media-stop`, which need nothing else installed; their default binds work on the lock screen too, and `allow-when-locked=true` does the same for a bind of your own: `Mod+P allow-when-locked=true { media-play-pause; }`.
 The brightness keys change the focused monitor, or the laptop's panel where that monitor can't be set, and the media keys work the player that's playing, or the first, as the control center shows it.
 A volume or brightness key goes 5% at a time, and `step=10` changes it: `XF86AudioRaiseVolume { volume-up step=10; }`.
+
+### Screenshots and recordings
+
+Your own tools take screenshots and record the screen: `screenshot`, on <kbd>Print</kbd>, runs the screenshot command, and `toggle-screen-recording`, on <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Alt</kbd><kbd>R</kbd>, runs the screen recording command. The control center's buttons run the same. Settings → System → Capture sets them, as commands run with `sh`.
+bento only runs the recording command, on every press: the command starts a recording, or stops the one going. waytator does that when it's run again; for a recorder that doesn't, a line can:
+
+```kdl
+screenshot-tool "flameshot gui"
+screen-recorder "pkill -INT -x wf-recorder || wf-recorder -f ~/Videos/recording.mp4"
+```
+
+Where one isn't set, [waytator](https://github.com/faetalize/waytator) does it if it's installed, as `waytator --screenshot` and `waytator --record`; with neither, the key opens Settings → System to set one.
+
+bento's own screenshot code is deprecated: `screenshot-screen`, `screenshot-window`, and `screenshot` with a `path`, which opens bento's own screenshot screen, still work, and say so in the log. bento's default binds don't use them, so <kbd>Ctrl</kbd><kbd>Print</kbd> and <kbd>Alt</kbd><kbd>Print</kbd> are unbound unless your config binds them.
+The control center's `screenshot-command` and `record-command` in the shell's settings file are deprecated too: bento moves them to `screenshot-tool` and `screen-recorder` in the config as it starts, where the config has none, and takes them and the control center's capture notifications out of the shell's file.
 
 The engine's binds are changed in its own file the same way, see [Layout engines](#layout-engines).
 A chord binds of different owners claim goes to the shell's, then the engine's, then bento's, since those are only there while they run; `bento validate` and Settings say which chords are taken.
@@ -470,16 +486,7 @@ Combine, after the chips, makes one output out of several, to play on two pairs 
 
 Each output has an equalizer of its own, behind the faders button on its card: ten bands an octave apart, up to 12 dB up or down, and presets. While it's on, what plays on the output goes through it, and the output's volume is the equalizer's, so the volume keys and the page agree. Equalizers are kept in `~/.local/state/bento/equalizers.json`.
 
-The screenshot button takes bento's own screenshot unless a command is set, and the screen record button runs the command set for it. Each runs with `sh`, and a notification shows once it's done if it has a title. They're the control center's settings, which Settings → Shell sets while the shell has the control center, kept in the shell's settings:
-
-```kdl
-control-center {
-    screenshot-command "grim -g \"$(slurp)\" - | swappy -f -"
-    screenshot-notification "Screenshot taken"
-    screenshot-notification-body "It's in Pictures."
-    record-command "wf-recorder -f ~/Videos/recording.mp4"
-}
-```
+The screenshot and screen record buttons run `screenshot` and `toggle-screen-recording`, the screenshot tool and the screen recorder, see [Screenshots and recordings](#screenshots-and-recordings).
 
 The right island has three parts, with a faint line between each: the tray, quick things like the sound output switcher and the clipboard's button, and the status that opens the control center.
 

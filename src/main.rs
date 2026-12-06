@@ -198,7 +198,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         warn!("{err:?}");
         Config::load_default()
     });
-    let config_includes = config_load_result.includes;
+    let mut config_includes = config_load_result.includes;
+
+    // The control center's deprecated capture commands move to the config, once.
+    if let (false, ConfigPath::Regular { user_path, .. }, Some(shell_file)) = (
+        config_errored,
+        &config_path,
+        config.shell_settings_file.clone(),
+    ) {
+        match niri::capture::move_capture_settings(&config, user_path, &shell_file) {
+            Ok(true) => {
+                info!("moved the control center's capture commands to the config");
+                let reloaded = config_path.load();
+                match reloaded.config {
+                    Ok(moved) => {
+                        config = moved;
+                        config_includes = reloaded.includes;
+                    }
+                    Err(err) => warn!("{err:?}"),
+                }
+            }
+            Ok(false) => (),
+            Err(err) => warn!("error moving the control center's capture commands: {err:?}"),
+        }
+    }
 
     let spawn_at_startup = mem::take(&mut config.spawn_at_startup);
     let spawn_sh_at_startup = mem::take(&mut config.spawn_sh_at_startup);

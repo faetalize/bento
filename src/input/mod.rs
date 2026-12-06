@@ -1094,6 +1094,7 @@ impl State {
                 });
             }
             Action::ScreenshotScreen(write_to_disk, show_pointer, path) => {
+                deprecated_capture("screenshot-screen");
                 let active = self.niri.layout.active_output().cloned();
                 if let Some(active) = active {
                     self.backend.with_primary_renderer(|renderer| {
@@ -1127,11 +1128,17 @@ impl State {
                 self.niri.screenshot_ui.toggle_pointer();
                 self.niri.queue_redraw_all();
             }
-            Action::Screenshot(show_cursor, path) => {
-                self.open_screenshot_ui(show_cursor, path);
+            // A path is a script asking for bento's own screenshot screen, which is deprecated.
+            Action::Screenshot(show_cursor, Some(path)) => {
+                deprecated_capture("screenshot with a path");
+                self.open_screenshot_ui(show_cursor, Some(path));
                 self.niri.cancel_mru();
             }
+            // The window switcher stays open, for the tool to take it.
+            Action::Screenshot(_, None) => self.take_screenshot(),
+            Action::ToggleScreenRecording => self.toggle_screen_recording(),
             Action::ScreenshotWindow(write_to_disk, show_pointer, path) => {
+                deprecated_capture("screenshot-window");
                 let focus = self.niri.layout.focus_with_output();
                 if let Some((mapped, output)) = focus {
                     self.backend.with_primary_renderer(|renderer| {
@@ -4841,6 +4848,19 @@ fn should_reset_pointer_inactivity_timer<I: InputBackend>(event: &InputEvent<I>)
     )
 }
 
+/// Says once that bento's own screenshot code, which `what` ran, is deprecated.
+fn deprecated_capture(what: &str) {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap();
+    if !said.iter().any(|s| s == what) {
+        said.push(what.to_owned());
+        warn!(
+            "{what} uses bento's own screenshot code, which is deprecated: set a screenshot tool \
+             on System in bento Settings, which `screenshot` runs"
+        );
+    }
+}
+
 /// A step of the brightness or the volume, as a fraction, from a bind's `step` in percent.
 fn step_of(step: Option<u8>) -> f64 {
     f64::from(step.unwrap_or(5)) / 100.
@@ -5530,8 +5550,8 @@ mod tests {
     #[test]
     fn print_runs_over_the_shell() {
         let mod_key = ModKey::Super;
-        // A screenshot of the open control center: Print types nothing into it, Ctrl+Print is the
-        // default screen screenshot, and Alt+Print is Sys_Req.
+        // A screenshot of the open control center: Print, with modifiers or not, types nothing
+        // into it, and Alt+Print is Sys_Req.
         for (mods, key) in [
             (Modifiers::empty(), Keysym::Print),
             (Modifiers::SHIFT, Keysym::Print),

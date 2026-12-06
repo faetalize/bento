@@ -13,10 +13,6 @@ pub fn category() -> Category {
             "bar",
             "panel",
             "buttons",
-            "screenshot",
-            "screen record",
-            "recording",
-            "command",
         ])
         .group(
             Group::untitled().setting(

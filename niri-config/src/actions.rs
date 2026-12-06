@@ -121,16 +121,21 @@ pub fn native_actions() -> Vec<Declaration> {
         // Screenshots and casting.
         action(
             "screenshot",
-            "Open the screenshot screen to pick an area.",
+            "Take a screenshot with the screenshot tool set on System.",
             vec![property(
                 "show-pointer",
                 true,
-                "Whether the pointer is in the screenshot.",
+                "Deprecated: whether bento's own screenshot screen shows the pointer at first.",
             )],
         ),
         action(
+            "toggle-screen-recording",
+            "Run the screen recording command set on System, which starts or stops a recording.",
+            vec![],
+        ),
+        action(
             "screenshot-screen",
-            "Take a screenshot of the focused monitor.",
+            "Deprecated: take a screenshot of the focused monitor with bento's own code.",
             vec![
                 property("write-to-disk", true, "Whether to save it as a file too."),
                 property(
@@ -142,7 +147,7 @@ pub fn native_actions() -> Vec<Declaration> {
         ),
         action(
             "screenshot-window",
-            "Take a screenshot of the focused window.",
+            "Deprecated: take a screenshot of the focused window with bento's own code.",
             vec![
                 property("write-to-disk", true, "Whether to save it as a file too."),
                 property(

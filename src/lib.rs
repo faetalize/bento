@@ -5,6 +5,7 @@ extern crate tracing;
 pub mod a11y;
 pub mod animation;
 pub mod backend;
+pub mod capture;
 pub mod cli;
 pub mod current_monitor;
 pub mod cursor;

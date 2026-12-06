@@ -5,22 +5,42 @@ pub fn category() -> Category {
         .icon("ph-gear-six-symbolic")
         .keywords(&["general", "misc"])
         .group(
-            Group::untitled()
+            Group::new("Capture")
                 .setting(
-                    Setting::text("Screenshot Path", "screenshot-path", |c| {
-                        c.screenshot_path.0.clone().unwrap_or_default()
+                    Setting::text("Screenshot Command", "screenshot-tool", |c| {
+                        c.screenshot_tool.0.clone().unwrap_or_default()
                     })
-                    .keywords(&["screenshot", "folder", "pictures"]),
+                    .keywords(&[
+                        "screenshot",
+                        "capture",
+                        "print",
+                        "command",
+                        "flameshot",
+                    ]),
                 )
                 .setting(
-                    Setting::switch(
-                        "Config Error Notifications",
-                        "config-notification.disable-failed",
-                        |c| c.config_notification.disable_failed,
-                    )
-                    .inverted()
-                    .keywords(&["failed", "warning"]),
+                    Setting::text("Screen Recording Command", "screen-recorder", |c| {
+                        c.screen_recorder.0.clone().unwrap_or_default()
+                    })
+                    .keywords(&[
+                        "record",
+                        "recording",
+                        "screencast",
+                        "video",
+                        "command",
+                    ]),
                 ),
+        )
+        .group(
+            Group::untitled().setting(
+                Setting::switch(
+                    "Config Error Notifications",
+                    "config-notification.disable-failed",
+                    |c| c.config_notification.disable_failed,
+                )
+                .inverted()
+                .keywords(&["failed", "warning"]),
+            ),
         )
         .group(Group::untitled().setting(Setting::page("Environment Variables", "environment")))
         .subpage(super::environment::category())

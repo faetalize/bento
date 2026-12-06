@@ -277,6 +277,7 @@ pub enum Action {
         // Path; not settable from knuffel
         Option<String>,
     ),
+    ToggleScreenRecording,
     ScreenshotWindow(
         #[knuffel(property(name = "write-to-disk"), default = true)] bool,
         #[knuffel(property(name = "show-pointer"), default = false)] bool,
@@ -506,6 +507,7 @@ impl From<niri_ipc::Action> for Action {
             niri_ipc::Action::Screenshot { show_pointer, path } => {
                 Self::Screenshot(show_pointer, path)
             }
+            niri_ipc::Action::ToggleScreenRecording {} => Self::ToggleScreenRecording,
             niri_ipc::Action::ScreenshotScreen {
                 write_to_disk,
                 show_pointer,
