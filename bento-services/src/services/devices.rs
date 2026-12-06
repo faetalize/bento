@@ -547,7 +547,7 @@ impl DeviceService {
         let Some(mainloop) = &self.mainloop else {
             return;
         };
-        let Some(mut context) = Context::new(mainloop, "bento-shell devices") else {
+        let Some(mut context) = Context::new(mainloop, "bento-services devices") else {
             return;
         };
         // The callbacks run while PulseAudio dispatches, sometimes from inside a call on the

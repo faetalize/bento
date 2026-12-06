@@ -237,7 +237,7 @@ impl ClipboardService {
                 this.changed();
             }
             Err(err) => {
-                eprintln!("bento-shell --data: no clipboard: {err}");
+                eprintln!("bento-services: no clipboard: {err}");
                 (this.on_change)(false, &VecDeque::new());
             }
         }
@@ -295,7 +295,7 @@ impl ClipboardService {
                         if io.kind() == std::io::ErrorKind::WouldBlock
                 );
                 if !would_block {
-                    eprintln!("bento-shell --data: the clipboard's connection went: {err}");
+                    eprintln!("bento-services: the clipboard's connection went: {err}");
                     *inner = None;
                     return false;
                 }

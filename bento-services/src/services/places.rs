@@ -89,7 +89,7 @@ impl Places {
                 });
                 *this.monitor.borrow_mut() = Some(monitor);
             }
-            Err(err) => eprintln!("bento-shell --data: can't watch the files opened lately: {err}"),
+            Err(err) => eprintln!("bento-services: can't watch the files opened lately: {err}"),
         }
         this.read_recent();
         this

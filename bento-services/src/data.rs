@@ -1,13 +1,13 @@
-//! `bento-shell --data`: the shell's data, for bento's own shell, without a window, and what
-//! bento's own actions do, like a laptop's brightness keys.
+//! What `bento-services` says and does: the data behind bento's own shell, and what bento's own
+//! actions do, like a laptop's brightness keys.
 //!
 //! bento starts it and reads what it says from its stdout, a JSON object per line: the speaker's
 //! volume, the sound devices, the displays' brightness, the light or dark style, the weather, the
 //! network, the battery, notifications, the clipboard's history, the tray's items and whether files
 //! can be found, each as it changes, and the files it's asked to find. Pictures, like a
 //! notification's image or a tray icon an app draws itself, are written as PNG files under
-//! `$XDG_RUNTIME_DIR/bento-shell` and named by their path. It takes commands on its stdin, a JSON
-//! object per line, like `{ "cmd": "volume", "value": 0.5 }`.
+//! `$XDG_RUNTIME_DIR/bento-services` and named by their path. It takes commands on its stdin, a
+//! JSON object per line, like `{ "cmd": "volume", "value": 0.5 }`.
 //!
 //! Without bento's own shell, bento starts it with `--no-shell`, and it does only what bento's
 //! actions need: the brightness, the sound devices and what plays. It says only what those
@@ -94,7 +94,7 @@ fn run_command(id: Value, command: &str) {
     let process = match gio::Subprocess::newv(&args, flags) {
         Ok(process) => process,
         Err(err) => {
-            eprintln!("bento-shell --data: couldn't run {command:?}: {err}");
+            eprintln!("bento-services: couldn't run {command:?}: {err}");
             say(&json!({ "type": "ran", "id": id, "code": -1 }));
             return;
         }
@@ -136,7 +136,7 @@ fn notify(summary: String, body: String, icon: String, transient: bool) {
             )
             .await;
         if let Err(err) = reply {
-            eprintln!("bento-shell --data: couldn't show a notification: {err}");
+            eprintln!("bento-services: couldn't show a notification: {err}");
         }
     });
 }
@@ -155,7 +155,7 @@ fn pictures() -> PathBuf {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("bento-shell");
+        .join("bento-services");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
@@ -588,7 +588,7 @@ pub fn run() -> glib::ExitCode {
                 "power-off" => power::power_off(),
                 other => {
                     if !action_command(&command, &devices, &brightness, &media) {
-                        eprintln!("bento-shell --data: no command {other:?}");
+                        eprintln!("bento-services: no command {other:?}");
                     }
                 }
             }
@@ -613,7 +613,7 @@ pub fn run_no_shell() -> glib::ExitCode {
         while let Ok(command) = receiver.recv().await {
             if !action_command(&command, &devices, &brightness, &media) {
                 let other = command["cmd"].as_str().unwrap_or_default();
-                eprintln!("bento-shell --data --no-shell: no command {other:?}");
+                eprintln!("bento-services --no-shell: no command {other:?}");
             }
         }
     });

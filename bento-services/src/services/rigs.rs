@@ -67,7 +67,7 @@ pub struct Rigs {
 impl Rigs {
     pub fn new() -> Rc<Self> {
         Self::with(
-            glib::user_runtime_dir().join("bento-shell"),
+            glib::user_runtime_dir().join("bento-services"),
             "pipewire",
             RETRY,
         )
@@ -157,7 +157,7 @@ impl Rigs {
             });
         }
         let Ok(child) = command.spawn() else {
-            eprintln!("bento-shell --data: couldn't run pipewire for {id}");
+            eprintln!("bento-services: couldn't run pipewire for {id}");
             return;
         };
         let pid = glib::Pid(child.id() as i32);
@@ -177,7 +177,7 @@ impl Rigs {
             }
             // glib has reaped it already.
             this.running.borrow_mut().remove(&id);
-            eprintln!("bento-shell --data: pipewire for {id} ended; starting it again");
+            eprintln!("bento-services: pipewire for {id} ended; starting it again");
             let weak = Rc::downgrade(&this);
             let id = id.clone();
             glib::timeout_add_local_once(this.retry, move || {

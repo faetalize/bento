@@ -249,14 +249,17 @@ layout {
 // which may be more convenient to use.
 // See the binds section below for more spawn examples.
 
-// The shell: the bar, the launcher and notifications around the workspaces. bento starts it with
-// a private connection of its own, and starts it again if it exits.
-shell "bento-shell" {
-    // Draw bento's own shell, which is experimental, alongside the program.
-    // built-in
+// The shell: the bar, the launcher and notifications around the workspaces, which bento draws
+// itself, fed by the bento-services program.
+shell {
+    built-in
     // Which of bento's shells it draws, "unix" or "windows", or a path to a shell of your own.
     // script "unix"
 }
+
+// Or a shell program, which bento starts with a private connection of its own, and starts again
+// if it exits:
+// shell "my-shell"
 
 // To run a shell command (with variables, pipes, etc.), use spawn-sh-at-startup:
 // spawn-sh-at-startup "qs -c ~/source/qs/MyAwesomeShell"

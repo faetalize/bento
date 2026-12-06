@@ -51,7 +51,7 @@ Next, get latest stable Rust: https://rustup.rs/
 
 Then, build bento with `cargo build --release`.
 For the settings app, also install libadwaita (`libadwaita-1-dev` on Ubuntu, `libadwaita-devel` on Fedora) and build it with `cargo build --release -p bento-settings`.
-For the shell, also install gtk4-layer-shell and PulseAudio's client library (`libgtk4-layer-shell-dev` and `libpulse-dev` on Ubuntu, `gtk4-layer-shell-devel` and `pulseaudio-libs-devel` on Fedora) and build it with `cargo build --release -p bento-shell`.
+For bento-services, the program behind the shell, also install GTK 4, libsoup 3 and PulseAudio's client library (`libgtk-4-dev`, `libsoup-3.0-dev` and `libpulse-dev` on Ubuntu, `gtk4-devel`, `libsoup3-devel` and `pulseaudio-libs-devel` on Fedora) and build it with `cargo build --release -p bento-services`.
 
 Check Cargo.toml for a list of build features.
 For example, you can replace systemd integration with dinit integration using `cargo build --release --no-default-features --features dinit,dbus,xdp-gnome-screencast`.
@@ -80,7 +80,7 @@ These may vary depending on your distribution.
 | `resources/dinit/bento` (dinit) | `/etc/dinit.d/user/` |
 | `resources/dinit/bento.target` (dinit) | `/etc/dinit.d/user/` |
 | `target/release/bento-settings` (settings app) | `/usr/local/bin/` |
-| `target/release/bento-shell` (shell) | `/usr/local/bin/` |
+| `target/release/bento-services` (shell's services) | `/usr/local/bin/` |
 | `resources/io.github.faetalize.bento.Settings.desktop` (settings app) | `/usr/local/share/applications/` |
 
 Doing this will make bento appear in GDM and other display managers.
@@ -94,7 +94,7 @@ The portal drop-in keeps xdg-desktop-portal from starting between sessions, when
 Besides what it's built with, bento needs these to run:
 
 - A Vulkan driver, which the built-in shell draws with.
-- GTK 4.18 and libadwaita 1.7, for the shell's data program and the settings app.
+- GTK 4.18 and libadwaita 1.7, for the settings app, and GTK 4.14, for bento-services.
 - xdg-desktop-portal, with its GNOME and GTK portals, for screencasting and file pickers.
 - systemd or dinit, and logind.
 
@@ -172,17 +172,29 @@ After linking, niri itself can't run from that config if it uses anything specif
 
 ### The shell
 
-bento's shell, `bento-shell`, is the desktop around the workspaces: a glass bar along the top of each monitor with the workspaces, the clock, the tray and the status icons, and the calendar, quick settings, notifications and the volume indicator that grow out of it.
+bento's shell is the desktop around the workspaces, which bento draws itself: a glass bar along the top of each monitor with the workspaces, the clock, the tray and the status icons, and the calendar, quick settings, notifications and the volume indicator that grow out of it.
 `shell-action "toggle-launcher"` opens its launcher; the default config binds it to <kbd>Super</kbd><kbd>D</kbd>.
-
-The config names the shell, and bento starts it, and starts it again if it exits:
+The default config turns it on:
 
 ```kdl
-shell "bento-shell"
+shell {
+    built-in
+}
 ```
 
-bento hands it a Wayland connection of its own, through `WAYLAND_SOCKET`. On that connection only, the `bento_shell_v1` protocol (`resources/bento-shell-v1.xml`) gives the shell the `shell-action` binds, like `toggle-launcher`, and glass: the shell gives bento rounded shapes for each of its surfaces, and bento refracts, blurs and lights what's behind them, melting shapes that come close into one piece. bento's own built-in shell draws its surfaces at depths: each surface's `z` is one, drawn over those behind it, its glass melting only with the glass at its depth and blurring what's behind it, so a menu over the bar is apart from the bar's glass and blurs it.
-Without a `shell` line, bento starts no shell.
+What it shows, like the sound, the network, the battery, notifications and the tray, comes from `bento-services`, a program bento starts and starts again if it exits, so keep it installed.
+See [bento's own shell](#bentos-own-shell) for the shells bento has and how to write your own.
+
+A shell program can be named instead, or as well, and bento starts it, and starts it again if it exits:
+
+```kdl
+shell "my-shell"
+```
+
+bento hands a shell program a Wayland connection of its own, through `WAYLAND_SOCKET`. On that connection only, the `bento_shell_v1` protocol (`resources/bento-shell-v1.xml`) gives the shell the `shell-action` binds, like `toggle-launcher`, and glass: the shell gives bento rounded shapes for each of its surfaces, and bento refracts, blurs and lights what's behind them, melting shapes that come close into one piece. bento's own shell draws its surfaces at depths: each surface's `z` is one, drawn over those behind it, its glass melting only with the glass at its depth and blurring what's behind it, so a menu over the bar is apart from the bar's glass and blurs it.
+Without a `shell` section, bento draws no shell and starts none.
+
+`shell "bento-shell"`, which named bento's shell before bento drew its own, is deprecated: bento doesn't start that program any more, and draws its own shell instead, unless `built-in false` turns it off.
 
 ### Other desktop shells
 
@@ -190,9 +202,9 @@ bento sets `XDG_CURRENT_DESKTOP=bento:niri`, so portals and tools that look for 
 Desktop shells made for niri, such as [DankMaterialShell](https://github.com/AvengeMedia/DankMaterialShell) and [Noctalia](https://github.com/noctalia-dev/noctalia-shell), lose what they read from that socket.
 Shells get the basics from Wayland protocols: `ext-workspace`, foreign-toplevel and output management.
 
-To run one instead of bento's, name it with `shell`, or remove the `shell` line and start it with `spawn-at-startup`.
+To run one instead of bento's, name it with `shell` and leave out `built-in`, or remove the `shell` section and start it with `spawn-at-startup`.
 
-The volume, brightness and media keys still work then, so keep `bento-shell` installed: bento runs its data program, `bento-shell --data --no-shell`, for them, which takes nothing the other shell has, like the notifications or the tray.
+The volume, brightness and media keys still work then, so keep `bento-services` installed: bento runs it as `bento-services --no-shell` for them, which takes nothing the other shell has, like the notifications or the tray.
 To show what the keys changed, a shell subscribes to the `brightnessChanged` and `volumeChanged` events, see [The socket](#the-socket).
 
 ### Settings
@@ -323,7 +335,9 @@ debug {
 }
 ```
 
-bento draws its own shell too, while it's being built: islands of glass along the top of each output. Shells are written in TSX with [Solid](https://www.solidjs.com), with styles as CSS written in objects; bento compiles them itself as it loads them, so there's nothing to install or build. It's experimental and off unless turned on, with Use Bento Shell on the Shell page of bento Settings, or in the config:
+### bento's own shell
+
+bento draws its own shell: islands of glass along the top of each output, or a taskbar. Shells are written in TSX with [Solid](https://www.solidjs.com), with styles as CSS written in objects; bento compiles them itself as it loads them, so there's nothing to install or build. It's on in the default config, and Use Bento Shell on the Shell page of bento Settings turns it on or off, as `built-in` does in the config:
 
 ```kdl
 shell {

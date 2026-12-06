@@ -166,7 +166,7 @@ impl FileSearch {
                 let mut child = match command.spawn() {
                     Ok(child) => child,
                     Err(err) => {
-                        eprintln!("bento-shell --data: couldn't run fd: {err}");
+                        eprintln!("bento-services: couldn't run fd: {err}");
                         break;
                     }
                 };
@@ -186,7 +186,7 @@ impl FileSearch {
                     return;
                 }
                 if !matches!(status, Some(Ok(status)) if status.success()) {
-                    eprintln!("bento-shell --data: fd failed in {folder:?}: {status:?}");
+                    eprintln!("bento-services: fd failed in {folder:?}: {status:?}");
                 }
             }
             let best = best.into_sorted_vec();

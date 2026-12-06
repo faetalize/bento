@@ -62,10 +62,6 @@ impl AudioService {
         this
     }
 
-    pub fn state(&self) -> Audio {
-        self.state.get()
-    }
-
     /// Sets the default speaker's volume, from 0 to [`MAX_VOLUME`], keeping its balance.
     pub fn set_volume(&self, volume: f64) {
         let mut sink = self.sink.borrow_mut();
@@ -94,7 +90,7 @@ impl AudioService {
         let Some(mainloop) = &self.mainloop else {
             return;
         };
-        let Some(mut context) = Context::new(mainloop, "bento-shell") else {
+        let Some(mut context) = Context::new(mainloop, "bento-services") else {
             eprintln!("Couldn't make a PulseAudio context");
             return;
         };

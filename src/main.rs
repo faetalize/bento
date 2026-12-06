@@ -200,26 +200,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let mut config_includes = config_load_result.includes;
 
-    // The control center's deprecated capture commands move to the config, once.
-    if let (false, ConfigPath::Regular { user_path, .. }, Some(shell_file)) = (
-        config_errored,
-        &config_path,
-        config.shell_settings_file.clone(),
-    ) {
-        match niri::capture::move_capture_settings(&config, user_path, &shell_file) {
-            Ok(true) => {
-                info!("moved the control center's capture commands to the config");
-                let reloaded = config_path.load();
-                match reloaded.config {
-                    Ok(moved) => {
-                        config = moved;
-                        config_includes = reloaded.includes;
-                    }
-                    Err(err) => warn!("{err:?}"),
+    // Deprecated settings in the user's config are rewritten, once.
+    if let (false, ConfigPath::Regular { user_path, .. }) = (config_errored, &config_path) {
+        let mut changed = false;
+        // The control center's capture commands move to the config.
+        if let Some(shell_file) = config.shell_settings_file.clone() {
+            match niri::capture::move_capture_settings(&config, user_path, &shell_file) {
+                Ok(true) => {
+                    info!("moved the control center's capture commands to the config");
+                    changed = true;
                 }
+                Ok(false) => (),
+                Err(err) => warn!("error moving the control center's capture commands: {err:?}"),
+            }
+        }
+        // The retired bento-shell program becomes bento's own shell.
+        match niri::shell::retire_bento_shell(user_path) {
+            Ok(true) => {
+                info!("rewrote `shell \"bento-shell\"` in the config to bento's own shell");
+                changed = true;
             }
             Ok(false) => (),
-            Err(err) => warn!("error moving the control center's capture commands: {err:?}"),
+            Err(err) => warn!("error rewriting `shell \"bento-shell\"` in the config: {err:?}"),
+        }
+        if changed {
+            let reloaded = config_path.load();
+            match reloaded.config {
+                Ok(moved) => {
+                    config = moved;
+                    config_includes = reloaded.includes;
+                }
+                Err(err) => warn!("{err:?}"),
+            }
         }
     }
 

@@ -190,7 +190,7 @@ pub async fn call(
         )
         .await;
     if let Err(err) = &reply {
-        eprintln!("bento-shell --data: {interface}.{method} on {path} failed: {err}");
+        eprintln!("bento-services: {interface}.{method} on {path} failed: {err}");
     }
     reply
 }

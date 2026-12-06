@@ -18,11 +18,14 @@ pub struct SpawnShAtStartup {
 /// when it exits, and what bento's own shell is set to. No arguments means no program.
 #[derive(knuffel::Decode, Debug, Default, Clone, PartialEq, Eq)]
 pub struct Shell {
+    /// The program, as written. Use [`Shell::program`], which leaves out the retired
+    /// `bento-shell`.
     #[knuffel(arguments)]
     pub command: Vec<String>,
     /// Whether bento draws its own shell, the scene: its bar, control center, notifications and
     /// launcher. It's on top of the program, if the config names one too. A flag that can be
-    /// written `built-in false`, the way bento Settings turns it off.
+    /// written `built-in false`, the way bento Settings turns it off. Use [`Shell::built_in`],
+    /// which takes the retired `bento-shell` for it.
     #[knuffel(child)]
     pub built_in: Option<Flag>,
     /// Which shell bento draws: one of its own by name, `"unix"` or `"windows"`, or a file of
@@ -96,9 +99,39 @@ impl<S: knuffel::traits::ErrorSpan> knuffel::Decode<S> for ShellScriptNode {
 }
 
 impl Shell {
-    /// Whether bento draws its own shell.
+    /// The program that was bento's shell before bento drew its own, which configs still name.
+    pub const RETIRED: &str = "bento-shell";
+
+    /// Whether the config names the retired `bento-shell` program, by its name or a path to it.
+    pub fn names_retired(&self) -> bool {
+        self.command
+            .first()
+            .is_some_and(|program| Self::is_retired(program))
+    }
+
+    /// Whether `program` is the retired `bento-shell`, by its name or a path to it.
+    pub fn is_retired(program: &str) -> bool {
+        std::path::Path::new(program)
+            .file_name()
+            .is_some_and(|name| name == Self::RETIRED)
+    }
+
+    /// The program bento starts as the shell, if any: none for the retired `bento-shell`.
+    pub fn program(&self) -> &[String] {
+        if self.names_retired() {
+            &[]
+        } else {
+            &self.command
+        }
+    }
+
+    /// Whether bento draws its own shell. Naming the retired `bento-shell` program asks for it,
+    /// unless the config turns it off with `built-in false`.
     pub fn built_in(&self) -> bool {
-        self.built_in.is_some_and(|flag| flag.0)
+        match &self.built_in {
+            Some(flag) => flag.0,
+            None => self.names_retired(),
+        }
     }
 
     /// Which shell bento draws.

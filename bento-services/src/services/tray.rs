@@ -22,9 +22,6 @@ const ITEM: &str = "org.kde.StatusNotifierItem";
 const ITEM_PATH: &str = "/StatusNotifierItem";
 const MENU: &str = "com.canonical.dbusmenu";
 
-/// The prefix of the action group that [`Tray::menu`] makes.
-pub const ACTION_PREFIX: &str = "tray";
-
 const WATCHER_XML: &str = r#"
 <node>
   <interface name="org.kde.StatusNotifierWatcher">
@@ -175,20 +172,6 @@ impl Tray {
     /// Asks an item to show its own menu, for items without a dbusmenu.
     pub fn context_menu(&self, id: &str, x: i32, y: i32) {
         self.call_item(id, "ContextMenu", (x, y).to_variant());
-    }
-
-    /// Builds an item's menu, with its actions in a group for the [`ACTION_PREFIX`] prefix, and
-    /// hands it to `ready`. It's `None` when the item has no menu or the menu can't be read.
-    pub fn menu(
-        &self,
-        id: &str,
-        ready: impl FnOnce(Option<(gio::MenuModel, gio::SimpleActionGroup)>) + 'static,
-    ) {
-        self.layout(id, move |found| {
-            ready(
-                found.map(|(root, bus, bus_name, path)| build_menu(&root, &bus, &bus_name, &path)),
-            )
-        });
     }
 
     /// An item's menu as JSON, for a shell that draws it itself, handed to `ready`: a list of
@@ -744,77 +727,6 @@ fn strip_mnemonics(label: &str) -> String {
         }
     }
     out
-}
-
-/// Builds the menu under `root`, with an action for each item that tells the app it was clicked.
-fn build_menu(
-    root: &MenuNode,
-    bus: &DBusConnection,
-    bus_name: &str,
-    path: &str,
-) -> (gio::MenuModel, gio::SimpleActionGroup) {
-    let group = gio::SimpleActionGroup::new();
-    let target = Rc::new((bus.clone(), bus_name.to_owned(), path.to_owned()));
-    let menu = build_children(&root.children, &group, &target);
-    (menu.upcast(), group)
-}
-
-/// Builds a menu of `nodes`, with each run between separators as a section.
-fn build_children(
-    nodes: &[MenuNode],
-    group: &gio::SimpleActionGroup,
-    target: &Rc<(DBusConnection, String, String)>,
-) -> gio::Menu {
-    let menu = gio::Menu::new();
-    let mut section = gio::Menu::new();
-    for node in nodes.iter().filter(|node| node.visible) {
-        if node.separator {
-            if section.n_items() > 0 {
-                menu.append_section(None, &section);
-                section = gio::Menu::new();
-            }
-            continue;
-        }
-
-        // GTK reads mnemonics from menu labels too, so underscores that are left are doubled.
-        let label = node.label.replace('_', "__");
-        if !node.children.is_empty() {
-            let submenu = build_children(&node.children, group, target);
-            section.append_item(&gio::MenuItem::new_submenu(Some(&label), &submenu));
-            continue;
-        }
-
-        let name = format!("item-{}", node.id);
-        let action = match node.toggle {
-            Toggle::None => gio::SimpleAction::new(&name, None),
-            Toggle::Check(on) => gio::SimpleAction::new_stateful(&name, None, &on.to_variant()),
-            // A radio item is a string action whose state is its own target when it's on.
-            Toggle::Radio(on) => gio::SimpleAction::new_stateful(
-                &name,
-                Some(glib::VariantTy::STRING),
-                &(if on { "on" } else { "" }).to_variant(),
-            ),
-        };
-        action.set_enabled(node.enabled);
-        let id = node.id;
-        let target = target.clone();
-        action.connect_activate(move |_, _| clicked(&target, id));
-        group.add_action(&action);
-
-        let item = gio::MenuItem::new(Some(&label), None);
-        let detailed = format!("{ACTION_PREFIX}.{name}");
-        match node.toggle {
-            Toggle::Radio(_) => {
-                item.set_action_and_target_value(Some(&detailed), Some(&"on".to_variant()))
-            }
-            _ => item.set_detailed_action(&detailed),
-        }
-        section.append_item(&item);
-    }
-    if section.n_items() > 0 {
-        menu.append_section(None, &section);
-    }
-    menu
 }
 
 /// Tells the app that a menu item was clicked.

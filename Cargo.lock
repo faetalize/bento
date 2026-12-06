@@ -535,6 +535,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "bento-services"
+version = "26.4.0"
+dependencies = [
+ "async-channel",
+ "bento-brightness",
+ "gio",
+ "gio-unix",
+ "glib",
+ "glib-unix",
+ "gtk4",
+ "libc",
+ "libpulse-binding",
+ "libpulse-glib-binding",
+ "quick-xml 0.42.0",
+ "serde_json",
+ "soup3",
+ "wayland-client",
+ "wayland-protocols",
+]
+
+[[package]]
 name = "bento-settings"
 version = "26.4.0"
 dependencies = [
@@ -552,33 +573,6 @@ dependencies = [
  "niri-ipc",
  "serde_json",
  "soup3",
-]
-
-[[package]]
-name = "bento-shell"
-version = "26.4.0"
-dependencies = [
- "async-channel",
- "bento-brightness",
- "bento-ipc",
- "gdk4-wayland",
- "gio",
- "gio-unix",
- "glib",
- "glib-unix",
- "gtk4",
- "gtk4-layer-shell",
- "libadwaita",
- "libc",
- "libpulse-binding",
- "libpulse-glib-binding",
- "quick-xml 0.42.0",
- "serde_json",
- "soup3",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "wayland-scanner",
 ]
 
 [[package]]
@@ -1542,7 +1536,6 @@ dependencies = [
  "gdk-pixbuf",
  "gdk4-sys",
  "gio",
- "gl",
  "glib",
  "libc",
  "pango",
@@ -1562,33 +1555,6 @@ dependencies = [
  "libc",
  "pango-sys",
  "pkg-config",
- "system-deps 9.0.1",
-]
-
-[[package]]
-name = "gdk4-wayland"
-version = "0.11.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99cc5266dc4e8745a4c4683b26a0c54977a452809d572c940e39c6844663c0ec"
-dependencies = [
- "gdk4",
- "gdk4-wayland-sys",
- "gio",
- "glib",
- "libc",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
-]
-
-[[package]]
-name = "gdk4-wayland-sys"
-version = "0.11.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb55bc5225519d34fdf1412db3755af88d1388a1c2a053d92e6751db13d96e68"
-dependencies = [
- "glib-sys",
- "libc",
  "system-deps 9.0.1",
 ]
 
@@ -1701,15 +1667,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "gl"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a94edab108827d67608095e269cf862e60d920f144a5026d3dbcfd8b877fb404"
-dependencies = [
- "gl_generator",
 ]
 
 [[package]]
@@ -1900,31 +1857,6 @@ dependencies = [
  "gtk4-sys",
  "libc",
  "pango",
-]
-
-[[package]]
-name = "gtk4-layer-shell"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc070e72e5e2cf5deab2adc68b7c8cd759ca99b4f9044a6578c84001cf7f9db0"
-dependencies = [
- "gdk4",
- "glib",
- "gtk4",
- "gtk4-layer-shell-sys",
-]
-
-[[package]]
-name = "gtk4-layer-shell-sys"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58f38ce9d3abb33f7a37567b713fca1d6a6ed9d7751e96a62b48795a93ca9e38"
-dependencies = [
- "gdk4-sys",
- "glib-sys",
- "gtk4-sys",
- "libc",
- "system-deps 9.0.1",
 ]
 
 [[package]]

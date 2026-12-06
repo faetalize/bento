@@ -1,4 +1,4 @@
-//! The data program, `bento-shell --data`: it reads the sound devices, the displays' brightness,
+//! The data program, `bento-services`: it reads the sound devices, the displays' brightness,
 //! what's playing and the rest, and does what bento's shell and bento's own actions ask of it, a
 //! JSON object a line each way.
 //!
@@ -127,19 +127,18 @@ impl Niri {
     }
 
     fn start_data_program(&mut self, no_shell: bool) {
-        let mut command = crate::utils::spawning::kept("bento-shell");
-        command.arg("--data");
+        let mut command = crate::utils::spawning::kept("bento-services");
         if no_shell {
             command.arg("--no-shell");
         }
         let mut child = match command.spawn() {
             Ok(child) => child,
-            // Without bento-shell installed there's nothing to start again: the config's next
+            // Without bento-services installed there's nothing to start again: the config's next
             // reload tries once more.
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 warn!(
-                    "bento-shell isn't installed: the volume, brightness and media actions do \
-                     nothing without its data program"
+                    "bento-services isn't installed: without it, bento's own shell has no sound, \
+                     notifications or tray, and the volume, brightness and media actions do nothing"
                 );
                 return;
             }

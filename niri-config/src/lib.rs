@@ -609,6 +609,14 @@ impl Config {
         .map_config_res(|res| {
             let config = res.context("error parsing")?;
             debug!("loaded config from {path:?}");
+            if config.shell.as_ref().is_some_and(Shell::names_retired) {
+                warn!(
+                    "`shell \"{}\"` is deprecated: bento draws its own shell, which `shell {{ \
+                     built-in }}` turns on. bento rewrites it in the main config as it starts, \
+                     but not in an included file",
+                    Shell::RETIRED
+                );
+            }
             Ok(config)
         })
     }
@@ -3170,6 +3178,17 @@ mod tests {
         let off = do_parse("shell \"bento-shell\" {\n    built-in false\n}\n");
         let off = off.shell.unwrap();
         assert!(!off.built_in());
+        // The retired bento-shell program isn't started, and asks for bento's own shell, unless
+        // that's turned off.
+        assert!(off.program().is_empty());
+        let retired = do_parse("shell \"/usr/local/bin/bento-shell\"\n")
+            .shell
+            .unwrap();
+        assert!(retired.program().is_empty());
+        assert!(retired.built_in());
+        let other = do_parse("shell \"my-shell\" \"--flag\"\n").shell.unwrap();
+        assert_eq!(other.program(), ["my-shell", "--flag"]);
+        assert!(!other.built_in());
         // bento's unix shell, when the config names none.
         assert_eq!(off.script(), ShellScript::BuiltIn(String::from("unix")));
         let file = ShellScript::from_config(Some("~/.config/bento/shell/mine.tsx"));
@@ -3353,10 +3372,12 @@ mod tests {
         -    shell: None,
         +    shell: Some(
         +        Shell {
-        +            command: [
-        +                "bento-shell",
-        +            ],
-        +            built_in: None,
+        +            command: [],
+        +            built_in: Some(
+        +                Flag(
+        +                    true,
+        +                ),
+        +            ),
         +            script: None,
         +        },
         +    ),
