@@ -2899,6 +2899,46 @@ mod tests {
     }
 
     #[test]
+    fn data_follows_bento_when_what_it_goes_by_changes() {
+        let shell = Shell::load(
+            &[(String::from("DP-1"), (1920., 1080.))],
+            None,
+            crate::scene::host::UNIX,
+            serde_json::json!({ "gaps": 8 }),
+            Default::default(),
+        )
+        .unwrap();
+        let shows = |icon: &str| {
+            let mut scene = shell.scene.borrow_mut();
+            scene.lay_out();
+            scene.advance(1., Some(1.));
+            !scene.find("DP-1", icon).is_empty()
+        };
+        // One Wi-Fi network, then none while it switches, then another, by another name. A
+        // shell that throws fails the test.
+        let wifi = |name: Option<&str>, icon: &str| {
+            shell.send(&serde_json::json!({
+                "type": "network", "connected": name.is_some(), "icon": icon, "name": name,
+            }));
+        };
+        wifi(Some("Home"), "network-wireless-signal-good-symbolic");
+        assert!(shows("network-wireless-signal-good-symbolic"));
+        wifi(None, "network-offline-symbolic");
+        assert!(shows("network-offline-symbolic"));
+        wifi(Some("Cafe"), "network-wireless-acquiring-symbolic");
+        wifi(Some("Cafe"), "network-wireless-signal-excellent-symbolic");
+        assert!(shows("network-wireless-signal-excellent-symbolic"));
+        assert!(!shows("network-wireless-acquiring-symbolic"));
+
+        // The weather, as its sky changes.
+        for label in ["Mostly clear", "Rain"] {
+            shell.send(&serde_json::json!({
+                "type": "weather", "ok": true, "label": label, "icon": "weather-clear-symbolic",
+            }));
+        }
+    }
+
+    #[test]
     fn typing_into_an_input_edits_it_with_its_caret_and_selection() {
         let mut scene = Scene::new();
         let root = screen(&mut scene);

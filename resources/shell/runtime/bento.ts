@@ -153,8 +153,13 @@ function keyed<T extends object>(initial: T) {
   return createRoot(() => {
     const [store, setStore] = createStore<any>(initial);
     const [said, setSaid] = createSignal(false);
+    // What the store holds now. It isn't keyed: `reconcile` throws when what it holds and what
+    // it's given go by different keys, as the network does once its name changes.
+    let root: object = initial;
     const set = (value: T) => {
-      setStore(reconcile(value, key));
+      const held = root;
+      setStore(reconcile(value, (item: any) => (item === held ? undefined : key(item))));
+      root = value;
       setSaid(true);
     };
     return [store as T, set, said] as const;
