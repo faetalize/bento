@@ -5,14 +5,9 @@ pub fn category() -> Category {
         .icon("ph-gear-six-symbolic")
         .keywords(&["general", "misc"])
         .group(
-            Group::new("Screenshots & Recording")
-                .description(
-                    "Your own tools take them: Print and the control center's buttons run these \
-                     commands, and the recorder's again stops a recording. Left empty, waytator \
-                     does, if it's installed.",
-                )
+            Group::new("Capture")
                 .setting(
-                    Setting::text("Screenshot Tool", "screenshot-tool", |c| {
+                    Setting::text("Screenshot Command", "screenshot-tool", |c| {
                         c.screenshot_tool.0.clone().unwrap_or_default()
                     })
                     .keywords(&[
@@ -24,7 +19,7 @@ pub fn category() -> Category {
                     ]),
                 )
                 .setting(
-                    Setting::text("Screen Recorder", "screen-recorder", |c| {
+                    Setting::text("Screen Recording Command", "screen-recorder", |c| {
                         c.screen_recorder.0.clone().unwrap_or_default()
                     })
                     .keywords(&[
