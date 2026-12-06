@@ -23,6 +23,7 @@ mod migrate;
 mod multitasking;
 mod placements;
 mod planned;
+mod power;
 mod preview;
 mod settings_file;
 mod shell;
@@ -57,7 +58,7 @@ pub fn sections() -> Vec<Section> {
             vec![
                 displays::category(),
                 planned::audio(),
-                planned::power(),
+                power::category(),
                 input::keyboard(),
                 mouse_and_touchpad(),
                 planned::tablet(),
@@ -119,9 +120,12 @@ mod tests {
         // A planned setting on it, a planned page it opens, an unfinished tab, or its own say.
         for id in [
             "multitasking",
+            "binds",
             "layout",
-            "mouse-and-touchpad",
             "displays",
+            "power",
+            "mouse-and-touchpad",
+            "apps",
             "location",
         ] {
             assert!(wip.contains(&id), "{id} isn't WIP: {wip:?}");
