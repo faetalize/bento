@@ -286,9 +286,8 @@ volumes, the biggest share at full, so nothing but the sound server keeps a volu
 Each output has an equalizer of its own, opened from its card: on or off, presets, and ten
 bands. The others keep their own curves.
 
-The control center's screenshot and screen recording buttons each run any command the settings
-give them, alone or with a notification of the user's wording once it's done, for tools that show
-none of their own.
+The control center's screenshot and screen recording buttons run bento's `screenshot` and
+`toggle-screen-recording`, the capture commands bento's settings set, as Print does.
 
 A sound output can be pinned. While any are, the right island has a button that switches to the
 next pinned one, as a bind can too. Its clipboard button opens the clipboard's history.

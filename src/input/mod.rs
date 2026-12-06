@@ -1134,10 +1134,8 @@ impl State {
                 self.open_screenshot_ui(show_cursor, Some(path));
                 self.niri.cancel_mru();
             }
-            Action::Screenshot(_, None) => {
-                self.take_screenshot();
-                self.niri.cancel_mru();
-            }
+            // The window switcher stays open, for the tool to take it.
+            Action::Screenshot(_, None) => self.take_screenshot(),
             Action::ToggleScreenRecording => self.toggle_screen_recording(),
             Action::ScreenshotWindow(write_to_disk, show_pointer, path) => {
                 deprecated_capture("screenshot-window");
@@ -5552,8 +5550,8 @@ mod tests {
     #[test]
     fn print_runs_over_the_shell() {
         let mod_key = ModKey::Super;
-        // A screenshot of the open control center: Print types nothing into it, Ctrl+Print is the
-        // default screen screenshot, and Alt+Print is Sys_Req.
+        // A screenshot of the open control center: Print, with modifiers or not, types nothing
+        // into it, and Alt+Print is Sys_Req.
         for (mods, key) in [
             (Modifiers::empty(), Keysym::Print),
             (Modifiers::SHIFT, Keysym::Print),

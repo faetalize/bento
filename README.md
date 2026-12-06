@@ -238,8 +238,8 @@ screen-recorder "pkill -INT -x wf-recorder || wf-recorder -f ~/Videos/recording.
 
 Where one isn't set, [waytator](https://github.com/faetalize/waytator) does it if it's installed, as `waytator --screenshot` and `waytator --record`; with neither, the key opens Settings → System to set one.
 
-bento's own screenshot code is deprecated: `screenshot-screen`, `screenshot-window`, and `screenshot` with a `path`, which opens bento's own screenshot screen, still work, and say so in the log.
-The control center's `screenshot-command` and `record-command` from before still count while the config sets no tool, and say so in the log too; Settings → System is where they're set now.
+bento's own screenshot code is deprecated: `screenshot-screen`, `screenshot-window`, and `screenshot` with a `path`, which opens bento's own screenshot screen, still work, and say so in the log. bento's default binds don't use them, so <kbd>Ctrl</kbd><kbd>Print</kbd> and <kbd>Alt</kbd><kbd>Print</kbd> are unbound unless your config binds them.
+The control center's `screenshot-command` and `record-command` in the shell's settings file are deprecated too: bento moves them to `screenshot-tool` and `screen-recorder` in the config as it starts, where the config has none, and takes them and the control center's capture notifications out of the shell's file.
 
 The engine's binds are changed in its own file the same way, see [Layout engines](#layout-engines).
 A chord binds of different owners claim goes to the shell's, then the engine's, then bento's, since those are only there while they run; `bento validate` and Settings say which chords are taken.

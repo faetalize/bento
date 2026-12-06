@@ -542,12 +542,6 @@ impl SceneHost {
             .unwrap_or_default()
     }
 
-    /// The text the shell's settings file writes for `setting` in `block`, declared or not.
-    pub fn written_setting(&self, block: &str, setting: &str) -> Option<String> {
-        let settings = self.settings.as_ref()?.borrow();
-        settings.written_text(block, setting)
-    }
-
     /// The binds the running shell's actions have by default.
     pub fn default_binds(&self) -> Vec<niri_config::binds::Bind> {
         let settings = self.settings.as_ref().map(|s| s.borrow());

@@ -107,9 +107,14 @@ fn set_up(config: &str) -> (Fixture, ClientId, WlSurface) {
             BoundAction::Both { press, release } => [Some(press), Some(release)],
         };
         for action in actions.into_iter().flatten() {
-            // knuffel doesn't understand #[cfg(test)]...
-            if !matches!(action, Action::Screenshot(_, _)) {
-                *action = Action::TestAction;
+            match action {
+                // bento's own screenshot screen, which a path opens, rather than the user's tool,
+                // which would run for real.
+                Action::Screenshot(_, path) => {
+                    *path = Some(String::from("/tmp/bento-test-screenshot.png"));
+                }
+                // knuffel doesn't understand #[cfg(test)]...
+                _ => *action = Action::TestAction,
             }
         }
     }
