@@ -108,6 +108,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pages_that_arent_all_there_say_so() {
+        let sections = sections();
+        let wip: Vec<&str> = sections
+            .iter()
+            .flat_map(|section| &section.categories)
+            .filter(|category| category.is_wip())
+            .map(|category| category.id)
+            .collect();
+        // A planned setting on it, a planned page it opens, an unfinished tab, or its own say.
+        for id in [
+            "multitasking",
+            "layout",
+            "mouse-and-touchpad",
+            "displays",
+            "location",
+        ] {
+            assert!(wip.contains(&id), "{id} isn't WIP: {wip:?}");
+        }
+        // A page that isn't in the app at all is Planned, not WIP.
+        assert!(!wip.contains(&"audio"), "{wip:?}");
+    }
+
+    #[test]
     fn every_page_a_setting_can_name_is_a_page_of_the_app() {
         let sections = sections();
         let ids: Vec<&str> = crate::model::places(&sections)

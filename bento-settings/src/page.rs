@@ -20,6 +20,8 @@ pub struct PageContext {
     anchors: Rc<RefCell<HashMap<String, gtk::Widget>>>,
     /// The ids of the pages that aren't in the app yet, so rows that open them can say so.
     planned: Rc<Vec<&'static str>>,
+    /// The ids of the pages that are, but not all of them yet.
+    wip: Rc<Vec<&'static str>>,
     pub brightness: Brightness,
 }
 
@@ -52,12 +54,18 @@ impl Brightness {
 }
 
 impl PageContext {
-    pub fn new(store: Store, toasts: adw::ToastOverlay, planned: Vec<&'static str>) -> Self {
+    pub fn new(
+        store: Store,
+        toasts: adw::ToastOverlay,
+        planned: Vec<&'static str>,
+        wip: Vec<&'static str>,
+    ) -> Self {
         Self {
             store,
             toasts,
             anchors: Rc::default(),
             planned: Rc::new(planned),
+            wip: Rc::new(wip),
             brightness: Brightness::start(),
         }
     }
@@ -82,6 +90,16 @@ impl PageContext {
 pub fn planned_badge() -> gtk::Label {
     gtk::Label::builder()
         .label("Planned")
+        .valign(gtk::Align::Center)
+        .css_classes(["planned-badge", "caption"])
+        .build()
+}
+
+/// The badge on a page that's in the app, but not all of it yet, and on a row that opens one.
+pub fn wip_badge() -> gtk::Label {
+    gtk::Label::builder()
+        .label("WIP")
+        .tooltip_text("Some of this page isn't in the app yet")
         .valign(gtk::Align::Center)
         .css_classes(["planned-badge", "caption"])
         .build()
@@ -237,6 +255,8 @@ pub fn setting_row_watched(
                 .build();
             if ctx.planned.contains(id) {
                 row.add_suffix(&planned_badge());
+            } else if ctx.wip.contains(id) {
+                row.add_suffix(&wip_badge());
             }
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
             ctx.anchor(&setting.anchor(), &row);

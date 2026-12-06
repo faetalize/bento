@@ -37,7 +37,9 @@ const ARRANGEMENT_HEIGHT: i32 = 220;
 const STICK: f64 = 50.;
 
 pub fn category() -> Category {
+    // Its Advanced group's rows aren't in the app yet.
     Category::custom("displays", "Displays", build)
+        .wip()
         .icon("ph-monitor-symbolic")
         .keywords(&["monitors", "outputs", "screens", "multiple monitors"])
         .search_item(
