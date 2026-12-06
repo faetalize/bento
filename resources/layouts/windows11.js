@@ -206,11 +206,30 @@ const isRect = (r) =>
     r !== null && typeof r === "object" && [r.x, r.y, r.w, r.h].every(Number.isFinite);
 const grow = (r, by) => ({ x: r.x - by, y: r.y - by, w: r.w + 2 * by, h: r.h + 2 * by });
 
+/**
+ * A point `v` along a length `from`, at the same place along a length `to`: in proportion when
+ * it's on it, and as far past the edge when it's off it.
+ */
+const rescale = (v, from, to) => {
+    if (v < 0) return v;
+    if (v > from) return to + (v - from);
+    return (v * to) / Math.max(1, from);
+};
+
+/** The smallest rect around all of `rects`. */
+const union = (rects) => {
+    const x = Math.min(...rects.map((r) => r.x));
+    const y = Math.min(...rects.map((r) => r.y));
+    const right = Math.max(...rects.map((r) => r.x + r.w));
+    const bottom = Math.max(...rects.map((r) => r.y + r.h));
+    return { x, y, w: right - x, h: bottom - y };
+};
+
 /** The same zone on the other side, left to right. */
 const mirror = (z) => ({ ...z, x: 1 - z.x - z.w });
 
 export default function create(bento) {
-    /** Per window id: `{ free, zone, minimized }`. */
+    /** Per window id: `{ free, zone, minimized, maximized }`. */
     const states = new Map();
     /** Window ids, most recently focused first. */
     const recent = [];
@@ -258,6 +277,8 @@ export default function create(bento) {
                 free: isRect(data.free) ? { ...data.free } : null,
                 zone: isRect(data.zone) ? { ...data.zone } : null,
                 minimized: data.minimized === true,
+                // Maximized under fullscreen, to go back to when it leaves fullscreen.
+                maximized: data.maximized === true,
             };
             states.set(win.id, s);
         }
@@ -266,7 +287,7 @@ export default function create(bento) {
 
     function save(win) {
         const s = stateOf(win);
-        win.setData({ free: s.free, zone: s.zone, minimized: s.minimized });
+        win.setData({ free: s.free, zone: s.zone, minimized: s.minimized, maximized: s.maximized });
         bento.stateChanged();
         // The rest of its group follow the active window.
         if (inGroup(win) && win.group.active === win) present(win.group);
@@ -1007,8 +1028,19 @@ export default function create(bento) {
      * With `copies`, a thumbnail is a live copy of its window, and the windows stay where they
      * are. Without, it's the window itself, which leaves its place meanwhile and can then grow
      * from its thumbnail into where it goes.
+     *
+     * With `panelCloses`, a click on the panel away from the cards closes it too, for a panel that
+     * fills the space it offers windows for. A click between the cards, or just beside one, is a
+     * near miss, and does nothing.
      */
-    function showThumbnails(ws, windows, cards, panel, selected, { kind, pick, copies = false }) {
+    function showThumbnails(
+        ws,
+        windows,
+        cards,
+        panel,
+        selected,
+        { kind, pick, copies = false, panelCloses = false },
+    ) {
         const order = ws.windows.slice();
         const temporary = new Set();
         const root = bento.createNode("box", {
@@ -1020,15 +1052,24 @@ export default function create(bento) {
         const catcher = bento.createNode("box", { rect: viewRect(ws), interactive: true });
         catcher.addEventListener("click", () => closeUi());
         root.append(catcher);
-        root.append(
-            bento.createNode("box", {
-                rect: panel,
-                cornerRadius: RADIUS + 4,
-                background: PANEL,
-                border: { width: 1, color: PANEL_EDGE },
-                interactive: true,
-            }),
-        );
+        const backdrop = bento.createNode("box", {
+            rect: panel,
+            cornerRadius: RADIUS + 4,
+            background: PANEL,
+            border: { width: 1, color: PANEL_EDGE },
+            interactive: true,
+        });
+        root.append(backdrop);
+        if (panelCloses) {
+            // The panel is above the catcher, so it takes the clicks that would close what's shown.
+            backdrop.addEventListener("click", () => closeUi());
+            root.append(
+                bento.createNode("box", {
+                    rect: grow(union(cards.map((c) => c.card)), CARD_GAP / 2),
+                    interactive: true,
+                }),
+            );
+        }
         const highlight = bento.createNode("box", {
             rect: grow(cards[selected].card, 3),
             cornerRadius: RADIUS,
@@ -1266,6 +1307,8 @@ export default function create(bento) {
         const rest = zones?.slice(1) ?? [];
         ui = showThumbnails(ws, candidates, cards, panel, 0, {
             kind: "assist",
+            // The panel is the space left, and a click there leaves it empty.
+            panelCloses: true,
             pick: (i) => {
                 const picked = candidates[i];
                 closeUi(picked, { release: false });
@@ -1909,10 +1952,35 @@ export default function create(bento) {
     }
 
     /** Maximized fills the working area and fullscreen the monitor; leaving goes back. */
+    /**
+     * An app, an action or bento asks for fullscreen or maximized, or to leave it. A request is
+     * about one of the two, and leaves the other as it is: a fullscreen window stays fullscreen
+     * when it's maximized, and leaving fullscreen goes back to maximized if it was. Leaving a mode
+     * the window isn't in changes nothing, like GTK's request to leave fullscreen as it starts a
+     * move by the title bar, which would otherwise restore a maximized window under the pointer.
+     */
     function onModeRequest(e) {
         e.preventDefault();
         const win = e.target;
-        win.setMode(e.mode);
+        const s = stateOf(win);
+        let fullscreen = win.mode === "fullscreen";
+        let maximized = win.mode === "maximized" || (fullscreen && s.maximized);
+        const request = e.request ?? {};
+        if (request.fullscreen !== undefined) {
+            fullscreen = request.fullscreen;
+        } else if (request.maximized !== undefined) {
+            maximized = request.maximized;
+        } else {
+            fullscreen = e.mode === "fullscreen";
+            maximized = e.mode === "maximized" || (fullscreen && maximized);
+        }
+        s.maximized = fullscreen && maximized;
+        const mode = fullscreen ? "fullscreen" : maximized ? "maximized" : "normal";
+        if (mode === win.mode) {
+            save(win);
+            return;
+        }
+        win.setMode(mode);
         apply(win);
         save(win);
         if (win.workspace.focused === win) raise(win);
@@ -2006,13 +2074,20 @@ export default function create(bento) {
         pulled = null;
         const s = stateOf(win);
         const rect = win.rect ?? { ...e.pointer, ...fitSize(ws, win.size) };
-        let size = { w: rect.w, h: rect.h };
-        if (!isFree(win)) {
-            size = fitSize(ws, s.free ?? rect);
-            offset.x = (offset.x * size.w) / Math.max(1, rect.w);
-            // Held by the strip, it's held at the same height on it.
-            if (offset.y > 0) offset.y = (offset.y * size.h) / Math.max(1, rect.h);
+        const restoring = !isFree(win);
+        const size = restoring ? fitSize(ws, s.free ?? rect) : { w: rect.w, h: rect.h };
+        // The offset is on the window as it's drawn: at the size it last took, until it answers
+        // the one it was given. A window that left fullscreen as the drag began is free, but still
+        // drawn fullscreen.
+        const drawn = win.settled || win.size.w <= 0 || win.size.h <= 0 ? rect : win.size;
+        if (drawn.w !== size.w || drawn.h !== size.h) {
+            offset.x = rescale(offset.x, drawn.w, size.w);
+            // Held by the strip above it, it's held at the same height on the strip.
+            offset.y = rescale(offset.y, drawn.h, size.h);
+        }
+        if (restoring) {
             s.zone = null;
+            s.maximized = false;
             if (win.mode !== "normal") win.setMode("normal");
         }
         drag = {

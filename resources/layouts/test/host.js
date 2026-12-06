@@ -266,8 +266,9 @@ export class TestHost {
             title: win.title,
             workspace: win.workspace,
             size: win.size,
-            // Windows here answer their placements at once.
-            settled: true,
+            // Windows here answer their placements at once, but for one with `lagging` set,
+            // like an app that hasn't drawn at the size it was given yet.
+            settled: !win.lagging,
             minSize: win.minSize,
             maxSize: win.maxSize,
             // The border isn't there for a window that bento draws none around.
@@ -1362,11 +1363,12 @@ export class TestHost {
 
     /**
      * Gives windows the size they were placed at, within their limits. A window with `stubborn`
-     * set to a size keeps that size, like a terminal that rounds its size.
+     * set to a size keeps that size, like a terminal that rounds its size, and one with `lagging`
+     * set keeps the size it has, unsettled, until it's cleared.
      */
     settleSizes() {
         for (const win of this.windows.values()) {
-            if (!win.rect) continue;
+            if (!win.rect || win.lagging) continue;
             if (win.mode === "fullscreen") {
                 win.size = { ...this.monitors.get(this.workspaces.get(win.workspace).monitor).size };
                 continue;
