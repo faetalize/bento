@@ -112,6 +112,8 @@ pub struct Config {
     pub prefer_no_csd: bool,
     pub cursor: Cursor,
     pub screenshot_path: ScreenshotPath,
+    pub screenshot_tool: CaptureCommand,
+    pub screen_recorder: CaptureCommand,
     pub clipboard: Clipboard,
     pub hotkey_overlay: HotkeyOverlay,
     pub config_notification: ConfigNotification,
@@ -340,6 +342,16 @@ where
                 "screenshot-path" => {
                     let part = knuffel::Decode::decode_node(node, ctx)?;
                     config.borrow_mut().screenshot_path = part;
+                }
+
+                "screenshot-tool" => {
+                    let part = knuffel::Decode::decode_node(node, ctx)?;
+                    config.borrow_mut().screenshot_tool = part;
+                }
+
+                "screen-recorder" => {
+                    let part = knuffel::Decode::decode_node(node, ctx)?;
+                    config.borrow_mut().screen_recorder = part;
                 }
 
                 "layout" => {
@@ -2088,6 +2100,12 @@ mod tests {
                 Some(
                     "~/Screenshots/screenshot.png",
                 ),
+            ),
+            screenshot_tool: CaptureCommand(
+                None,
+            ),
+            screen_recorder: CaptureCommand(
+                None,
             ),
             clipboard: Clipboard {
                 disable_primary: true,

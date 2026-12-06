@@ -321,6 +321,21 @@ impl Settings {
             .collect()
     }
 
+    /// The text the file writes for `setting` in `block`, whether the running shell declares it or
+    /// not, like a setting a module no longer has.
+    pub fn written_text(&self, block: &str, setting: &str) -> Option<String> {
+        let written = self
+            .file
+            .of(block)
+            .into_iter()
+            .rev()
+            .find(|(s, _)| s == setting)?;
+        match written.1.first()? {
+            niri_config::TilingOption::String(text) => Some(text.clone()),
+            _ => None,
+        }
+    }
+
     /// The values of `name`'s settings, by name: what the file sets, if it fits, or the default.
     pub fn values(&self, name: &str) -> serde_json::Value {
         let Some((_, declared)) = self.declared.iter().find(|(n, _)| n == name) else {

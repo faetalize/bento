@@ -214,9 +214,9 @@ binds {
     // Mod+Space       { switch-layout "next"; }
     // Mod+Shift+Space { switch-layout "prev"; }
 
+    // The screenshot tool and the screen recorder set on System in bento Settings.
     Print { screenshot; }
-    Ctrl+Print { screenshot-screen; }
-    Alt+Print { screenshot-window; }
+    Ctrl+Shift+Alt+R { toggle-screen-recording; }
 
     // Applications such as remote-desktop clients and software KVM switches may
     // request that bento stops processing the keyboard shortcuts defined here

@@ -123,7 +123,7 @@ pub fn general_group(name: &str) -> &'static str {
         "Monitors"
     } else if has("workspace") || has("overview") {
         "Workspaces"
-    } else if name.starts_with("screenshot") || has("cast") {
+    } else if name.starts_with("screenshot") || has("cast") || has("recording") {
         "Screenshots & Casting"
     } else if name.starts_with("volume") || has("mute") || name.starts_with("media") {
         "Sound & Media"

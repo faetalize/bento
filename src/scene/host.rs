@@ -542,6 +542,12 @@ impl SceneHost {
             .unwrap_or_default()
     }
 
+    /// The text the shell's settings file writes for `setting` in `block`, declared or not.
+    pub fn written_setting(&self, block: &str, setting: &str) -> Option<String> {
+        let settings = self.settings.as_ref()?.borrow();
+        settings.written_text(block, setting)
+    }
+
     /// The binds the running shell's actions have by default.
     pub fn default_binds(&self) -> Vec<niri_config::binds::Bind> {
         let settings = self.settings.as_ref().map(|s| s.borrow());
@@ -5262,45 +5268,24 @@ mod tests {
     }
 
     #[test]
-    fn the_screenshot_button_runs_its_command_and_shows_its_notification_after() {
+    fn the_capture_buttons_run_bentos_capture_actions() {
         let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
-        let settings = host.settings.clone().unwrap();
-        settings.borrow_mut().write_file(
-            "control-center {\n    screenshot-command \"grim\"\n    screenshot-notification \"Shot\"\n    \
-             screenshot-notification-body \"Saved.\"\n}\n",
-        );
-        let outputs = [(String::from("DP-1"), (1920., 1080.))];
-        host.ensure_loaded(&outputs, None, UNIX, None, serde_json::json!({ "gaps": 8 }));
-        open_control_center(&mut host, &mut now);
-        commands(&host);
-        let button = middle_of(&host, "DP-1", "camera-photo-symbolic");
-        click(&mut host, "DP-1", button);
-        // The control center closes first, to stay out of the picture.
-        assert!(!host.wants_keyboard());
-        settle(&mut host, &mut now);
-        let sent = commands(&host);
-        assert_eq!(sent[0]["cmd"], "run");
-        assert_eq!(sent[0]["command"], "grim");
-        assert!(host.take_actions().is_empty(), "not bento's own screenshot");
-
-        // Its notification shows once the command is done, and not if it failed.
-        let id = sent[0]["id"].clone();
-        host.data_line(&serde_json::json!({ "type": "ran", "id": id, "code": 0 }).to_string());
-        let sent = commands(&host);
-        assert_eq!(sent[0]["cmd"], "notify");
-        assert_eq!(sent[0]["summary"], "Shot");
-        assert_eq!(sent[0]["body"], "Saved.");
-
-        // The record button, with no command set, opens the settings to set one.
-        open_control_center(&mut host, &mut now);
-        let record = middle_of(&host, "DP-1", "media-record-symbolic");
-        click(&mut host, "DP-1", record);
-        let actions = host.take_actions();
-        assert_eq!(actions[0]["name"], "spawn");
-        assert_eq!(
-            actions[0]["args"],
-            serde_json::json!(["bento-settings", "shell"])
-        );
+        for (icon, wanted) in [
+            ("camera-photo-symbolic", "screenshot"),
+            ("media-record-symbolic", "toggle-screen-recording"),
+        ] {
+            open_control_center(&mut host, &mut now);
+            host.take_actions();
+            let button = middle_of(&host, "DP-1", icon);
+            click(&mut host, "DP-1", button);
+            // The control center closes first, to stay out of the picture.
+            assert!(!host.wants_keyboard());
+            settle(&mut host, &mut now);
+            let actions = host.take_actions();
+            assert_eq!(actions.len(), 1, "{actions:?}");
+            assert_eq!(actions[0]["name"], wanted);
+            assert!(commands(&host).iter().all(|c| c["cmd"] != "run"));
+        }
     }
 
     #[test]

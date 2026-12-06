@@ -240,6 +240,11 @@ impl Default for ScreenshotPath {
     }
 }
 
+/// What `screenshot` or `toggle-screen-recording` runs, with `sh`: `screenshot-tool "flameshot
+/// gui"`.
+#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+pub struct CaptureCommand(#[knuffel(argument)] pub Option<String>);
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HotkeyOverlay {
     pub skip_at_startup: bool,
