@@ -224,6 +224,16 @@ pub struct SavedKeyboardState {
     pub num_lock: Option<bool>,
 }
 
+/// The pointer's place on the monitor it's on, from [`Niri::pointer_on_output`].
+pub struct HeldPointer {
+    output: Output,
+    /// The monitor's geometry then.
+    geometry: Rectangle<i32, Logical>,
+    /// Across and down it, as shares of its size.
+    x: f64,
+    y: f64,
+}
+
 pub struct Niri {
     pub config: Rc<RefCell<Config>>,
 
@@ -1109,6 +1119,20 @@ impl State {
             self.client_compositor_state(&client)
                 .blocker_cleared(self, &dh);
         }
+    }
+
+    /// Puts the pointer back at its place on the monitor it was on, `held` before the monitors
+    /// changed, if that monitor moved or changed size.
+    pub fn keep_pointer_on_output(&mut self, held: HeldPointer) {
+        let Some(geo) = self.niri.global_space.output_geometry(&held.output) else {
+            return;
+        };
+        if geo == held.geometry {
+            return;
+        }
+        let size = geo.size.to_f64();
+        let location = geo.loc.to_f64() + Point::from((held.x * size.w, held.y * size.h));
+        self.move_cursor(location);
     }
 
     pub fn move_cursor(&mut self, location: Point<f64, Logical>) {
@@ -2136,6 +2160,10 @@ impl State {
     }
 
     pub fn reload_output_config(&mut self) {
+        // Before any monitor changes scale, mode or place, or turns on or off, while its
+        // geometry is still where the pointer is.
+        let held = self.niri.pointer_on_output();
+
         let mut resized_outputs = vec![];
         let mut recolored_outputs = vec![];
 
@@ -2222,30 +2250,9 @@ impl State {
 
         self.backend.on_output_config_changed(&mut self.niri);
 
-        // The pointer keeps its place on the monitor it's on as the monitors move, rather than
-        // its place in the space they're all in, where another monitor, or none, may be now.
-        let pointer = self.niri.seat.get_pointer().unwrap().current_location();
-        let held = self
-            .niri
-            .global_space
-            .output_under(pointer)
-            .next()
-            .cloned()
-            .and_then(|output| {
-                let geo = self.niri.global_space.output_geometry(&output)?;
-                let at = pointer - geo.loc.to_f64();
-                let size = geo.size.to_f64();
-                Some((output, at.x / size.w, at.y / size.h))
-            });
         self.niri.reposition_outputs(None);
-        if let Some((output, x, y)) = held {
-            if let Some(geo) = self.niri.global_space.output_geometry(&output) {
-                let size = geo.size.to_f64();
-                let location = geo.loc.to_f64() + Point::from((x * size.w, y * size.h));
-                if location != pointer {
-                    self.move_cursor(location);
-                }
-            }
+        if let Some(held) = held {
+            self.keep_pointer_on_output(held);
         }
 
         if let Some(touch) = self.niri.seat.get_touch() {
@@ -8088,6 +8095,40 @@ impl Niri {
 
     /// Activates the pointer constraint if necessary according to the current pointer contents.
     ///
+    /// Where the pointer is on the monitor it's on, as a share of the monitor's size, to keep it
+    /// there as the monitors change, rather than at its place in the space they're all in, where
+    /// another monitor, or none, may be then. None while a tablet's pen is in use, or something
+    /// holds the pointer, like a window being moved, a drag and drop or a game's locked pointer,
+    /// which a jump would throw.
+    pub fn pointer_on_output(&self) -> Option<HeldPointer> {
+        if self.tablet_cursor_location.is_some() {
+            return None;
+        }
+        let pointer = self.seat.get_pointer().unwrap();
+        if pointer.is_grabbed() {
+            return None;
+        }
+        if let Some(surface) = pointer.current_focus() {
+            let locked = with_pointer_constraint(&surface, &pointer, |constraint| {
+                constraint.is_some_and(|constraint| constraint.is_active())
+            });
+            if locked {
+                return None;
+            }
+        }
+        let location = pointer.current_location();
+        let output = self.global_space.output_under(location).next()?.clone();
+        let geometry = self.global_space.output_geometry(&output)?;
+        let at = location - geometry.loc.to_f64();
+        let size = geometry.size.to_f64();
+        Some(HeldPointer {
+            output,
+            geometry,
+            x: at.x / size.w,
+            y: at.y / size.h,
+        })
+    }
+
     /// Make sure the pointer location and contents are up to date before calling this.
     pub fn maybe_activate_pointer_constraint(&self) {
         let Some((surface, surface_loc)) = &self.pointer_contents.surface else {

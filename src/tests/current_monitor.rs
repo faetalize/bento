@@ -289,3 +289,19 @@ fn the_pointer_stays_on_its_monitor_as_the_monitors_move() {
     // The pointer is still in the middle of monitor 2, wherever that is now.
     assert_eq!(pointer(&mut f), Point::from((-640., 300.)));
 }
+
+#[test]
+fn the_pointer_stays_on_its_monitor_as_it_moves_and_scales() {
+    let (mut f, id) = set_up();
+    point_at(&mut f, id, 2);
+    assert_eq!(pointer(&mut f), Point::from((1920. + 640., 300.)));
+    // Monitor 2, 1280x720, at scale 2 is 640x360, and goes to the left of monitor 1.
+    let moved =
+        Config::parse_mem("output \"headless-2\" {\n    scale 2\n    position x=-640 y=0\n}\n")
+            .unwrap();
+    f.niri().config.borrow_mut().outputs = moved.outputs;
+    f.niri_state().reload_output_config();
+    f.double_roundtrip(id);
+    // Still halfway across it, and as far down it as before.
+    assert_eq!(pointer(&mut f), Point::from((-320., 150.)));
+}
