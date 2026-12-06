@@ -24,7 +24,7 @@ This README covers what's specific to bento. For everything else, see [niri's do
 - Layout engines are JavaScript files that decide how a whole workspace behaves: where windows go, which window has focus, where the view points and what actions do. Point the config at one, and bento reloads it as you edit it. See [Layout engines](#layout-engines), and start from the [template](resources/layouts/examples/template.js) to write your own
 - Engines run in a sandbox, with no access to files or the network, so you can try ones other people share
 - Three engines ship with bento:
-  - `bento`, the default: a grid of cells, 12 rows tall, that scrolls sideways. Windows cover rectangles of cells, push each other aside, and slide left with gravity. See [The bento engine](#the-bento-engine)
+  - `bento`, the default: a grid of cells, 12 rows tall by default, that scrolls sideways. Windows cover rectangles of cells, push each other aside, and slide left with gravity. See [The bento engine](#the-bento-engine)
   - `niri`: niri's scrollable columns. See [The niri engine](#the-niri-engine)
   - `windows11`: overlapping windows that snap to halves and quarters, with Snap Assist, an Alt+Tab switcher and minimizing, the way Windows 11 manages windows. See [The windows11 engine](#the-windows11-engine)
 - Support for more experimental Wayland protocols
@@ -857,10 +857,16 @@ Unlike niri, a window doesn't have to fill a column from top to bottom.
 Every window covers a rectangle of whole cells: a starting column and row, plus a span.
 So windows can sit in different rows, stack on top of each other, and span several cells in either direction.
 
-The grid has 12 rows.
-The view is a multiple of 12 columns wide, like the rows: bento picks the multiple that makes cells closest to square, from the output size and the gaps.
-So halves, thirds, quarters and sixths of the view are whole numbers of cells, in both directions.
+The grid has 12 rows by default.
+The view is a multiple of 12 columns wide: bento picks the multiple that makes cells closest to square, from the output size, the gaps and the rows.
+So halves, thirds, quarters and sixths of the view are whole numbers of cells across, and with 12 rows, down too.
 Window sizes snap to whole cells.
+
+The engine's `rows` setting, in `~/.config/bento/engines/bento.kdl` like `gravity` below, gives the grid more or fewer rows, from 1 to 48; past 12, a monitor only takes as many as fit at 16 px a row.
+Fewer rows make moves and resizes take bigger steps, and more rows finer ones.
+Windows keep their share of the height when it changes, and stacked windows still fill it; with fewer rows than windows in a stack, the ones that don't fit move beside it.
+Going back to as many rows as before puts windows back as they were, unless they were resized in between.
+With a row count that doesn't divide evenly, like 9, sizes given as proportions round to whole cells.
 
 Its actions are named for what they do on the grid, and `bento msg engine` lists them all with what each does.
 `focus-left`, `focus-right`, `focus-up` and `focus-down` go to the nearest window that way, even diagonally, and `move-left` and the rest move the focused window one cell, swapping with a window in the way.
