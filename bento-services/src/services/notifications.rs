@@ -84,8 +84,7 @@ pub struct Notification {
     /// An icon name or a `file://` URI, or empty.
     pub app_icon: String,
     pub summary: String,
-    /// The text, which can hold the markup the spec allows; [`Notification::body_markup`] makes
-    /// it Pango markup.
+    /// The text, which can hold the markup the spec allows.
     pub body: String,
     /// The buttons, as action keys and labels. The key `default` is clicking the notification.
     pub actions: Vec<(String, String)>,
@@ -97,14 +96,6 @@ pub struct Notification {
     pub image: Option<gdk::Texture>,
     /// Whether it's only for now, like a change of volume, and isn't kept once it's been shown.
     pub transient: bool,
-}
-
-impl Notification {
-    /// The body as Pango markup: bold, italic, underline and links are kept, other tags dropped,
-    /// and stray `&` and `<` escaped.
-    pub fn body_markup(&self) -> String {
-        pango_markup(&self.body)
-    }
 }
 
 /// What happens to notifications.
@@ -255,7 +246,7 @@ impl Notifications {
                 invocation.return_value(Some(&(CAPABILITIES,).to_variant()));
             }
             "GetServerInformation" => {
-                let info = ("bento-shell", "bento", env!("CARGO_PKG_VERSION"), "1.2");
+                let info = ("bento-services", "bento", env!("CARGO_PKG_VERSION"), "1.2");
                 invocation.return_value(Some(&info.to_variant()));
             }
             _ => invocation.return_dbus_error(
@@ -483,64 +474,6 @@ fn pairs(actions: Vec<String>) -> Vec<(String, String)> {
     pairs
 }
 
-/// Turns the spec's body markup into Pango markup: `b`, `i`, `u` and `a` are kept, other tags
-/// dropped, and text that would break Pango's parser escaped.
-fn pango_markup(body: &str) -> String {
-    let mut out = String::with_capacity(body.len());
-    let mut rest = body;
-    while let Some(c) = rest.chars().next() {
-        match c {
-            '<' => match rest.find('>').filter(|_| starts_tag(rest)) {
-                Some(end) => {
-                    let tag = &rest[..=end];
-                    if is_kept_tag(tag) {
-                        out.push_str(tag);
-                    }
-                    rest = &rest[end + 1..];
-                    continue;
-                }
-                None => out.push_str("&lt;"),
-            },
-            '>' => out.push_str("&gt;"),
-            '&' if starts_with_entity(rest) => out.push('&'),
-            '&' => out.push_str("&amp;"),
-            c => out.push(c),
-        }
-        rest = &rest[c.len_utf8()..];
-    }
-    out
-}
-
-/// Whether the `<` that `text` starts with opens a tag, rather than being a less-than sign.
-fn starts_tag(text: &str) -> bool {
-    text[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/')
-}
-
-fn is_kept_tag(tag: &str) -> bool {
-    let inner = tag[1..tag.len() - 1].trim();
-    let inner = inner.strip_prefix('/').unwrap_or(inner);
-    let name = inner.split_whitespace().next().unwrap_or("");
-    match name {
-        "b" | "i" | "u" => inner == name,
-        "a" => true,
-        _ => false,
-    }
-}
-
-fn starts_with_entity(text: &str) -> bool {
-    let Some(end) = text.find(';') else {
-        return false;
-    };
-    let name = &text[1..end];
-    match name.strip_prefix('#') {
-        Some(code) => match code.strip_prefix(['x', 'X']) {
-            Some(hex) => !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()),
-            None => !code.is_empty() && code.chars().all(|c| c.is_ascii_digit()),
-        },
-        None => matches!(name, "amp" | "lt" | "gt" | "quot" | "apos"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -631,23 +564,5 @@ mod tests {
                 (String::from("reply"), String::from("Reply")),
             ]
         );
-    }
-
-    #[test]
-    fn body_markup_becomes_pango_markup() {
-        assert_eq!(
-            pango_markup("<b>hi</b> & <i>you</i>"),
-            "<b>hi</b> &amp; <i>you</i>"
-        );
-        assert_eq!(
-            pango_markup(r#"<a href="https://x.org">x</a><img src="a.png" alt="a"/>"#),
-            r#"<a href="https://x.org">x</a>"#
-        );
-        assert_eq!(
-            pango_markup("a &lt; b &#60; c &#x3c;"),
-            "a &lt; b &#60; c &#x3c;"
-        );
-        assert_eq!(pango_markup("1 < 2 > 0"), "1 &lt; 2 &gt; 0");
-        assert_eq!(pango_markup("<br/>line<p>x</p>"), "linex");
     }
 }

@@ -47,7 +47,7 @@ pub struct Sources {
     pub shell_binds: Vec<Bind>,
     pub shell_unbound: Vec<Action>,
     /// Whether bento reads binds for the shell's actions from the shell's file: it does while it
-    /// draws its own shell and the shell has a file, and not for the `bento-shell` program.
+    /// draws its own shell and the shell has a file, and not for a shell program.
     pub shell_binds_in_file: bool,
 }
 
@@ -1034,7 +1034,7 @@ mod tests {
         let keys =
             |doc: &Document| -> Vec<String> { doc.binds().into_iter().map(|b| b.key).collect() };
 
-        // Written in the main config, as for the `bento-shell` program, it's changed there.
+        // Written in the main config, as for a shell program, it's changed there.
         let main = "binds {\n    Mod+F9 { shell-action \"switch-audio-output\"; }\n}\n";
         let mut src = sources_with(main, shell_text);
         src.shell.push(sound());

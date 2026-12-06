@@ -821,7 +821,7 @@ declare module "bento" {
   // ---------------------------------------------------------------------------------------------
   // The data program
   //
-  // Sound, networks, batteries, notifications and the like come from `bento-shell --data`, a
+  // Sound, networks, batteries, notifications and the like come from `bento-services`, a
   // program of its own next to bento, so that nothing it waits on ever holds up a frame.
   // ---------------------------------------------------------------------------------------------
 

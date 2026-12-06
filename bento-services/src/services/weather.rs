@@ -30,7 +30,7 @@ pub struct WeatherService {
 impl WeatherService {
     pub fn start(on_change: impl Fn(&Value) + 'static) -> Rc<Self> {
         let session = soup::Session::new();
-        session.set_user_agent("bento-shell");
+        session.set_user_agent("bento-services");
         session.set_timeout(15);
         Rc::new(Self {
             session,

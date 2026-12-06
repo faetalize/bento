@@ -46,7 +46,7 @@
               ./bento-brightness
               ./bento-ipc
               ./bento-settings
-              ./bento-shell
+              ./bento-services
               ./niri-config
               ./niri-ipc
               ./niri-visual-tests

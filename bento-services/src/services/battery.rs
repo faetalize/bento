@@ -108,10 +108,6 @@ impl BatteryService {
         this
     }
 
-    pub fn state(&self) -> Battery {
-        self.state.borrow().clone().unwrap_or_default()
-    }
-
     fn appeared(self: &Rc<Self>, bus: DBusConnection) {
         let weak = Rc::downgrade(self);
         let subscription = dbus::on_properties_changed(&bus, SERVICE, move |path| {

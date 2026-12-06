@@ -412,10 +412,10 @@ out is between them. The most specific wins, so a folder both searched and left 
 
 ## bento starts the shell's data program
 
-bento starts the shell's data program, and hands it a private connection: only it feeds the
-shell, and gets the shell's commands and events. The shell bento draws can be turned off in the
-config for another one, Noctalia or any other, which bento starts the same way, as the program
-with that private connection. Other programs keep bento's public socket.
+bento starts the shell's data program, `bento-services`, and hands it a private connection: only
+it feeds the shell, and gets the shell's commands and events. The shell bento draws can be turned
+off in the config for another one, Noctalia or any other, which bento starts the same way, as the
+program with that private connection. Other programs keep bento's public socket.
 
 ## The bind cheatsheet
 
