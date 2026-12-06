@@ -22,18 +22,6 @@ pub fn notifications() -> Category {
         .keywords(&["do not disturb", "banners", "alerts"])
 }
 
-pub fn power() -> Category {
-    Category::planned("power", "Power")
-        .icon("ph-battery-charging-symbolic")
-        .keywords(&[
-            "battery",
-            "suspend",
-            "sleep",
-            "screen blank",
-            "power profile",
-        ])
-}
-
 pub fn tablet() -> Category {
     Category::planned("tablet", "Tablet & Touch")
         .icon("ph-pencil-simple-symbolic")

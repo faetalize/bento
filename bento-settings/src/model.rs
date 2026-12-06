@@ -88,6 +88,9 @@ pub struct Category {
     /// Pages this one opens, from rows made with [`Setting::page`], like GNOME's System page
     /// opening About. They aren't in the sidebar.
     pub subpages: Vec<Category>,
+    /// Whether it says itself that it isn't all there yet, for what [`is_wip`](Self::is_wip)
+    /// can't see, like a page that builds its own rows.
+    wip: bool,
 }
 
 pub enum Content {
@@ -121,6 +124,7 @@ impl Category {
             sidebar_row: None,
             content,
             subpages: Vec::new(),
+            wip: false,
         }
     }
 
@@ -159,6 +163,31 @@ impl Category {
 
     pub fn is_planned(&self) -> bool {
         matches!(self.content, Content::Planned)
+    }
+
+    /// Says the page isn't all there yet, though nothing on it is a planned setting.
+    pub fn wip(mut self) -> Self {
+        self.wip = true;
+        self
+    }
+
+    /// Whether it's in the app, but not all of it yet: it says so, a setting on it isn't in the
+    /// app yet, or a page it opens or one of its tabs isn't all there.
+    pub fn is_wip(&self) -> bool {
+        let unfinished = |page: &Category| page.is_planned() || page.is_wip();
+        match &self.content {
+            Content::Planned => false,
+            Content::Settings(groups) => {
+                self.wip
+                    || groups
+                        .iter()
+                        .flat_map(|group| &group.settings)
+                        .any(Setting::is_planned)
+                    || self.subpages.iter().any(unfinished)
+            }
+            Content::Custom { .. } => self.wip || self.subpages.iter().any(unfinished),
+            Content::Tabs(tabs) => self.wip || tabs.iter().any(unfinished),
+        }
     }
 
     pub fn icon(mut self, icon: &'static str) -> Self {
@@ -319,6 +348,8 @@ pub enum Input {
 pub struct Setting {
     pub path: &'static str,
     pub title: &'static str,
+    /// A line under the title that says what it's for.
+    pub subtitle: Option<&'static str>,
     pub keywords: &'static [&'static str],
     pub control: Control,
     /// Settings that only matter while this switch is on. The switch becomes an expander row
@@ -333,10 +364,16 @@ pub struct Setting {
 }
 
 impl Setting {
+    /// Whether it, or one of the settings it holds, isn't in the app yet.
+    pub fn is_planned(&self) -> bool {
+        matches!(self.control, Control::Planned) || self.children.iter().any(Setting::is_planned)
+    }
+
     fn new(title: &'static str, path: &'static str, control: Control) -> Self {
         Self {
             path,
             title,
+            subtitle: None,
             keywords: &[],
             control,
             children: Vec::new(),
@@ -408,6 +445,17 @@ impl Setting {
 
     pub fn keywords(mut self, keywords: &'static [&'static str]) -> Self {
         self.keywords = keywords;
+        self
+    }
+
+    /// A line under its title that says what it's for. A text setting's row can't show one: it's
+    /// an entry, whose title is its placeholder.
+    pub fn subtitle(mut self, subtitle: &'static str) -> Self {
+        assert!(
+            !matches!(self.control, Control::Text { .. }),
+            "a text setting's row can't show a subtitle"
+        );
+        self.subtitle = Some(subtitle);
         self
     }
 

@@ -119,6 +119,55 @@ pub fn category() -> Category {
                 ),
         )
         .group(
+            Group::untitled().setting(
+                Setting::switch("App Title Bars", "prefer-no-csd", |c| c.prefer_no_csd)
+                    .inverted()
+                    .subtitle("Enable if you prefer CSD, disable if you want SSD")
+                    .keywords(&[
+                        "csd",
+                        "client-side decorations",
+                        "header bar",
+                        "decorations",
+                    ]),
+            ),
+        )
+        .group(
+            Group::custom(super::title_buttons::build)
+                .search_item(
+                    "layout.title-buttons.maximize",
+                    "Maximize Button",
+                    &[
+                        "title bar",
+                        "titlebar",
+                        "window buttons",
+                        "decorations",
+                        "headerbar",
+                    ],
+                )
+                .search_item(
+                    "layout.title-buttons.minimize",
+                    "Minimize Button",
+                    &[
+                        "title bar",
+                        "titlebar",
+                        "window buttons",
+                        "decorations",
+                        "headerbar",
+                    ],
+                )
+                .search_item(
+                    "layout.title-buttons.placement",
+                    "Title Bar Button Placement",
+                    &[
+                        "left",
+                        "right",
+                        "window buttons",
+                        "decorations",
+                        "close button",
+                    ],
+                ),
+        )
+        .group(
             Group::new("Reserved Space")
                 .setting(
                     Setting::number("Top", "layout.struts.top", |c| c.layout.struts.top.0)

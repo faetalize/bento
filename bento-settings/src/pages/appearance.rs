@@ -15,74 +15,37 @@ pub fn category() -> Category {
                     "appearance.accent",
                     "Accent Color",
                     &["highlight", "color", "theme"],
-                ),
-        )
-        .group(
-            Group::custom(super::title_buttons::build)
-                .search_item(
-                    "appearance.title-buttons.maximize",
-                    "Maximize Button",
-                    &[
-                        "title bar",
-                        "titlebar",
-                        "window buttons",
-                        "decorations",
-                        "headerbar",
-                    ],
                 )
                 .search_item(
-                    "appearance.title-buttons.minimize",
-                    "Minimize Button",
+                    "page:blur",
+                    "Blur & Glass",
                     &[
-                        "title bar",
-                        "titlebar",
-                        "window buttons",
-                        "decorations",
-                        "headerbar",
-                    ],
-                )
-                .search_item(
-                    "appearance.title-buttons.placement",
-                    "Title Bar Button Placement",
-                    &[
-                        "left",
-                        "right",
-                        "window buttons",
-                        "decorations",
-                        "close button",
+                        "frosted",
+                        "transparency",
+                        "translucency",
+                        "background effect",
+                        "blur",
                     ],
                 ),
         )
-        .group(Group::custom(super::wallpaper::build).search_item(
-            "appearance.wallpaper",
-            "Wallpaper",
-            &["background", "picture", "image", "desktop"],
-        ))
         .group(
-            Group::untitled().setting(Setting::page("Blur & Glass", "blur").keywords(&[
-                "frosted",
-                "transparency",
-                "translucency",
-                "background effect",
-            ])),
-        )
-        .group(
-            Group::untitled()
-                .setting(
-                    Setting::switch("App Title Bars", "prefer-no-csd", |c| c.prefer_no_csd)
-                        .inverted()
-                        .keywords(&["csd", "client-side decorations", "header bar"]),
+            Group::custom(super::wallpaper::build)
+                .search_item(
+                    "appearance.wallpaper",
+                    "Wallpaper",
+                    &["background", "picture", "image", "desktop"],
                 )
-                .setting(
-                    Setting::color("Background Color", "layout.background-color", |c| {
-                        c.layout.background_color
-                    })
-                    .keywords(&[
+                .search_item(
+                    "layout.background-color",
+                    "Background Color",
+                    &[
                         "wallpaper",
                         "workspace",
                         "backdrop",
                         "color",
-                    ]),
+                        "layout",
+                        "background-color",
+                    ],
                 ),
         )
         .group(

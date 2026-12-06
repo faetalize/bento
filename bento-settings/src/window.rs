@@ -72,7 +72,12 @@ pub fn build(
         .filter(|place| place.category.is_planned())
         .map(|place| place.category.id)
         .collect();
-    let ctx = PageContext::new(store.clone(), toasts.clone(), planned);
+    let wip = places
+        .iter()
+        .filter(|place| place.category.is_wip())
+        .map(|place| place.category.id)
+        .collect();
+    let ctx = PageContext::new(store.clone(), toasts.clone(), planned, wip);
 
     // Sidebar.
     let search_entry = gtk::SearchEntry::builder()
@@ -711,6 +716,8 @@ fn sidebar_row(category: &Category) -> gtk::ListBoxRow {
     );
     if category.is_planned() {
         row_box.append(&page::planned_badge());
+    } else if category.is_wip() {
+        row_box.append(&page::wip_badge());
     }
     gtk::ListBoxRow::builder().child(&row_box).build()
 }

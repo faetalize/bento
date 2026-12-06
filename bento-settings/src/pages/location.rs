@@ -36,7 +36,9 @@ fn longitude() -> Setting {
 
 pub fn category() -> Category {
     // Its id is `location`, which settings name.
+    // It has only the location so far, nothing of time or region.
     Category::settings("location", "Time & Region")
+        .wip()
         .icon("ph-map-pin-symbolic")
         .keywords(&["location", "weather", "city", "place", "where", "forecast"])
         .group(Group::custom(build).search_item(

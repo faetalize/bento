@@ -37,7 +37,9 @@ const ARRANGEMENT_HEIGHT: i32 = 220;
 const STICK: f64 = 50.;
 
 pub fn category() -> Category {
+    // Its Advanced group's rows aren't in the app yet.
     Category::custom("displays", "Displays", build)
+        .wip()
         .icon("ph-monitor-symbolic")
         .keywords(&["monitors", "outputs", "screens", "multiple monitors"])
         .search_item(
@@ -522,6 +524,19 @@ fn read(ctx: &PageContext) -> Result<Vec<Display>, String> {
     Ok(displays)
 }
 
+/// Makes the page again once what's running now is done. A widget's own handler asks this way,
+/// never with [`refresh`] itself: making the page removes that widget, which ends its gesture or
+/// change, which runs the handler again, and a page made again inside its making removes a widget
+/// GTK is still removing, which crashes.
+fn refresh_soon(view: &Rc<View>) {
+    let weak = Rc::downgrade(view);
+    glib::idle_add_local_once(move || {
+        if let Some(view) = weak.upgrade() {
+            refresh(&view, true);
+        }
+    });
+}
+
 /// Makes the page again if the displays changed, or always if `force`.
 fn refresh(view: &Rc<View>, force: bool) {
     let displays = read(&view.ctx);
@@ -899,7 +914,7 @@ fn arrangement(view: &Rc<View>, displays: &[Display], selected: usize) -> gtk::W
             };
             if dx.abs() < 4. && dy.abs() < 4. {
                 view.selected.replace(Some(on[idx].0.connector.clone()));
-                refresh(&view, true);
+                refresh_soon(&view);
                 return;
             }
             let (scale, _, _) = mapping.get();
@@ -918,7 +933,7 @@ fn arrangement(view: &Rc<View>, displays: &[Display], selected: usize) -> gtk::W
             let (x, y) = snap(dropped, &others);
             if (x, y) == (moved.x, moved.y) {
                 // Back where it was.
-                refresh(&view, true);
+                refresh_soon(&view);
                 return;
             }
             let mut rects: Vec<Rect> = on.iter().map(|(_, rect, _)| *rect).collect();
@@ -973,13 +988,7 @@ fn picker(view: &Rc<View>, displays: &[Display], selected: usize) -> gtk::Widget
         };
         if view.selected.borrow().as_deref() != Some(name.as_str()) {
             view.selected.replace(Some(name.to_string()));
-            // After the toggle finishes changing.
-            let weak = Rc::downgrade(&view);
-            glib::idle_add_local_once(move || {
-                if let Some(view) = weak.upgrade() {
-                    refresh(&view, true);
-                }
-            });
+            refresh_soon(&view);
         }
     });
     toggles.upcast()

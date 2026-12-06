@@ -128,14 +128,14 @@ pub fn build(ctx: &PageContext) -> gtk::Widget {
     };
 
     let maximize = adw::SwitchRow::builder().title("Maximize").build();
-    ctx.anchor("appearance.title-buttons.maximize", &maximize);
+    ctx.anchor("layout.title-buttons.maximize", &maximize);
     let minimize = adw::SwitchRow::builder().title("Minimize").build();
-    ctx.anchor("appearance.title-buttons.minimize", &minimize);
+    ctx.anchor("layout.title-buttons.minimize", &minimize);
     let placement = adw::ComboRow::builder()
         .title("Placement")
         .model(&gtk::StringList::new(&["Left", "Right"]))
         .build();
-    ctx.anchor("appearance.title-buttons.placement", &placement);
+    ctx.anchor("layout.title-buttons.placement", &placement);
     group.add(&maximize);
     group.add(&minimize);
     group.add(&placement);

@@ -23,6 +23,7 @@ mod migrate;
 mod multitasking;
 mod placements;
 mod planned;
+mod power;
 mod preview;
 mod settings_file;
 mod shell;
@@ -57,7 +58,7 @@ pub fn sections() -> Vec<Section> {
             vec![
                 displays::category(),
                 planned::audio(),
-                planned::power(),
+                power::category(),
                 input::keyboard(),
                 mouse_and_touchpad(),
                 planned::tablet(),
@@ -106,6 +107,32 @@ fn mouse_and_touchpad() -> Category {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_that_arent_all_there_say_so() {
+        let sections = sections();
+        let wip: Vec<&str> = sections
+            .iter()
+            .flat_map(|section| &section.categories)
+            .filter(|category| category.is_wip())
+            .map(|category| category.id)
+            .collect();
+        // A planned setting on it, a planned page it opens, an unfinished tab, or its own say.
+        for id in [
+            "multitasking",
+            "binds",
+            "layout",
+            "displays",
+            "power",
+            "mouse-and-touchpad",
+            "apps",
+            "location",
+        ] {
+            assert!(wip.contains(&id), "{id} isn't WIP: {wip:?}");
+        }
+        // A page that isn't in the app at all is Planned, not WIP.
+        assert!(!wip.contains(&"audio"), "{wip:?}");
+    }
 
     #[test]
     fn every_page_a_setting_can_name_is_a_page_of_the_app() {
