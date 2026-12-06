@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-
 use calloop::channel::{self, Sender};
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::LoopHandle;
@@ -234,8 +233,9 @@ pub fn retire_bento_shell(config_file: &Path) -> anyhow::Result<bool> {
     let text = std::fs::read_to_string(config_file)
         .with_context(|| format!("error reading {config_file:?}"))?;
     let mut doc = Document::parse(text)?;
-    let names_retired = doc.get(&["shell"]).is_some_and(|node| {
-        matches!(node.args.first(), Some(Value::Str(program)) if niri_config::Shell::is_retired(program))
+    let names_retired = doc.get(&["shell"]).is_some_and(|node| match node.args.first() {
+        Some(Value::Str(program)) => niri_config::Shell::is_retired(program),
+        _ => false,
     });
     if !names_retired {
         return Ok(false);
