@@ -862,9 +862,10 @@ The view is a multiple of 12 columns wide: bento picks the multiple that makes c
 So halves, thirds, quarters and sixths of the view are whole numbers of cells across, and with 12 rows, down too.
 Window sizes snap to whole cells.
 
-The engine's `rows` setting, from 1 to 48 in `~/.config/bento/engines/bento.kdl` like `gravity` below, gives the grid more or fewer rows.
+The engine's `rows` setting, in `~/.config/bento/engines/bento.kdl` like `gravity` below, gives the grid more or fewer rows, from 1 to 48; past 12, a monitor only takes as many as fit at 16 px a row.
 Fewer rows make moves and resizes take bigger steps, and more rows finer ones.
-Windows keep their share of the height when it changes, stacked windows still fill it, and going back to as many rows as before puts them back as they were.
+Windows keep their share of the height when it changes, and stacked windows still fill it; with fewer rows than windows in a stack, the ones that don't fit move beside it.
+Going back to as many rows as before puts windows back as they were, unless they were resized in between.
 With a row count that doesn't divide evenly, like 9, sizes given as proportions round to whole cells.
 
 Its actions are named for what they do on the grid, and `bento msg engine` lists them all with what each does.

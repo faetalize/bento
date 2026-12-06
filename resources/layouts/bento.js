@@ -271,7 +271,7 @@ export const meta = {
             type: "number",
             page: "engine",
             default: 12,
-            description: "How many rows of cells the grid has, from 1 to 48.",
+            description: "How many rows of cells the grid has, from 1 to 48, or as many as fit.",
         },
         "center-focused-window": {
             type: "choice",
@@ -351,6 +351,13 @@ export const meta = {
 export const DEFAULT_ROWS = 12;
 /** Most rows the `rows` setting can give the grid. */
 export const MAX_ROWS = 48;
+/** Rows past the default that would come out shorter than this don't fit on a monitor. */
+export const MIN_ROW_HEIGHT = 16;
+
+/** A row count from the `rows` setting or saved state: a whole number from 1 to `MAX_ROWS`. */
+export function validRows(value) {
+    return Number.isFinite(value) ? clamp(round(value), 1, MAX_ROWS) : DEFAULT_ROWS;
+}
 
 /** The number of columns across the view is a multiple of this, for the same reason. */
 export const COLS_MULTIPLE = 12;
@@ -608,11 +615,10 @@ export class Grid {
 
     /**
      * Resizes every window to its span from `span(key)`, which returns `[cols, rows]`, and scales
-     * column positions by `ratio`, for a grid with different cells, and `rows` rows, see
-     * `rowsFor`.
+     * column positions by `ratio`, for a grid with different cells. With a different number of
+     * `rows`, windows also move to new rows, see `rowsFor`.
      *
-     * Windows keep their order and rows; ones that would overlap the windows before them move
-     * right.
+     * Windows keep their order; ones that would overlap the windows before them move right.
      */
     rescale(ratio, span, rows = this.rows) {
         const oldRows = this.rows;
@@ -647,37 +653,47 @@ export class Grid {
 
     /**
      * Where each window goes, `[row, rows]` by index, on the grid's rows from `oldRows`. A window
-     * takes its span from `span(key)` and its top from its place scaled, except that windows that
-     * met still meet, and ones that reached the bottom still do: a stack still fills the height.
-     * The span comes from the size the window was given, so going back to as many rows as before
-     * puts windows back as they were.
+     * takes its span from `span(key)` and its top from its row scaled, except that windows that
+     * met still meet, ones that reached the bottom still do, and every window leaves a row for each
+     * window stacked under it. So a stack still fills the height, as long as the grid has a row
+     * for each of its windows; the ones that don't fit move right.
      */
     rowsFor(oldRows, span) {
         const ratio = this.rows / oldRows;
-        const order = sortBy([...this.items.keys()], (i) => [
-            this.items[i].area.row,
-            this.items[i].area.col,
-        ]);
-        /** `[top, bottom]` of the windows placed so far, by index. */
+        const keys = [...this.items.keys()];
+        const area = (i) => this.items[i].area;
+        const sharesCols = (a, b) => a.col < b.right && b.col < a.right;
+
+        // How many windows are stacked under each, bottom up.
+        const under = new Map();
+        for (const i of sortBy(keys, (i) => [-area(i).row])) {
+            const below = keys.filter(
+                (j) => sharesCols(area(i), area(j)) && area(j).row >= area(i).bottom,
+            );
+            under.set(i, Math.max(0, ...below.map((j) => under.get(j) + 1)));
+        }
+
+        /** `[top, bottom]` of the windows placed so far, top down. */
         const placed = new Map();
-        for (const i of order) {
-            const area = this.items[i].area;
-            const above = [...placed.keys()].filter((j) => {
-                const b = this.items[j].area;
-                return b.col < area.right && area.col < b.right && b.bottom <= area.row;
-            });
-            const meeting = above.filter((j) => this.items[j].area.bottom === area.row);
-            const bottomOf = (j) => placed.get(j)[1];
+        const bottomOf = (j) => placed.get(j)[1];
+        for (const i of sortBy(keys, (i) => [area(i).row, area(i).col])) {
+            const a = area(i);
+            const above = [...placed.keys()].filter(
+                (j) => sharesCols(a, area(j)) && area(j).bottom <= a.row,
+            );
+            const meeting = above.filter((j) => area(j).bottom === a.row);
+            const room = this.rows - under.get(i);
+
+            // Never above the windows placed above it. Past the last row, the window ends up on
+            // one of them, and moves right.
+            const floor = Math.max(0, ...above.map(bottomOf));
             let top =
                 meeting.length > 0
                     ? Math.max(...meeting.map(bottomOf))
-                    : Math.max(round(area.row * ratio), ...above.map(bottomOf));
-            top = Math.min(top, this.rows - 1);
-            const bottom =
-                area.bottom === oldRows
-                    ? this.rows
-                    : Math.min(top + span(this.items[i].key)[1], this.rows);
-            placed.set(i, [top, Math.max(bottom, top + 1)]);
+                    : Math.max(round(a.row * ratio), floor);
+            top = Math.max(Math.min(top, room - 1), floor);
+            const bottom = a.bottom === oldRows ? room : top + span(this.items[i].key)[1];
+            placed.set(i, [top, Math.max(Math.min(bottom, room), top + 1)]);
         }
         return new Map([...placed].map(([i, [top, bottom]]) => [i, [top, bottom - top]]));
     }
@@ -1451,9 +1467,14 @@ function createSpace(bento, ws) {
         return setting("gravity") !== false;
     }
 
+    /**
+     * Rows from the setting, as many as fit at `MIN_ROW_HEIGHT` on the working area. The default
+     * always fits, so huge gaps don't take rows away from a grid that didn't ask for more.
+     */
     function rowsOption() {
-        const rows = setting("rows");
-        return Number.isFinite(rows) ? clamp(round(rows), 1, MAX_ROWS) : DEFAULT_ROWS;
+        const gap = ws.config.gaps;
+        const fit = Math.floor((workingArea.h - gap) / (MIN_ROW_HEIGHT + gap));
+        return Math.min(validRows(setting("rows")), Math.max(fit, DEFAULT_ROWS));
     }
 
     function updateGeometry() {
@@ -1486,6 +1507,12 @@ function createSpace(bento, ws) {
             rowToRestore: null,
             /** Rows to go back to when the window stops being as tall as the grid. */
             restoreRows: null,
+            /**
+             * Rows the window was fitted to when the grid's row count changed, which stand for its
+             * height until it's resized. `rows` keeps the height it was given, for the next change,
+             * so going back to as many rows as before puts it back as it was.
+             */
+            fittedRows: null,
         };
     }
 
@@ -1616,7 +1643,7 @@ function createSpace(bento, ws) {
      */
     function spanFor(item) {
         const [cols, rows] = spanOf(item, item.windows[0].borders);
-        return [Math.max(cols, minCols(item)), Math.max(rows, minRows(item))];
+        return [Math.max(cols, minCols(item)), Math.max(item.fittedRows ?? rows, minRows(item))];
     }
 
     /**
@@ -1789,6 +1816,7 @@ function createSpace(bento, ws) {
             }
             if (area.rows !== rows) {
                 item.rows = { cells: area.rows, of: metrics.rows };
+                item.fittedRows = null;
             }
         }
     }
@@ -4115,6 +4143,10 @@ function createSpace(bento, ws) {
 
     /** Resizes every item to its span on the current cells, if that changed anything. */
     function rescale(prevColsPerView) {
+        const rowsChanged = grid.rows !== metrics.rows;
+        if (rowsChanged) {
+            forgetRows(metrics.rows / grid.rows);
+        }
         const spans = new Map(items.map((item) => [item, spanInMode(item)]));
         const resized = items.some((item) => {
             const area = grid.area(item);
@@ -4127,6 +4159,33 @@ function createSpace(bento, ws) {
                 (item) => spans.get(item),
                 metrics.rows,
             );
+        }
+        if (rowsChanged) {
+            for (const item of items) {
+                const rows = grid.area(item).rows;
+                if (modeOf(item) === "normal" && rows !== spanFor(item)[1]) {
+                    item.fittedRows = rows;
+                }
+            }
+        }
+    }
+
+    /**
+     * Lets go of what's kept in rows of the old grid, for a grid with `ratio` times as many rows:
+     * rows to come back to scale, and a pointer resize, which started on the old rows, ends.
+     */
+    function forgetRows(ratio) {
+        resize = null;
+        grid.setPinned(null);
+        anchor = null;
+        for (const item of items) {
+            item.fittedRows = null;
+            if (item.rowToRestore !== null) {
+                item.rowToRestore = clamp(round(item.rowToRestore * ratio), 0, metrics.rows - 1);
+            }
+            if (item.restoreRows !== null) {
+                item.restoreRows = clamp(round(item.restoreRows * ratio), 1, metrics.rows);
+            }
         }
     }
 
@@ -4545,6 +4604,8 @@ function createSpace(bento, ws) {
                 fullscreen: item.fullscreen,
                 maximized: item.maximized,
                 rowToRestore: item.rowToRestore,
+                restoreRows: item.restoreRows,
+                fittedRows: item.fittedRows,
             })),
             active: ref(active),
             anchor:
@@ -4639,6 +4700,12 @@ function createSpace(bento, ws) {
             item.fullscreen = saved.fullscreen === true;
             item.maximized = saved.maximized === true;
             item.rowToRestore = Number.isInteger(saved.rowToRestore) ? saved.rowToRestore : null;
+            item.restoreRows =
+                Number.isInteger(saved.restoreRows) && saved.restoreRows > 0
+                    ? saved.restoreRows
+                    : null;
+            item.fittedRows =
+                Number.isInteger(saved.fittedRows) && saved.fittedRows > 0 ? saved.fittedRows : null;
             for (const win of wins) {
                 restored.add(win.id);
                 byWindow.set(win.id, item);
@@ -4650,10 +4717,7 @@ function createSpace(bento, ws) {
         // Put them back as they were, on as many rows as they had, then apply the current cells
         // and gravity. State saved before the `rows` setting is on the default rows.
         grid.gravity = state.gravity === true;
-        grid.rows =
-            Number.isInteger(state.rows) && state.rows > 0
-                ? Math.min(state.rows, MAX_ROWS)
-                : DEFAULT_ROWS;
+        grid.rows = validRows(state.rows);
         const overlapping = placed.some(([, a], i) =>
             placed.slice(0, i).some(([, b]) => a.overlaps(b)),
         );
@@ -4675,7 +4739,8 @@ function createSpace(bento, ws) {
 
         const find = (id) => byWindow.get(id) ?? null;
         active = find(state.active);
-        if (state.anchor && find(state.anchor.item)) {
+        // The row focus travels along is on the saved grid's rows.
+        if (state.anchor && find(state.anchor.item) && validRows(state.rows) === metrics.rows) {
             anchor = {
                 item: find(state.anchor.item),
                 row: toInt(state.anchor.row),
