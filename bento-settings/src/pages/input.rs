@@ -78,12 +78,15 @@ pub fn keyboard() -> Category {
         )
 }
 
+// Mouse and Touchpad are tabs of one page, so the same settings are in the same places on both:
+// Pointer, Clicking and Scrolling, with speed, acceleration and handedness first.
+
 pub fn mouse() -> Category {
     Category::settings("mouse", "Mouse")
         .icon("ph-mouse-simple-symbolic")
         .keywords(&["pointer", "cursor"])
         .group(
-            Group::untitled()
+            Group::new("Pointer")
                 .setting(
                     Setting::number("Speed", "input.mouse.accel-speed", |c| {
                         c.input.mouse.accel_speed.0
@@ -95,10 +98,6 @@ pub fn mouse() -> Category {
                     .keywords(&["sensitivity", "dpi"]),
                 )
                 .setting(
-                    Setting::planned("Scroll Speed", "input.mouse.scroll-factor")
-                        .keywords(&["scroll factor", "wheel"]),
-                )
-                .setting(
                     Setting::choice("Acceleration", "input.mouse.accel-profile", |c| {
                         accel_profile(c.input.mouse.accel_profile)
                     })
@@ -108,31 +107,12 @@ pub fn mouse() -> Category {
                     .keywords(&["profile", "raw input"]),
                 )
                 .setting(
-                    Setting::switch("Natural Scrolling", "input.mouse.natural-scroll", |c| {
-                        c.input.mouse.natural_scroll
-                    })
-                    .style(BoolStyle::Presence)
-                    .keywords(&["reverse", "invert"]),
-                )
-                .setting(
                     Setting::switch("Left-Handed", "input.mouse.left-handed", |c| {
                         c.input.mouse.left_handed
                     })
                     .style(BoolStyle::Presence)
                     .keywords(&["swap buttons"]),
                 )
-                .setting(
-                    Setting::switch(
-                        "Middle-Click Emulation",
-                        "input.mouse.middle-emulation",
-                        |c| c.input.mouse.middle_emulation,
-                    )
-                    .style(BoolStyle::Presence)
-                    .keywords(&["middle button"]),
-                ),
-        )
-        .group(
-            Group::new("Pointer")
                 .setting(Setting::switch(
                     "Hide While Typing",
                     "cursor.hide-when-typing",
@@ -144,13 +124,37 @@ pub fn mouse() -> Category {
                 ),
         )
         .group(
-            Group::new("Clicking").setting(
-                Setting::switch("Middle-Click Paste", "clipboard.disable-primary", |c| {
-                    c.clipboard.disable_primary
-                })
-                .inverted()
-                .keywords(&["primary selection", "clipboard"]),
-            ),
+            Group::new("Clicking")
+                .setting(
+                    Setting::switch(
+                        "Middle-Click Emulation",
+                        "input.mouse.middle-emulation",
+                        |c| c.input.mouse.middle_emulation,
+                    )
+                    .style(BoolStyle::Presence)
+                    .keywords(&["middle button"]),
+                )
+                .setting(
+                    Setting::switch("Middle-Click Paste", "clipboard.disable-primary", |c| {
+                        c.clipboard.disable_primary
+                    })
+                    .inverted()
+                    .keywords(&["primary selection", "clipboard"]),
+                ),
+        )
+        .group(
+            Group::new("Scrolling")
+                .setting(
+                    Setting::switch("Natural Scrolling", "input.mouse.natural-scroll", |c| {
+                        c.input.mouse.natural_scroll
+                    })
+                    .style(BoolStyle::Presence)
+                    .keywords(&["reverse", "invert"]),
+                )
+                .setting(
+                    Setting::planned("Scroll Speed", "input.mouse.scroll-factor")
+                        .keywords(&["scroll factor", "wheel"]),
+                ),
         )
 }
 
@@ -159,7 +163,55 @@ pub fn touchpad() -> Category {
         .icon("ph-hand-tap-symbolic")
         .keywords(&["trackpad", "laptop"])
         .group(
-            Group::untitled()
+            Group::new("Pointer")
+                .setting(
+                    Setting::number("Speed", "input.touchpad.accel-speed", |c| {
+                        c.input.touchpad.accel_speed.0
+                    })
+                    .range(-1., 1., 0.05)
+                    .digits(2)
+                    .slider()
+                    .format(speed)
+                    .keywords(&["sensitivity"]),
+                )
+                .setting(
+                    Setting::choice("Acceleration", "input.touchpad.accel-profile", |c| {
+                        accel_profile(c.input.touchpad.accel_profile)
+                    })
+                    .option(None, "Default")
+                    .option(Some("adaptive"), "Adaptive")
+                    .option(Some("flat"), "Flat"),
+                )
+                .setting(
+                    Setting::switch("Left-Handed", "input.touchpad.left-handed", |c| {
+                        c.input.touchpad.left_handed
+                    })
+                    .style(BoolStyle::Presence)
+                    .keywords(&["swap buttons"]),
+                )
+                .setting(
+                    Setting::switch("Disable While Typing", "input.touchpad.dwt", |c| {
+                        c.input.touchpad.dwt
+                    })
+                    .style(BoolStyle::Presence)
+                    .keywords(&["palm", "dwt"]),
+                )
+                .setting(
+                    Setting::planned("Disable While Using Trackpoint", "input.touchpad.dwtp")
+                        .keywords(&["trackpoint", "dwtp"]),
+                )
+                .setting(
+                    Setting::switch(
+                        "Disable With Mouse",
+                        "input.touchpad.disabled-on-external-mouse",
+                        |c| c.input.touchpad.disabled_on_external_mouse,
+                    )
+                    .style(BoolStyle::Presence)
+                    .keywords(&["external mouse"]),
+                ),
+        )
+        .group(
+            Group::new("Clicking")
                 .setting(
                     Setting::switch("Tap to Click", "input.touchpad.tap", |c| {
                         c.input.touchpad.tap
@@ -229,54 +281,6 @@ pub fn touchpad() -> Category {
                 .setting(
                     Setting::planned("Pinch Sensitivity", "input.touchpad.pinch-sensitivity")
                         .keywords(&["zoom", "gesture"]),
-                ),
-        )
-        .group(
-            Group::new("Pointer")
-                .setting(
-                    Setting::number("Speed", "input.touchpad.accel-speed", |c| {
-                        c.input.touchpad.accel_speed.0
-                    })
-                    .range(-1., 1., 0.05)
-                    .digits(2)
-                    .slider()
-                    .format(speed)
-                    .keywords(&["sensitivity"]),
-                )
-                .setting(
-                    Setting::choice("Acceleration", "input.touchpad.accel-profile", |c| {
-                        accel_profile(c.input.touchpad.accel_profile)
-                    })
-                    .option(None, "Default")
-                    .option(Some("adaptive"), "Adaptive")
-                    .option(Some("flat"), "Flat"),
-                )
-                .setting(
-                    Setting::switch("Disable While Typing", "input.touchpad.dwt", |c| {
-                        c.input.touchpad.dwt
-                    })
-                    .style(BoolStyle::Presence)
-                    .keywords(&["palm", "dwt"]),
-                )
-                .setting(
-                    Setting::planned("Disable While Using Trackpoint", "input.touchpad.dwtp")
-                        .keywords(&["trackpoint", "dwtp"]),
-                )
-                .setting(
-                    Setting::switch(
-                        "Disable With Mouse",
-                        "input.touchpad.disabled-on-external-mouse",
-                        |c| c.input.touchpad.disabled_on_external_mouse,
-                    )
-                    .style(BoolStyle::Presence)
-                    .keywords(&["external mouse"]),
-                )
-                .setting(
-                    Setting::switch("Left-Handed", "input.touchpad.left-handed", |c| {
-                        c.input.touchpad.left_handed
-                    })
-                    .style(BoolStyle::Presence)
-                    .keywords(&["swap buttons"]),
                 ),
         )
 }
