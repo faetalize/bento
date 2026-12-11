@@ -85,9 +85,11 @@ both. A submenu opens in the menu's place, with a way back, as libadwaita's do. 
 shell, apart from its glass, in the overlay layer under other programs' overlays, like a
 screenshot tool's, and the lock screen.
 
-What scrolls says how far it's scrolled and how far it goes, and scripts draw its scrollbar, as
-libadwaita's overlay scrollbars: thin, showing while the pointer is near or it scrolls, wider
-under the pointer, and dragged.
+A box that scrolls is a style, as on the web, and bento does the rest: it draws its scrollbar, as
+libadwaita's overlay scrollbars, thin, showing while the pointer is near or it scrolls, wider under
+the pointer, and dragged; and where its surface would go past the output's edge, what scrolls
+gives way so it fits, without scripts measuring anything. What scrolls still says how far it's
+scrolled and how far it goes, for scripts that follow it.
 
 Which shell runs is chosen the way the engine is: in bento's config, and in bento's settings,
 among bento's shells and a file of one's own. bento's own shells aren't edited in place; one is
