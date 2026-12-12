@@ -270,6 +270,7 @@ function travel(own: Rect | null, target: Rect | null) {
 export function ClockIsland() {
   const output = useOutput();
   const key = `calendar:${output}`;
+  popup.shownHere(key);
   const time = now();
   const open = () => popup.is(key);
   // Where each part is laid out, to travel between.
@@ -291,6 +292,7 @@ export function ClockIsland() {
     <Island
       hold="center"
       gap={10}
+      keyboard
       open={open() ? "calendar" : null}
       style={{ cursor: "pointer" }}
       onClick={() => popup.toggle(key)}

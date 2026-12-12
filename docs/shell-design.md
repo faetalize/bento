@@ -78,6 +78,23 @@ in one place, and every shell that has them shares them. A component's modes are
 what it holds are its children. bento ships its modules and two shells built from them, so that a
 module of one's own, or a change to one of bento's, is one file.
 
+There's one shell for every monitor, and one of each module, which runs from when the shell loads
+until it loads again and holds what's true for the whole desktop, like the clipboard's history. A
+component is a copy in a place, one for each monitor the shell puts it on, and holds only what's
+true there. Hidden on a monitor, its copy there is gone rather than running out of sight; hidden
+on all of them, its module still runs, with its actions and binds.
+
+What an action does is the module's code to decide, since bento can't tell what it'll do: open a
+panel, or nothing that shows. bento tells it what it needs to decide: the current monitor, which
+monitors something shows a panel on, and which of those is nearest. A panel that opens from
+something only some monitors have, like the clipboard's history from the status island, opens on
+the current monitor if it's there, else on the nearest that has it, and on none when none has.
+The nearest is the one with the smallest gap to the current one as they're arranged on the
+desktop, then the one whose middle is nearer, then the one further left, then up.
+
+What's open holds the keyboard itself, for as long as it's there: nothing that isn't shown can
+keep the keyboard from the apps.
+
 Context menus are one of bento's modules, which any module opens, so every menu looks and works
 alike. One thing is open over the desktop at a time, menus among them, but for a menu opened
 from something that's open, like the rest of the tray: that stays under it until a press outside

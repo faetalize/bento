@@ -278,6 +278,7 @@ pub struct SceneHost {
     sent_overview: Option<bool>,
     sent_windows: Option<serde_json::Value>,
     sent_current_output: Option<serde_json::Value>,
+    sent_output_places: Option<serde_json::Value>,
     /// The notifications showing, by id, to tell a shell loaded again.
     notifications: Vec<serde_json::Value>,
     known_outputs: Vec<String>,
@@ -387,6 +388,7 @@ impl SceneHost {
                     self.sent_overview = None;
                     self.sent_windows = None;
                     self.sent_current_output = None;
+                    self.sent_output_places = None;
                     self.generation += 1;
                     settings.borrow().warn_problems();
                 }
@@ -847,6 +849,18 @@ impl SceneHost {
             shell.send(&serde_json::json!({ "type": "current-output", "output": output }));
         }
         self.sent_current_output = Some(output);
+    }
+
+    /// Tells the shell where each output's top left is on the desktop, as `{ "DP-1": [x, y] }` in
+    /// logical pixels, when that changes.
+    pub fn set_output_places(&mut self, places: serde_json::Value) {
+        if self.sent_output_places.as_ref() == Some(&places) {
+            return;
+        }
+        if let Some(shell) = &self.shell {
+            shell.send(&serde_json::json!({ "type": "output-places", "places": places }));
+        }
+        self.sent_output_places = Some(places);
     }
 
     /// Tells the shell the windows, when they change.
@@ -4785,6 +4799,108 @@ mod tests {
             glass(&host) < open - 5.,
             "the glass starts shrinking at once"
         );
+    }
+
+    /// The unix shell on four outputs, with its status island on those of `monitors`, or nowhere:
+    ///
+    /// ```text
+    /// DP-1  DP-2  DP-3
+    /// DP-4
+    /// ```
+    ///
+    /// They came in another order than they're in on the desktop.
+    fn place_status_island(host: &mut SceneHost, now: &mut Instant, monitors: &[&str]) {
+        let outputs = ["DP-3", "DP-2", "DP-1", "DP-4"].map(|o| (String::from(o), (1920., 1080.)));
+        let style = serde_json::json!({ "gaps": 8 });
+        host.ensure_loaded(&outputs, None, UNIX, None, style.clone());
+        let placed = if monitors.is_empty() {
+            String::from(" shown=false")
+        } else {
+            let names: Vec<_> = monitors.iter().map(|o| format!("{o:?}")).collect();
+            format!(" {{\n            monitors {}\n        }}", names.join(" "))
+        };
+        let settings = host.settings.clone().unwrap();
+        settings.borrow_mut().write_file(&format!(
+            "unix {{\n    placed {{\n        component name=\"control-center.StatusIsland\"{placed}\n    \
+             }}\n}}\n"
+        ));
+        host.ensure_loaded(&outputs, None, UNIX, None, style);
+        host.set_output_places(serde_json::json!({
+            "DP-1": [0, 0], "DP-2": [1920, 0], "DP-3": [3840, 0], "DP-4": [0, 1080],
+        }));
+        settle(host, now);
+    }
+
+    /// The outputs the clipboard's history is open on.
+    fn clipboards(host: &SceneHost) -> Vec<&'static str> {
+        ["DP-1", "DP-2", "DP-3", "DP-4"]
+            .into_iter()
+            .filter(|output| shows(host, output, "The clipboard can't be watched here."))
+            .collect()
+    }
+
+    #[test]
+    fn the_clipboard_opens_on_the_nearest_output_that_has_it() {
+        let mut host = SceneHost::default();
+        let mut now = Instant::now();
+        let toggle = |host: &mut SceneHost, now: &mut Instant, output: &str| {
+            host.shell_action("toggle-clipboard", &[], Some(String::from(output)));
+            settle(host, now);
+        };
+        // From each output, with the island on some: where it opens. In the middle of two as
+        // near, it's the one further left.
+        for (placed, from, opens) in [
+            (&["DP-1", "DP-2", "DP-3", "DP-4"][..], "DP-2", "DP-2"),
+            (&["DP-1", "DP-3"], "DP-3", "DP-3"),
+            (&["DP-1", "DP-3"], "DP-4", "DP-1"),
+            (&["DP-3", "DP-4"], "DP-1", "DP-4"),
+            (&["DP-3", "DP-4"], "DP-2", "DP-3"),
+            (&["DP-1", "DP-3"], "DP-2", "DP-1"),
+            (&["DP-3"], "DP-4", "DP-3"),
+        ] {
+            place_status_island(&mut host, &mut now, placed);
+            toggle(&mut host, &mut now, from);
+            assert_eq!(clipboards(&host), [opens], "on {placed:?}, from {from}");
+            assert!(host.wants_keyboard());
+            // The same again closes it there.
+            toggle(&mut host, &mut now, from);
+            assert!(clipboards(&host).is_empty());
+            assert!(!host.wants_keyboard());
+        }
+        // On none, nothing opens and the apps keep the keyboard, then and once it's back.
+        place_status_island(&mut host, &mut now, &[]);
+        toggle(&mut host, &mut now, "DP-2");
+        assert!(clipboards(&host).is_empty());
+        assert!(!host.wants_keyboard());
+        place_status_island(&mut host, &mut now, &["DP-2"]);
+        assert!(clipboards(&host).is_empty());
+    }
+
+    #[test]
+    fn the_windows_shells_clipboard_opens_over_its_taskbar() {
+        let (mut host, mut now, _) = windows_shell_with_an_app();
+        for open in [true, false] {
+            host.shell_action("toggle-clipboard", &[], Some(String::from("DP-1")));
+            settle(&mut host, &mut now);
+            assert_eq!(!clipboards(&host).is_empty(), open);
+            assert_eq!(host.wants_keyboard(), open);
+        }
+    }
+
+    #[test]
+    fn an_open_panel_lets_go_of_the_keyboard_as_what_shows_it_goes() {
+        let mut host = SceneHost::default();
+        let mut now = Instant::now();
+        place_status_island(&mut host, &mut now, &["DP-2"]);
+        host.shell_action("toggle-clipboard", &[], Some(String::from("DP-2")));
+        settle(&mut host, &mut now);
+        assert!(host.wants_keyboard());
+        place_status_island(&mut host, &mut now, &[]);
+        assert!(!host.wants_keyboard(), "nothing shows that could use it");
+        // Back, it's closed, not as it was left.
+        place_status_island(&mut host, &mut now, &["DP-2"]);
+        assert!(clipboards(&host).is_empty());
+        assert!(!host.wants_keyboard());
     }
 
     #[test]

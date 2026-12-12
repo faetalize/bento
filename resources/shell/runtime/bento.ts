@@ -9,6 +9,7 @@
 import {
   createComponent,
   createContext,
+  createEffect,
   createMemo,
   createRenderer,
   createRoot,
@@ -214,6 +215,41 @@ export function minimap(output: string) {
 
 export function outputSize(output: string) {
   return read<{ width: number; height: number } | null>(native.outputSize(output), null);
+}
+
+// Where each output's top left is on the desktop.
+let outputPlaces: Record<string, [number, number]> = {};
+
+/** How far output `b` is from `a`, the first that differs telling two apart: the gap between
+ * them, none for those side by side, then how far their middles are, then which is further left
+ * and further up, so that two as near go the same way each time, whichever was plugged in first.
+ * In whole pixels, since sizes at a fractional scale don't quite meet. */
+function farness(a: string, b: string): number[] {
+  const [from, to] = [a, b].map((name) => {
+    const [x, y] = outputPlaces[name] ?? [0, 0];
+    const { width, height } = outputSize(name) ?? { width: 0, height: 0 };
+    return { x, y, right: x + width, bottom: y + height };
+  });
+  const gap = Math.hypot(
+    Math.max(0, to.x - from.right, from.x - to.right),
+    Math.max(0, to.y - from.bottom, from.y - to.bottom),
+  );
+  const middles = Math.hypot(
+    (to.x + to.right - from.x - from.right) / 2,
+    (to.y + to.bottom - from.y - from.bottom) / 2,
+  );
+  return [Math.round(gap), Math.round(middles), to.x, to.y];
+}
+
+export function nearestOutput(from: string | null, among: string[]): string | null {
+  const there = among.filter((name) => untrack(outputs).includes(name));
+  if (from === null || there.includes(from)) return from ?? there[0] ?? null;
+  const ranked = there.map((name) => ({ name, far: farness(from, name) }));
+  ranked.sort((a, b) => {
+    const i = a.far.findIndex((value, at) => value !== b.far[at]);
+    return i < 0 ? 0 : a.far[i] - b.far[i];
+  });
+  return ranked[0]?.name ?? null;
 }
 
 const STYLE_DEFAULTS = {
@@ -750,6 +786,8 @@ function walk(node: Node, fn: (node: Node) => void) {
 interface SurfaceState {
   output: string | null;
   keyboard: "none" | "on-demand" | "exclusive";
+  /** How many of what it holds want the keyboard now, with `useKeyboard`. */
+  holds: number;
   onKey?: (event: any) => boolean | void;
   onEscape?: () => void;
   onOutside?: () => void;
@@ -813,7 +851,8 @@ function above(a: Node, b: Node) {
 function keyboardHolder(): Node | null {
   let holder: Node | null = null;
   for (const node of surfaces) {
-    if (node.surface!.keyboard === "exclusive" && (!holder || above(node, holder))) {
+    const { keyboard, holds } = node.surface!;
+    if ((keyboard === "exclusive" || holds > 0) && (!holder || above(node, holder))) {
       holder = node;
     }
   }
@@ -844,6 +883,23 @@ export function useOutput(): string {
   return output;
 }
 
+// The surface that what's running is in.
+const SurfaceContext = createContext<Node | null>(null);
+
+export function useKeyboard(wanted: () => boolean) {
+  const surface = useContext(SurfaceContext)?.surface;
+  if (!surface) throw new Error("useKeyboard() is only for what's in a <Surface>");
+  createEffect(wanted, (on) => {
+    if (!on) return;
+    surface.holds++;
+    updateKeyboard();
+    return () => {
+      surface.holds--;
+      updateKeyboard();
+    };
+  });
+}
+
 function surfaceOn(name: string, props: any) {
   return createComponent(OutputContext as any, {
     value: name,
@@ -851,7 +907,13 @@ function surfaceOn(name: string, props: any) {
       const node = renderer.createElement("surface");
       // What it holds is inserted here: a merged props' children aren't its own to spread.
       renderer.spread(node, merge(props, { output: name }), true);
-      renderer.insert(node, () => props.children);
+      renderer.insert(node, () =>
+        createComponent(SurfaceContext as any, {
+          value: node,
+          get children() {
+            return props.children;
+          },
+        }));
       return node;
     },
   });
@@ -1019,7 +1081,7 @@ function createNode(tag: string, props?: Record<string, any>): Node {
   if (tag === "image") node.own = { size: 16, flexShrink: 0 };
   if (tag === "surface") {
     node.surface = {
-      output: null, keyboard: "none", mounted: false, since: 0,
+      output: null, keyboard: "none", holds: 0, mounted: false, since: 0,
     };
   }
   if (tag === "input") makeInput(node);
@@ -1492,6 +1554,9 @@ function handle(event: any) {
       return;
     case "outputs":
       setOutputList(read(native.outputs(), []));
+      return;
+    case "output-places":
+      outputPlaces = event.places ?? {};
       return;
     case "workspaces":
       setWorkspaceMap(event.outputs ?? {});

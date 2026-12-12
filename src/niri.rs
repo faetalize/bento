@@ -5349,6 +5349,14 @@ impl Niri {
                 (o.name(), (size.w as f32, size.h as f32))
             })
             .collect();
+        let places: serde_json::Map<_, _> = self
+            .global_space
+            .outputs()
+            .filter_map(|o| {
+                let at = self.global_space.output_geometry(o)?.loc;
+                Some((o.name(), serde_json::json!([at.x, at.y])))
+            })
+            .collect();
         let mut workspaces = serde_json::Map::new();
         // Which outputs show a fullscreen window. The overview shows the desktop around it.
         let mut fullscreen = serde_json::Map::new();
@@ -5436,6 +5444,7 @@ impl Niri {
         }
         let scene = self.scene.as_mut().unwrap();
         scene.ensure_loaded(&outputs, dir.as_deref(), &entry, settings_file, style);
+        scene.set_output_places(serde_json::Value::Object(places));
         scene.set_workspaces(serde_json::Value::Object(workspaces));
         scene.set_windows(serde_json::Value::Array(windows));
         scene.set_fullscreen(serde_json::Value::Object(fullscreen));

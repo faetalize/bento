@@ -37,7 +37,6 @@ export default function Unix() {
             layer="overlay"
             z={DEPTH.shell}
             reserve={bentoStyle().gaps + ISLAND}
-            keyboard={busy(output) ? "exclusive" : "none"}
             onEscape={() => popup.close()}
             onOutside={() => busy(output) && popup.close()}
             // As far from the bottom as from the top, as an island opens down into a panel.
@@ -65,6 +64,7 @@ function busy(output: string) {
 function Bar() {
   const output = useOutput();
   const loadouts = `loadouts:${output}`;
+  popup.shownHere(loadouts);
   const gaps = () => bentoStyle().gaps;
   const [statusNode, setStatusNode] = createSignal<any>(null);
   const [toasts, setToasts] = createSignal(0);
@@ -106,6 +106,7 @@ function Bar() {
         <box style={{ flexDirection: "row", flexGrow: 1, width: 0, justifyContent: "start" }}>
           <Island
             padding={[0, 5]}
+            keyboard
             open={popup.is(loadouts) ? "loadouts" : null}
             panels={{
               loadouts: () => <LoadoutsPanel output={output} onLoaded={() => popup.close()} />,

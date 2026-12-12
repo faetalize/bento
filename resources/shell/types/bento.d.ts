@@ -446,6 +446,11 @@ declare module "bento" {
   /** The output the surface it's in is on. */
   export function useOutput(): OutputName;
 
+  /** Takes the keyboard from the apps for the surface it's in, as its `keyboard="exclusive"`
+   * does, while `wanted` says so and the component that calls it is there: a panel that holds the
+   * keyboard this way can't keep it once it's gone, or without having been shown. */
+  export function useKeyboard(wanted: Accessor<boolean>): void;
+
   // ---------------------------------------------------------------------------------------------
   // bento's state, as signals and stores: each updates what reads it. Lists keep their items as
   // they change, by their `id`, so rows of a `<For>` stay.
@@ -456,6 +461,12 @@ declare module "bento" {
 
   /** How big an output is, in logical pixels. */
   export function outputSize(output: OutputName): { width: number; height: number } | null;
+
+  /** The output of `among` nearest to `from` on the desktop: `from` itself if it's one of them,
+   * else the one with the smallest gap to it, then the one whose middle is nearer, then the one
+   * further left, then up. The first of `among` from `null`, and `null` among none. It's for an
+   * action that opens something that isn't on every output, like `popup.places(name)` says. */
+  export function nearestOutput(from: OutputName | null, among: OutputName[]): OutputName | null;
 
   /** The output with the focused workspace, which has the window with the keyboard. */
   export const focusedOutput: Accessor<OutputName | null>;
