@@ -2,10 +2,10 @@
 // Every other stock module builds from them, so a `modules/ui.tsx` of one's own restyles them all.
 
 import {
-  Surface, after, css, paced, settling, type Edge, type JSX, type KeyEvent, type Offset,
-  type TextProps,
+  Surface, after, css, outputs, paced, settling, useKeyboard, type Edge, type JSX, type KeyEvent,
+  type Offset, type TextProps,
 } from "bento";
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 
 /** What's lit, like the current workspace or a slider's level: the accent, see-through enough
  * to keep the glass under it. */
@@ -40,6 +40,8 @@ const set = (top: string | null, below: string | null = null) => {
 // What a press outside it closed just now: the press on its own button that closed it doesn't
 // open it again as it ends.
 let dismissed: { key: string; at: number } | null = null;
+// What's there to show each key, by how many of them there are.
+const shows = new Map<string, number>();
 
 export const popup = {
   /** What's open on top, by its key. */
@@ -79,6 +81,27 @@ export const popup = {
     if (just) return;
     set(now.current === key || now.under === key ? null : key);
   },
+  /** Says that the component calling it shows `key` when it's open, for as long as it's there,
+   * as a `Flyout` does for its own. What's open closes as the last that shows it goes, so that
+   * nothing is open that can't be seen. */
+  shownHere: (key: string) => {
+    shows.set(key, (shows.get(key) ?? 0) + 1);
+    onCleanup(() => {
+      const left = shows.get(key)! - 1;
+      if (left > 0) {
+        shows.set(key, left);
+        return;
+      }
+      shows.delete(key);
+      // Not one made afresh in its place, as a menu opened over another is.
+      queueMicrotask(() => {
+        if (!shows.has(key)) popup.close(key);
+      });
+    });
+  },
+  /** The outputs where something shows `name`, whose key on each is `name:output`, like
+   * `clipboard:DP-1`. */
+  places: (name: string) => untrack(outputs).filter((output) => shows.has(`${name}:${output}`)),
 };
 
 // ------------------------------------------------------------------------------------------------
@@ -268,6 +291,8 @@ export interface IslandProps {
   /** The room at the island's sides, closed. */
   padding?: [number, number] | [number, number, number, number];
   gap?: number;
+  /** Whether it takes the keys while it's open into a panel. */
+  keyboard?: boolean;
   onClick?: () => void;
   /** The island's glass, as a ref gets it, to put things beside it. */
   ref?: (node: any) => void;
@@ -343,6 +368,7 @@ export function Island(props: IslandProps) {
             shown={shown() === key}
             pad={pad()}
             hold={props.hold ?? "start"}
+            keyboard={props.keyboard}
             onSize={(width, height) => setSizes((all) => ({ ...all, [key]: [width, height] }))}
           >
             {props.panels![key]()}
@@ -361,10 +387,12 @@ function PanelHolder(props: {
   shown: boolean;
   pad: number;
   hold: "start" | "center" | "end";
+  keyboard?: boolean;
   onSize: (width: number, height: number) => void;
   children: JSX.Element;
 }) {
   let holder: any;
+  useKeyboard(() => props.open && Boolean(props.keyboard));
   // Hidden only once it has blurred out.
   const [visible, setVisible] = createSignal(false);
   // Which time it opened: opened again, even while it blurs out, it's made afresh.
@@ -608,6 +636,8 @@ export interface FlyoutProps {
 export function Flyout(props: FlyoutProps) {
   const open = () => props.open ?? (props.popup !== undefined && popup.is(props.popup));
   const close = () => props.popup !== undefined && popup.close(props.popup);
+  const key = untrack(() => props.popup);
+  if (key !== undefined) popup.shownHere(key);
   const side = () => props.side ?? "top";
   const attached = () => !!(props.from || props.at);
   const across = () => side() === "top" || side() === "bottom";

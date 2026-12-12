@@ -12,7 +12,7 @@
 // island holds the status icons and opens into it, and into the clipboard's history.
 
 import {
-  action, after, command, config, data, focusedOutput, onAction, outputs, useModule,
+  action, after, command, config, data, focusedOutput, nearestOutput, onAction, useModule,
   useOutput, type JSX, type Meta,
 } from "bento";
 import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
@@ -364,9 +364,12 @@ export const meta = {
 
 useModule(import.meta, meta);
 
-// The clipboard's bind opens the history in the current output's status island.
+// The clipboard's bind opens the history on the current output, or on the nearest that has
+// somewhere to open it from: the status island can be on some outputs only, or on none, and then
+// the bind does nothing.
 onAction("toggle-clipboard", ({ output }) => {
-  popup.toggle(`clipboard:${output ?? focusedOutput() ?? outputs()[0]}`);
+  const where = nearestOutput(output ?? focusedOutput(), popup.places("clipboard"));
+  if (where) popup.toggle(`clipboard:${where}`);
 });
 
 /** The status island of the output it's on: the tray, the sound output switcher and the
@@ -376,6 +379,8 @@ export function StatusIsland(props: { ref?: (node: any) => void }) {
   const output = useOutput();
   const control = `control:${output}`;
   const clipboard = `clipboard:${output}`;
+  popup.shownHere(control);
+  popup.shownHere(clipboard);
   const open = () =>
     popup.is(control) ? "control" : popup.is(clipboard) ? "clipboard" : null;
   // The island's own row gives way to whatever it opens into.
@@ -388,6 +393,7 @@ export function StatusIsland(props: { ref?: (node: any) => void }) {
       hold="end"
       gap={8}
       padding={[0, 14 - ICON_ROOM, 0, 6]}
+      keyboard
       open={open()}
       style={{ cursor: "pointer" }}
       onClick={() => popup.toggle(control)}
