@@ -295,6 +295,8 @@ pub struct SceneHost {
     /// Presses that haven't ended: by the button, touch or tool, what they pressed, if anything,
     /// and where.
     presses: HashMap<u32, (Option<NodeId>, String, [f32; 2], Band)>,
+    /// When the next scrollbar that stays after scrolling goes.
+    bars_wake: Option<Instant>,
 }
 
 impl std::fmt::Debug for SceneHost {
@@ -605,7 +607,12 @@ impl SceneHost {
     pub fn pointer_at(&mut self, at: Option<(&str, [f32; 2])>) -> bool {
         self.pointer_at = at.map(|(name, point)| (String::from(name), point));
         let dragged = self.drag();
-        self.update_near() || dragged
+        // The scrollbars of the boxes it's in show, and the one it's over widens.
+        let bars = self
+            .shell
+            .as_ref()
+            .is_some_and(|shell| shell.scene.borrow_mut().point_bars(at));
+        self.update_near() || dragged || bars
     }
 
     /// Tells what's pressed and hears drags where the pointer went on its output, and says
@@ -614,7 +621,7 @@ impl SceneHost {
         let (Some(shell), Some((name, point))) = (&self.shell, &self.pointer_at) else {
             return false;
         };
-        let mut dragged = false;
+        let mut dragged = !self.presses.is_empty() && shell.scene.borrow_mut().drag_bars(point[1]);
         for (pressed, output, _, _) in self.presses.values() {
             let Some(id) = pressed else { continue };
             if output == name && shell.scene.borrow().takes(*id, super::DRAG) {
@@ -665,6 +672,13 @@ impl SceneHost {
         // Which surface it's on, for the others to hear of a press off them.
         let surface = shell.scene.borrow().surface_at(name, point, Some(band));
         shell.send(&serde_json::json!({ "type": "down", "surface": surface, "button": button }));
+        // A scrollbar takes a left press in its track for itself.
+        if button == 1 && shell.scene.borrow_mut().press_bar(name, point, band) {
+            self.presses
+                .insert(key, (None, String::from(name), point, band));
+            self.generation += 1;
+            return true;
+        }
         // What's dragged needn't take clicks.
         let hit = shell
             .scene
@@ -700,6 +714,9 @@ impl SceneHost {
         let Some(shell) = &self.shell else {
             return true;
         };
+        if button == 1 {
+            shell.scene.borrow_mut().release_bars();
+        }
         // What was pressed hears it let go, wherever that is.
         if let Some(id) = pressed {
             shell.send(&serde_json::json!({ "type": "release", "id": id, "button": button }));
@@ -845,7 +862,11 @@ impl SceneHost {
 
     /// When the shell next needs to run, for its timers.
     pub fn next_timer(&self) -> Option<Instant> {
-        self.shell.as_ref()?.next_timer()
+        let timer = self.shell.as_ref()?.next_timer();
+        match (timer, self.bars_wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Runs due timers, moves the scene on to `now`, with springs that settle in `response`
@@ -867,12 +888,16 @@ impl SceneHost {
         let mut scene = shell.scene.borrow_mut();
         scene.set_theme(Theme::new(dark, accent));
         scene.lay_out();
-        let dt = self
+        let elapsed = self
             .last_advance
             .replace(now)
-            .map_or(0., |last| now.saturating_duration_since(last).as_secs_f64())
-            .min(0.1);
-        let moving = scene.advance(dt, slowdown);
+            .map_or(0., |last| now.saturating_duration_since(last).as_secs_f64());
+        let moving = scene.advance(elapsed.min(0.1), slowdown);
+        // The scrollbars go by the clock, which runs on between frames while they wait.
+        let moving = scene.tick_bars(elapsed) || moving;
+        self.bars_wake = scene
+            .bars_wake_in()
+            .map(|wait| now + std::time::Duration::from_secs_f32(wait));
         if moving || self.moving || scene.take_changed() {
             self.generation += 1;
         }

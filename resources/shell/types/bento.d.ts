@@ -156,9 +156,15 @@ declare module "bento" {
     drawFrom?: "center" | Edge | `${"top" | "bottom"} ${"left" | "right"}`;
     /** How blurred it's drawn, with what it holds, in logical pixels. */
     blur?: number;
-    /** `"hidden"` cuts what it holds to its shape, rounded corners and all; `"scroll"` too, and
-     * what it holds scrolls in it with a wheel or a touchpad, as far as it reaches. */
-    overflow?: "visible" | "hidden" | "scroll";
+    /** `"hidden"` cuts what it holds to its shape, rounded corners and all. `"auto"` and
+     * `"scroll"`, the same, cut it too, and what it holds scrolls in it with a wheel, a touchpad
+     * or the scrollbar bento draws, as far as it reaches. Where its surface would go past the
+     * output's edge, or past the room beside what it comes out of, what scrolls gives way, the
+     * last first, so the surface fits, and takes the room back as there's more: nothing above
+     * it has to say how tall it may be. */
+    overflow?: "visible" | "hidden" | "auto" | "scroll";
+    /** `"none"` leaves out the scrollbar bento draws on what scrolls, for one of its own. */
+    scrollbarWidth?: "auto" | "none";
     /** How the pointer looks over it: a hand over what has a click handler, unless it says. */
     cursor?: "default" | "pointer" | "text" | "grab";
   }

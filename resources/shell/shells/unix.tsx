@@ -40,7 +40,8 @@ export default function Unix() {
             keyboard={busy(output) ? "exclusive" : "none"}
             onEscape={() => popup.close()}
             onOutside={() => busy(output) && popup.close()}
-            style={{ flexDirection: "column" }}
+            // As far from the bottom as from the top, as an island opens down into a panel.
+            style={{ flexDirection: "column", marginBottom: bentoStyle().gaps }}
           >
             <Bar />
           </Surface>

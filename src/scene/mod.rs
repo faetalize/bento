@@ -365,6 +365,8 @@ struct Look {
     clip: bool,
     /// Whether what it holds scrolls in it, cut to its shape.
     scroll: bool,
+    /// Whether bento draws its scrollbar, if it scrolls.
+    bar: bool,
     /// The text colour, which what it holds inherits, unless it's the inherited one.
     color: Option<Paint>,
     /// How the pointer looks over it, like "pointer".
@@ -385,6 +387,7 @@ impl Default for Look {
             blur: 0.,
             clip: false,
             scroll: false,
+            bar: true,
             color: None,
             cursor: None,
         }
@@ -482,7 +485,44 @@ pub struct Node {
     /// How far it was scrolled, how far it could be and how tall it was when its script last
     /// heard, for those that hear it.
     told_scroll: Option<[f32; 3]>,
+    /// How tall it may be at most, if it scrolls and has to give way for its surface to fit on
+    /// its output.
+    fit: Option<f32>,
+    /// Its scrollbar, if it scrolls.
+    bar: Bar,
 }
+
+/// The overlay scrollbar bento draws along the right side of what scrolls, as libadwaita's: it
+/// shows while the pointer is in its box or it scrolls, widens under the pointer, drags, and a
+/// press in its track goes a page up or down.
+#[derive(Debug, Default, Clone, Copy)]
+struct Bar {
+    /// Whether the pointer is in its box.
+    near: bool,
+    /// Whether the pointer is over its track.
+    over: bool,
+    /// Where a drag of its thumb started: the pointer's height and how far it was scrolled.
+    grab: Option<(f32, f32)>,
+    /// How many more seconds it stays after scrolling.
+    linger: f32,
+    /// How shown and how wide it is now, from 0 to 1, on the way to what it should be.
+    shown: f32,
+    wide: f32,
+}
+
+/// The scrollbar's thumb at its narrowest and widest, its track's width, how far it is from the
+/// side, its thumb at its shortest, how long it stays after scrolling, and how long it takes to
+/// come, go and widen, in logical pixels and seconds.
+const BAR_THIN: f32 = 4.;
+const BAR_WIDE: f32 = 8.;
+const BAR_TRACK: f32 = 12.;
+const BAR_INSET: f32 = 2.;
+const BAR_LEAST: f32 = 24.;
+const BAR_LINGER: f32 = 1.;
+const BAR_FADE: f32 = 0.2;
+
+/// How many times a surface is laid out again in a go to fit what scrolls in it on its output.
+const FIT_ROUNDS: usize = 4;
 
 /// What the renderer draws, in order, back to front, in the output's logical coordinates.
 #[derive(Debug, Clone)]
@@ -904,6 +944,8 @@ impl Scene {
             told_scroll: None,
             scrolled: 0.,
             reach: 0.,
+            fit: None,
+            bar: Bar::default(),
         });
         self.set(id, props);
         id
@@ -1308,7 +1350,6 @@ impl Scene {
         if style.max_size.height == LengthPercentageAuto::auto() {
             style.max_size.height = LengthPercentageAuto::length(room.1);
         }
-        let _ = self.tree.set_style(taffy, style);
         let available = Size {
             width: if wide {
                 AvailableSpace::Definite(room.0)
@@ -1321,6 +1362,160 @@ impl Scene {
                 AvailableSpace::MaxContent
             },
         };
+        // What scrolls in it gives way, the last first, for it all to fit on the output, and
+        // takes the room back as there's more: laid out, how far what it holds and doesn't cut
+        // goes past the room it has is taken from what scrolls, until it fits or that does
+        // nothing more.
+        let scrolling = self.scrolling_in(id);
+        let mut was = None;
+        let mut round = 0;
+        let (laid, x, y) = loop {
+            let laid = self.compute_surface(taffy, &style, available, &scrolling);
+            let x = if left {
+                margin[3]
+            } else if right {
+                size.0 - margin[1] - laid.width
+            } else {
+                (size.0 - laid.width) / 2.
+            };
+            let y = if top {
+                margin[0]
+            } else if bottom {
+                size.1 - margin[2] - laid.height
+            } else {
+                (size.1 - laid.height) / 2.
+            };
+            // Beside its node, on the output, as far in as its margins say.
+            let (x, y) = match attach {
+                Some((attach, [nx, ny, nw, nh])) => {
+                    let (w, h) = (laid.width, laid.height);
+                    let at = |side: usize, align: f32| match side {
+                        0 => (nx + (nw - w) * align, ny - attach.gap - h),
+                        1 => (nx + nw + attach.gap, ny + (nh - h) * align),
+                        3 => (nx - attach.gap - w, ny + (nh - h) * align),
+                        _ => (nx + (nw - w) * align, ny + nh + attach.gap),
+                    };
+                    let fits_x = |x: f32| x >= margin[3] && x + w <= size.0 - margin[1];
+                    let fits_y = |y: f32| y >= margin[0] && y + h <= size.1 - margin[2];
+                    // Where there's no room on its side, it goes on the other; where there's no
+                    // room lined up with its start, it lines up with its end, and the other way
+                    // around, as a menu at the pointer does near the output's edges.
+                    let (mut side, mut align) = (attach.side, attach.align);
+                    let (x, y) = at(side, align);
+                    let across = side % 2 == 0;
+                    if !(if across { fits_y(y) } else { fits_x(x) }) {
+                        let (x, y) = at((side + 2) % 4, align);
+                        if if across { fits_y(y) } else { fits_x(x) } {
+                            side = (side + 2) % 4;
+                        }
+                    }
+                    let (x, y) = at(side, align);
+                    if !(if across { fits_x(x) } else { fits_y(y) }) && align != 0.5 {
+                        let (x, y) = at(side, 1. - align);
+                        if if across { fits_x(x) } else { fits_y(y) } {
+                            align = 1. - align;
+                        }
+                    }
+                    let (x, y) = at(side, align);
+                    (
+                        x.min(size.0 - margin[1] - w).max(margin[3]),
+                        y.min(size.1 - margin[2] - h).max(margin[0]),
+                    )
+                }
+                None => (x, y),
+            };
+            round += 1;
+            if scrolling.is_empty() {
+                break (laid, x, y);
+            }
+            let Some((from, to)) = self.extent(id) else {
+                break (laid, x, y);
+            };
+            // The room it has: its output's, or beside a node, the most on either side of it.
+            let room = match attach {
+                Some((attach, [_, ny, _, nh])) if attach.side % 2 == 0 => {
+                    let above = ny - attach.gap - margin[0];
+                    let below = size.1 - margin[2] - (ny + nh + attach.gap);
+                    above.max(below).max(0.)
+                }
+                _ => room.1,
+            };
+            let over = to - from - room;
+            let stuck = was.is_some_and(|was: f32| (was - over).abs() < 0.5);
+            if round >= FIT_ROUNDS || stuck || !self.refit(&scrolling, over) {
+                break (laid, x, y);
+            }
+            was = Some(over);
+        };
+        if let Some(placement) = self.node_mut(id).and_then(|n| n.placement.as_mut()) {
+            placement.origin = [x, y];
+        }
+        self.place(id, [x, y]);
+
+        let edge = placement.reserved_edge().filter(|_| shown)?;
+        let room = match placement.reserve {
+            Reserve::None => return None,
+            Reserve::Pixels(px) => px,
+            Reserve::Own => {
+                margin[edge]
+                    + if edge % 2 == 0 {
+                        laid.height
+                    } else {
+                        laid.width
+                    }
+            }
+        };
+        Some((edge, room))
+    }
+
+    /// The boxes that scroll in surface `id`, in the order they come, but those not displayed.
+    fn scrolling_in(&self, id: NodeId) -> Vec<NodeId> {
+        let mut found = Vec::new();
+        let mut stack = vec![id];
+        while let Some(at) = stack.pop() {
+            let Some(node) = self.node(at) else { continue };
+            if !self.displayed(node) {
+                continue;
+            }
+            if node.look.scroll {
+                found.push(at);
+            }
+            stack.extend(node.children.iter().rev());
+        }
+        found
+    }
+
+    /// Lays surface node `taffy` out with `style` for its own in `available`, and the boxes of
+    /// `scrolling` no taller than they're fit to, and says how big it is. Its own style and
+    /// theirs are theirs again after, for scripts to change; the layout stays until the next.
+    fn compute_surface(
+        &mut self,
+        taffy: taffy::NodeId,
+        style: &Style,
+        available: Size<AvailableSpace>,
+        scrolling: &[NodeId],
+    ) -> Size<f32> {
+        let own = self.tree.style(taffy).cloned().unwrap_or_default();
+        let _ = self.tree.set_style(taffy, style.clone());
+        let mut fitted = Vec::new();
+        for id in scrolling {
+            let Some((fit, at)) = self.node(*id).and_then(|n| Some((n.fit?, n.taffy))) else {
+                continue;
+            };
+            let Ok(theirs) = self.tree.style(at).cloned() else {
+                continue;
+            };
+            let mut style = theirs.clone();
+            let max = theirs.max_size.height.into_raw();
+            style.max_size.height =
+                LengthPercentageAuto::length(if max.tag() == CompactLength::LENGTH_TAG {
+                    max.value().min(fit)
+                } else {
+                    fit
+                });
+            let _ = self.tree.set_style(at, style);
+            fitted.push((at, theirs));
+        }
         let Self {
             tree, nodes, fonts, ..
         } = self;
@@ -1342,81 +1537,104 @@ impl Scene {
             .layout(taffy)
             .map(|l| l.size)
             .unwrap_or(Size::ZERO);
-        // Its own style again, for scripts to change; the layout stays until the next one.
         let _ = self.tree.set_style(taffy, own);
-
-        let x = if left {
-            margin[3]
-        } else if right {
-            size.0 - margin[1] - laid.width
-        } else {
-            (size.0 - laid.width) / 2.
-        };
-        let y = if top {
-            margin[0]
-        } else if bottom {
-            size.1 - margin[2] - laid.height
-        } else {
-            (size.1 - laid.height) / 2.
-        };
-        // Beside its node, on the output, as far in as its margins say.
-        let (x, y) = match attach {
-            Some((attach, [nx, ny, nw, nh])) => {
-                let (w, h) = (laid.width, laid.height);
-                let at = |side: usize, align: f32| match side {
-                    0 => (nx + (nw - w) * align, ny - attach.gap - h),
-                    1 => (nx + nw + attach.gap, ny + (nh - h) * align),
-                    3 => (nx - attach.gap - w, ny + (nh - h) * align),
-                    _ => (nx + (nw - w) * align, ny + nh + attach.gap),
-                };
-                let fits_x = |x: f32| x >= margin[3] && x + w <= size.0 - margin[1];
-                let fits_y = |y: f32| y >= margin[0] && y + h <= size.1 - margin[2];
-                // Where there's no room on its side, it goes on the other; where there's no room
-                // lined up with its start, it lines up with its end, and the other way around, as
-                // a menu at the pointer does near the output's edges.
-                let (mut side, mut align) = (attach.side, attach.align);
-                let (x, y) = at(side, align);
-                let across = side % 2 == 0;
-                if !(if across { fits_y(y) } else { fits_x(x) }) {
-                    let (x, y) = at((side + 2) % 4, align);
-                    if if across { fits_y(y) } else { fits_x(x) } {
-                        side = (side + 2) % 4;
-                    }
-                }
-                let (x, y) = at(side, align);
-                if !(if across { fits_x(x) } else { fits_y(y) }) && align != 0.5 {
-                    let (x, y) = at(side, 1. - align);
-                    if if across { fits_x(x) } else { fits_y(y) } {
-                        align = 1. - align;
-                    }
-                }
-                let (x, y) = at(side, align);
-                (
-                    x.min(size.0 - margin[1] - w).max(margin[3]),
-                    y.min(size.1 - margin[2] - h).max(margin[0]),
-                )
-            }
-            None => (x, y),
-        };
-        if let Some(placement) = self.node_mut(id).and_then(|n| n.placement.as_mut()) {
-            placement.origin = [x, y];
+        for (at, theirs) in fitted {
+            let _ = self.tree.set_style(at, theirs);
         }
-        self.place(id, [x, y]);
+        laid
+    }
 
-        let edge = placement.reserved_edge().filter(|_| shown)?;
-        let room = match placement.reserve {
-            Reserve::None => return None,
-            Reserve::Pixels(px) => px,
-            Reserve::Own => {
-                margin[edge]
-                    + if edge % 2 == 0 {
-                        laid.height
-                    } else {
-                        laid.width
-                    }
+    /// How far up and down from its top what surface `id` holds goes, as it was laid out last,
+    /// but what's cut away by what scrolls: what's out of its flow too, and what's hidden, as
+    /// it's laid out to show.
+    fn extent(&self, id: NodeId) -> Option<(f32, f32)> {
+        let mut span: Option<(f32, f32)> = None;
+        let mut stack = vec![(id, 0f32)];
+        while let Some((at, above)) = stack.pop() {
+            let Some(node) = self.node(at) else { continue };
+            if !self.displayed(node) {
+                continue;
             }
+            let Ok(layout) = self.tree.layout(node.taffy) else {
+                continue;
+            };
+            // The surface's own place on its output isn't counted.
+            let top = if at == id {
+                0.
+            } else {
+                above + layout.location.y
+            };
+            let bottom = top + layout.size.height;
+            span = Some(span.map_or((top, bottom), |(a, b)| (a.min(top), b.max(bottom))));
+            if !node.look.scroll {
+                stack.extend(node.children.iter().map(|child| (*child, top)));
+            }
+        }
+        span
+    }
+
+    /// Gives what's in `scrolling` room to fit, when what it's in goes `over` past the room it
+    /// has, or gives it room back when that's less than none. The last gives way first, and the
+    /// first gets room back first, as far as what it holds goes. Says whether any changed.
+    fn refit(&mut self, scrolling: &[NodeId], over: f32) -> bool {
+        let mut changed = false;
+        let mut left = over.abs();
+        let order: Vec<NodeId> = if over > 0. {
+            scrolling.iter().rev().copied().collect()
+        } else {
+            scrolling.to_vec()
         };
-        Some((edge, room))
+        for id in order {
+            let Some((height, reach)) = self.laid_reach(id) else {
+                continue;
+            };
+            let node = self.node_mut(id).unwrap();
+            if over > 0. {
+                if left < 0.5 {
+                    break;
+                }
+                let take = left.min(height);
+                if take >= 0.5 {
+                    node.fit = Some(height - take);
+                    left -= take;
+                    changed = true;
+                }
+            } else if reach < 0.5 {
+                // What it holds fits it: it needs no less room than it has.
+                node.fit = None;
+            } else if let Some(fit) = node.fit {
+                if left < 0.5 {
+                    continue;
+                }
+                let give = left.min(reach);
+                node.fit = Some(fit.max(height) + give);
+                left -= give;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// How tall box `id` was laid out, and how far what it holds goes past its bottom.
+    fn laid_reach(&self, id: NodeId) -> Option<(f32, f32)> {
+        let node = self.node(id)?;
+        let layout = self.tree.layout(node.taffy).ok()?;
+        let bottom = node
+            .children
+            .iter()
+            .filter_map(|child| {
+                let child = self.node(*child)?;
+                if !self.displayed(child) {
+                    return None;
+                }
+                let l = self.tree.layout(child.taffy).ok()?;
+                Some(l.location.y + l.size.height)
+            })
+            .fold(0f32, f32::max);
+        Some((
+            layout.size.height,
+            (bottom + layout.padding.bottom - layout.size.height).max(0.),
+        ))
     }
 
     /// Where node `id`'s layout puts it on its output, laying the scene out first if it has to:
@@ -1671,10 +1889,169 @@ impl Scene {
         let scrolled = (node.scrolled + by).clamp(0., node.reach);
         if scrolled != node.scrolled {
             node.scrolled = scrolled;
+            node.bar.linger = BAR_LINGER;
             self.layout_dirty = true;
             self.changed = true;
         }
         true
+    }
+
+    /// Moves the scrollbars `elapsed` seconds on, as they come, go and widen, and says whether
+    /// any is still on its way.
+    pub fn tick_bars(&mut self, elapsed: f64) -> bool {
+        let elapsed = elapsed as f32;
+        let step = elapsed / BAR_FADE;
+        let toward = |value: f32, on: bool| {
+            if on {
+                (value + step).min(1.)
+            } else {
+                (value - step).max(0.)
+            }
+        };
+        let mut moving = false;
+        for node in self.nodes.iter_mut().flatten() {
+            if !node.look.scroll {
+                continue;
+            }
+            let bar = &mut node.bar;
+            bar.linger = (bar.linger - elapsed).max(0.);
+            let held = bar.grab.is_some();
+            let on = (
+                bar.near || bar.over || held || bar.linger > 0.,
+                bar.over || held,
+            );
+            let (shown, wide) = (toward(bar.shown, on.0), toward(bar.wide, on.1));
+            if shown != bar.shown || wide != bar.wide {
+                bar.shown = shown;
+                bar.wide = wide;
+                self.changed = true;
+            }
+            let at = |value: f32, on: bool| value == if on { 1. } else { 0. };
+            moving |= !at(shown, on.0) || !at(wide, on.1);
+        }
+        moving
+    }
+
+    /// In how many seconds the next scrollbar that stays after scrolling goes, if any does.
+    pub fn bars_wake_in(&self) -> Option<f32> {
+        self.nodes
+            .iter()
+            .flatten()
+            .filter(|node| node.look.scroll && node.bar.linger > 0.)
+            .map(|node| node.bar.linger)
+            .reduce(f32::min)
+    }
+
+    /// Where the scrollbar of `node` has its track and its thumb, `rect` being where the node is
+    /// drawn, at `scale`, if it has one to show: when what it holds goes past it.
+    fn bar_rects(node: &Node, rect: [f32; 4], scale: f32) -> Option<([f32; 4], [f32; 4])> {
+        let height = rect[3];
+        if !node.look.scroll || !node.look.bar || node.reach <= 0. || height <= 0. {
+            return None;
+        }
+        let reach = node.reach * scale;
+        let size = height.min(BAR_LEAST.max(height * height / (height + reach)));
+        let at = (height - size) * (node.scrolled / node.reach).clamp(0., 1.);
+        let width = (BAR_THIN + (BAR_WIDE - BAR_THIN) * node.bar.wide) * scale;
+        let right = rect[0] + rect[2];
+        Some((
+            [
+                right - BAR_TRACK * scale,
+                rect[1],
+                BAR_TRACK * scale,
+                height,
+            ],
+            [right - BAR_INSET * scale - width, rect[1] + at, width, size],
+        ))
+    }
+
+    /// Tells the scrollbars on output `output` where the pointer is, `None` off it, for those
+    /// whose box it's in to show and those it's over to widen, and says whether any changed.
+    pub fn point_bars(&mut self, at: Option<(&str, [f32; 2])>) -> bool {
+        if !self.nodes.iter().flatten().any(|node| node.look.scroll) {
+            return false;
+        }
+        let (picked, point) = match at {
+            Some((output, point)) => (self.pick(output, point, None), point),
+            None => (Vec::new(), [f32::NAN; 2]),
+        };
+        let mut changed = false;
+        for id in 0..self.nodes.len() {
+            let Some(node) = self.node(id as NodeId) else {
+                continue;
+            };
+            if !node.look.scroll {
+                continue;
+            }
+            let near = picked.contains(&(id as NodeId));
+            let over = near
+                && Self::bar_rects(node, Self::drawn(node), 1.)
+                    .is_some_and(|(track, _)| inside(point, track));
+            let bar = &mut self.nodes[id].as_mut().unwrap().bar;
+            if bar.near != near || bar.over != over {
+                bar.near = near;
+                bar.over = over;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// A press at `point` on output `output`, in `band`: on a scrollbar's thumb, it drags it;
+    /// elsewhere in its track, it goes a page towards it. Says whether it was on a scrollbar.
+    pub fn press_bar(&mut self, output: &str, point: [f32; 2], band: Band) -> bool {
+        let found = self
+            .pick(output, point, Some(band))
+            .into_iter()
+            .rev()
+            .find_map(|id| {
+                let node = self.node(id)?;
+                let (track, thumb) = Self::bar_rects(node, Self::drawn(node), 1.)?;
+                inside(point, track).then_some((id, thumb))
+            });
+        let Some((id, thumb)) = found else {
+            return false;
+        };
+        let height = self.node(id).map_or(0., |node| Self::drawn(node)[3]);
+        if point[1] < thumb[1] {
+            self.scroll(id, -height);
+        } else if point[1] > thumb[1] + thumb[3] {
+            self.scroll(id, height);
+        } else {
+            let node = self.node_mut(id).unwrap();
+            node.bar.grab = Some((point[1], node.scrolled));
+            self.changed = true;
+        }
+        true
+    }
+
+    /// Moves the scrollbars' thumbs being dragged with the pointer, now at height `y`, and says
+    /// whether any is.
+    pub fn drag_bars(&mut self, y: f32) -> bool {
+        let mut dragged = false;
+        for id in 0..self.nodes.len() as NodeId {
+            let Some(node) = self.node(id) else { continue };
+            let Some((from, top)) = node.bar.grab else {
+                continue;
+            };
+            let Some((_, thumb)) = Self::bar_rects(node, Self::drawn(node), 1.) else {
+                continue;
+            };
+            let room = (Self::drawn(node)[3] - thumb[3]).max(1.);
+            let reach = node.reach;
+            self.scroll_to(id, top + (y - from) * reach / room);
+            dragged = true;
+        }
+        dragged
+    }
+
+    /// Lets go of the scrollbars' thumbs being dragged.
+    pub fn release_bars(&mut self) {
+        for node in self.nodes.iter_mut().flatten() {
+            if node.bar.grab.take().is_some() {
+                self.changed = true;
+            }
+        }
     }
 
     /// The nodes that hear of their motion settling and settled since this was last asked.
@@ -2006,9 +2383,25 @@ impl Scene {
             clip
         };
         // What it holds is moved with it.
-        let scaling = scaling.then(Scaling::moved(node));
+        let child_scaling = scaling.then(Scaling::moved(node));
         for child in &node.children {
-            self.draw_node(*child, opacity, clip, scaling, blur, color, out);
+            self.draw_node(*child, opacity, clip, child_scaling, blur, color, out);
+        }
+        // Its scrollbar, over what it holds.
+        if node.bar.shown > 0. {
+            if let Some((_, thumb)) = Self::bar_rects(node, rect, scaling.by) {
+                let ink = Paint::Fg(0.3 + 0.2 * node.bar.wide).resolve(&self.theme);
+                out.0.push(Item::Shape {
+                    rect: thumb,
+                    radii: [thumb[2] / 2.; 4],
+                    material: Material::None,
+                    fill: ink,
+                    border: (0., [0.; 4]),
+                    opacity: opacity * node.bar.shown,
+                    blur,
+                    clip,
+                });
+            }
         }
     }
 
@@ -2255,6 +2648,14 @@ impl Scene {
 }
 
 /// Whether `point` is inside the rectangle `rect` with corners `radii`.
+/// Whether `point` is in `rect`.
+fn inside(point: [f32; 2], rect: [f32; 4]) -> bool {
+    point[0] >= rect[0]
+        && point[0] < rect[0] + rect[2]
+        && point[1] >= rect[1]
+        && point[1] < rect[1] + rect[3]
+}
+
 fn inside_rounded(point: [f32; 2], rect: [f32; 4], radii: [f32; 4]) -> bool {
     let half = [rect[2] / 2., rect[3] / 2.];
     let p = [point[0] - rect[0] - half[0], point[1] - rect[1] - half[1]];
@@ -2551,7 +2952,7 @@ fn apply_layout(style: &mut Style, key: &str, value: &Value) -> bool {
         // A box that scrolls is as small as its style lets it be, not as big as what it holds.
         "overflow" => {
             let overflow = match value.as_str() {
-                Some("scroll") => Overflow::Scroll,
+                Some("scroll" | "auto") => Overflow::Scroll,
                 Some("hidden") => Overflow::Hidden,
                 _ => Overflow::Visible,
             };
@@ -2782,9 +3183,13 @@ fn apply_look(node: &mut Node, key: &str, value: &Value) {
         "scale" => look.scale = value.as_f64().unwrap_or(1.).max(0.) as f32,
         "blur" => look.blur = value.as_f64().unwrap_or(0.).max(0.) as f32,
         "overflow" => {
-            look.clip = matches!(value.as_str(), Some("hidden" | "scroll"));
-            look.scroll = value.as_str() == Some("scroll");
+            look.clip = matches!(value.as_str(), Some("hidden" | "scroll" | "auto"));
+            look.scroll = matches!(value.as_str(), Some("scroll" | "auto"));
+            if !look.scroll {
+                node.fit = None;
+            }
         }
+        "scrollbarWidth" => look.bar = value.as_str() != Some("none"),
         "visibility" => node.hidden = value.as_str() == Some("hidden"),
         "hidden" => node.hidden = value.as_bool().unwrap_or(false),
         // How long its moves take, in seconds: all of them, or each kind's.
@@ -3652,6 +4057,80 @@ export default function Labels() {
         scene.lay_out();
         settle(&mut scene);
         assert_eq!(scene.frame(rows[4]).unwrap()[1], top + 50.);
+    }
+
+    #[test]
+    fn what_scrolls_gives_way_for_its_surface_to_fit_on_its_output_and_takes_room_back() {
+        let mut scene = Scene::new();
+        let (_, column) = surface(
+            &mut scene,
+            serde_json::json!({ "anchor": ["top", "left", "right"] }),
+            serde_json::json!({ "flexDirection": "column" }),
+        );
+        let header = scene.create(
+            "box",
+            &serde_json::json!({ "height": 100, "flexShrink": 0 }),
+        );
+        let list = scene.create(
+            "box",
+            &serde_json::json!({ "overflow": "auto", "flexDirection": "column" }),
+        );
+        let footer = scene.create("box", &serde_json::json!({ "height": 40, "flexShrink": 0 }));
+        for node in [header, list, footer] {
+            scene.append(column, node, None);
+        }
+        for _ in 0..30 {
+            let row = scene.create("box", &serde_json::json!({ "height": 50, "flexShrink": 0 }));
+            scene.append(list, row, None);
+        }
+        // Fifteen hundred tall, it's cut to what's left of the output under the header, over
+        // the footer, nothing above it saying how tall it may be.
+        scene.lay_out();
+        assert_eq!(scene.layout(list).unwrap()[3], 940.);
+        assert_eq!(scene.layout(footer).unwrap()[1], 1040.);
+        // The header gone, it takes its room back.
+        scene.set(header, &serde_json::json!({ "display": "none" }));
+        scene.lay_out();
+        assert_eq!(scene.layout(list).unwrap()[3], 1040.);
+
+        // Out of its surface's flow, as a panel over an island is, it gives way too.
+        let mut scene = Scene::new();
+        let (_, island) = surface(
+            &mut scene,
+            serde_json::json!({ "anchor": ["top", "left", "right"] }),
+            serde_json::json!({ "height": 36, "width": 400 }),
+        );
+        let panel = scene.create(
+            "box",
+            &serde_json::json!({
+                "position": "absolute", "top": 16, "left": 0, "right": 0,
+                "flexDirection": "column",
+            }),
+        );
+        let list = scene.create(
+            "box",
+            &serde_json::json!({ "overflow": "auto", "flexDirection": "column" }),
+        );
+        scene.append(island, panel, None);
+        scene.append(panel, list, None);
+        for _ in 0..30 {
+            let row = scene.create("box", &serde_json::json!({ "height": 50, "flexShrink": 0 }));
+            scene.append(list, row, None);
+        }
+        scene.lay_out();
+        assert_eq!(scene.layout(list).unwrap()[3], 1080. - 16.);
+        // Its bar shows what it holds goes on: drawn while it's scrolled.
+        assert!(scene.scroll(list, 100.));
+        scene.tick_bars(0.5);
+        scene.lay_out();
+        settle(&mut scene);
+        let frame = scene.frame(list).unwrap();
+        let thumbs = scene
+            .draw_all("DP-1")
+            .into_iter()
+            .filter(|item| matches!(item, Item::Shape { rect, .. } if rect[0] > frame[0] + frame[2] - 12.))
+            .count();
+        assert_eq!(thumbs, 1);
     }
 
     #[test]

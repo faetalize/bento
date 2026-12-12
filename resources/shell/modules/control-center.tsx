@@ -149,7 +149,8 @@ export function NotificationCenter(props: { onUsed?: () => void }) {
           />
         </Show>
       </box>
-      <box style={{ flexDirection: "column", gap: 6, overflow: "hidden" }}>
+      {/* Scrolls where the panel would go past the output's edge. */}
+      <box style={{ flexDirection: "column", gap: 6, overflow: "auto" }}>
         <For each={shownNotes()} fallback={<Note>No Notifications</Note>}>
           {(n) => <NotificationCard notification={n} onUsed={props.onUsed} />}
         </For>
