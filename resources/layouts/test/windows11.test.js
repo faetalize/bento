@@ -614,6 +614,32 @@ test("a quick Alt+Tab goes back to the window used before", async () => {
     assert.equal(h.focused(), a);
 });
 
+test("a switcher that opens under the pointer keeps its selection until the pointer moves", async () => {
+    const h = await load();
+    const a = h.open({ size: SIZE });
+    const b = h.open({ size: SIZE });
+    const c = h.open({ size: SIZE });
+
+    h.keyDown("Alt_L");
+    h.action("switch-windows");
+    assert.deepEqual(showing(h).windows, [c, b, a]);
+    // The card of the window in use opens under the pointer, which hasn't moved.
+    const card = h.tree().node(copyOf(h, c)).parent;
+    h.pointer(card, "pointerenter");
+    assert.equal(showing(h).selected, 1);
+    h.keyUp("Alt_L");
+    assert.equal(h.focused(), b);
+    // The switcher has faded away.
+    h.advanceTime(1000);
+
+    h.keyDown("Alt_L");
+    h.action("switch-windows");
+    h.pointer(h.tree().node(copyOf(h, a)).parent, "pointermove");
+    assert.equal(showing(h).selected, 2);
+    h.keyUp("Alt_L");
+    assert.equal(h.focused(), a);
+});
+
 test("Alt+Tab shows minimized windows, and picking one brings it back", async () => {
     const h = await load();
     const a = h.open({ size: SIZE });
@@ -791,6 +817,25 @@ test("show-layouts snaps the focused window into a zone, then offers the rest", 
     assert.deepEqual(h.rect(a), rect(859, 16, 405, 688));
     assert.equal(showing(h), null);
     assert.equal(h.keyboard.grabbed, false);
+});
+
+test("a layouts picker that opens under the pointer keeps its selection until the pointer moves", async () => {
+    const h = await load();
+    const a = h.open({ size: SIZE });
+    h.action("show-layouts");
+    const tree = h.tree();
+    const zones = tree.order().filter((id) => {
+        const { kind, props } = tree.node(id);
+        return kind === "box" && props.interactive && props.cornerRadius === 4;
+    });
+    // The second half opens under the pointer, which hasn't moved.
+    h.pointer(zones[1], "pointerenter");
+    assert.equal(showing(h).selected, 0);
+    // The first of the three columns.
+    h.pointer(zones[4], "pointermove");
+    assert.equal(showing(h).selected, 4);
+    h.key("Return");
+    assert.deepEqual(h.rect(a), rect(16, 16, 405, 688));
 });
 
 test("show-layouts closes with Escape, or a click outside it", async () => {

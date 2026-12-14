@@ -1118,7 +1118,11 @@ export default function create(bento) {
                 interactive: true,
             });
             card.addEventListener("click", () => state.pick(i));
-            card.addEventListener("pointerenter", () => state.select(i));
+            // Only moving onto a card selects it: one that opens under a still pointer gets a
+            // `pointerenter` too, and would take the selection from the keyboard.
+            card.addEventListener("pointermove", () => {
+                if (state.selected !== i) state.select(i);
+            });
             root.append(card);
             card.append(
                 bento.createNode("text", {
@@ -1388,7 +1392,10 @@ export default function create(bento) {
                     interactive: true,
                 });
                 node.addEventListener("click", () => state.pick(i));
-                node.addEventListener("pointerenter", () => state.select(i));
+                // Only moving onto a zone selects it, as for the switcher's cards.
+                node.addEventListener("pointermove", () => {
+                    if (state.selected !== i) state.select(i);
+                });
                 root.append(node);
                 nodes.push(node);
             }
