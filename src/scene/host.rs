@@ -6427,6 +6427,33 @@ mod tests {
     }
 
     #[test]
+    fn the_launchers_caret_is_as_tall_the_first_time_it_opens() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        // How tall its caret is once the launcher is open, as it last showed while it blinks.
+        let mut open = || {
+            host.shell_action("toggle-launcher", &[], Some(String::from("DP-1")));
+            let mut caret = None;
+            for _ in 0..30 {
+                now += Duration::from_millis(100);
+                host.advance(now, Some(1.));
+                let scene = host.shell.as_ref().unwrap().scene.borrow();
+                let items = scene.draw_all("DP-1");
+                let shown = items.iter().find_map(|item| match item {
+                    // Below the islands, where the launcher is.
+                    Item::Shape { rect, .. } if rect[2] < 3. && rect[1] > 100. => Some(rect[3]),
+                    _ => None,
+                });
+                caret = shown.or(caret);
+            }
+            host.shell_action("toggle-launcher", &[], Some(String::from("DP-1")));
+            settle(&mut host, &mut now);
+            caret.expect("a caret")
+        };
+        let first = open();
+        assert_eq!(first, open());
+    }
+
+    #[test]
     fn the_caret_keeps_up_with_typing() {
         let mut host = SceneHost::default();
         let outputs = [(String::from("DP-1"), (1920., 1080.))];

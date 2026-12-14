@@ -1042,6 +1042,7 @@ function destroy(node: Node) {
     // Its id may go to another node now, which nothing done to this one may touch.
     one.dead = true;
     if (focusedInput === one) focusInput(null);
+    if (one.input) measures.delete(one.input.field);
     for (const child of one.held) forget(child);
   };
   forget(node);
@@ -1262,6 +1263,8 @@ export { For, Show, Switch, Match, Repeat, Errored, Loading, Reveal } from "soli
 
 interface InputState {
   current: string;
+  /** The node in bento's scene that holds what's typed. */
+  field: number;
   set(name: string, value: any): void;
   setText(text: string): void;
   key(event: any): boolean;
@@ -1269,6 +1272,11 @@ interface InputState {
 }
 
 let focusedInput: Node | null = null;
+
+// What puts each input's caret and selection where they are, by the node that holds what's typed,
+// for when its layout changes. An input is first measured before it's in anything, so without the
+// font size it inherits there.
+const measures = new Map<number, () => void>();
 
 function focusInput(node: Node | null) {
   if (focusedInput === node) return;
@@ -1289,7 +1297,7 @@ function focusInput(node: Node | null) {
 function makeInput(node: Node) {
   // The input's own box holds what's typed, the placeholder, the caret and the selection.
   node.own = { flexGrow: 1, flexShrink: 1, minWidth: 0, cursor: "text" };
-  const field = native.create("input", "{}");
+  const field = native.create("input", JSON.stringify({ events: ["layout"] }));
   const hint = native.create("text", JSON.stringify({ position: "absolute", top: 0, left: 0 }));
   const caret = native.create("box", "{}");
   native.append(node.id, field, -1);
@@ -1311,23 +1319,16 @@ function makeInput(node: Node) {
     }));
   };
 
-  const show = (json: string | undefined) => {
-    const state = read<any>(json, null);
-    if (!state) return null;
+  // Where the caret and the selection are, as last placed.
+  let placed = "";
+  const placing = (state: any) => JSON.stringify([state.caretRect, state.selection]);
+  const place = (state: any, look: Record<string, unknown>) => {
+    placed = placing(state);
     const [x, y, , h] = state.caretRect;
-    // Moved, the caret glides there at bento's pace; typing, as fast as the typing goes.
-    const typed = state.text !== input.current;
-    let transition: number | null = null;
-    if (typed) {
-      const now = Date.now();
-      transition = Math.min(Math.max((now - lastTyped) / 2000, 0.04), settling() / 1000);
-      lastTyped = now;
-    }
     native.set(caret, JSON.stringify({
       position: "absolute", left: x, top: y, width: 1.5, height: h, background: "fg",
-      borderRadius: 1, opacity: node.focused ? 1 : 0, transition, ...looks.caret,
+      borderRadius: 1, ...look, ...looks.caret,
     }));
-    showHint(state.text);
     for (const mark of marks) native.remove(mark);
     marks = state.selection.map(([sx, sy, sw, sh]: number[]) => {
       const mark = native.create("box", JSON.stringify({
@@ -1337,6 +1338,26 @@ function makeInput(node: Node) {
       native.append(node.id, mark, 0);
       return mark;
     });
+  };
+  // Laid out differently, they're somewhere else at once, with nothing typed or moved.
+  measures.set(field, () => {
+    const state = read<any>(native.edit(field, "{}"), null);
+    if (state && placing(state) !== placed) place(state, { animate: false });
+  });
+
+  const show = (json: string | undefined) => {
+    const state = read<any>(json, null);
+    if (!state) return null;
+    // Moved, the caret glides there at bento's pace; typing, as fast as the typing goes.
+    const typed = state.text !== input.current;
+    let transition: number | null = null;
+    if (typed) {
+      const now = Date.now();
+      transition = Math.min(Math.max((now - lastTyped) / 2000, 0.04), settling() / 1000);
+      lastTyped = now;
+    }
+    place(state, { opacity: node.focused ? 1 : 0, transition, animate: true });
+    showHint(state.text);
     if (typed) {
       input.current = state.text;
       onInput?.(input.current);
@@ -1358,6 +1379,7 @@ function makeInput(node: Node) {
 
   const input: InputState = {
     current: "",
+    field,
     set(name, value) {
       if (name === "value") {
         input.setText(value ?? "");
@@ -1500,6 +1522,7 @@ function handle(event: any) {
       pointer(node, "onScrolled", { top: event.top, reach: event.reach, height: event.height });
       return;
     case "layout":
+      measures.get(event.id)?.();
       pointer(node, "onLayout", {
         x: event.x, y: event.y, width: event.width, height: event.height,
       });
