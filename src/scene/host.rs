@@ -3865,6 +3865,74 @@ mod tests {
 
     /// Shells written before bento had placements may have a setting of that name: theirs counts,
     /// and bento's placements are left out of that shell.
+    /// Where the dividers on `output` are, from the left: the lines 1 wide and `length` long.
+    fn dividers(host: &SceneHost, output: &str, length: f32) -> Vec<f32> {
+        let scene = host.shell.as_ref().unwrap().scene.borrow();
+        let mut lines: Vec<f32> = scene
+            .draw_all(output)
+            .iter()
+            .filter_map(|item| match item {
+                Item::Shape { rect, .. } if rect[2] == 1. && rect[3] == length => Some(rect[0]),
+                _ => None,
+            })
+            .collect();
+        lines.sort_by(f32::total_cmp);
+        lines
+    }
+
+    #[test]
+    fn a_divider_shows_only_between_things_that_show() {
+        const ITEM: &str = r#"{"type":"tray","items":[{"id":":1.5/StatusNotifierItem","name":"thing","title":"Thing","icon":"thing-tray-symbolic","menu":false,"attention":false}]}"#;
+        for (shell, length) in [("unix", 16.), ("windows", 24.)] {
+            super::super::modules::TEST_ENTRY
+                .with(|entry| *entry.borrow_mut() = Some(format!("bento:shells/{shell}")));
+            let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+            super::super::modules::TEST_ENTRY.with(|entry| *entry.borrow_mut() = None);
+            // On the right, with nothing in the tray, only the clipboard and the status have a
+            // line between them. The one at the very end is the taskbar's sliver's.
+            let right = |host: &SceneHost| {
+                let mut lines = dividers(host, "DP-1", length);
+                lines.retain(|x| (960. ..1900.).contains(x));
+                lines
+            };
+            let clipboard = middle_of(&host, "DP-1", "edit-paste-symbolic")[0];
+            let lines = right(&host);
+            assert_eq!(lines.len(), 1, "{shell}, with an empty tray: {lines:?}");
+            assert!(lines[0] > clipboard, "{shell}: {lines:?}");
+
+            // Once the tray has something, there's a line after it, until it's empty again.
+            host.data_line(ITEM);
+            settle(&mut host, &mut now);
+            let clipboard = middle_of(&host, "DP-1", "edit-paste-symbolic")[0];
+            let lines = right(&host);
+            assert_eq!(lines.len(), 2, "{shell}: {lines:?}");
+            assert!(lines[0] < clipboard, "{shell}: {lines:?}");
+            host.data_line(r#"{"type":"tray","items":[]}"#);
+            settle(&mut host, &mut now);
+            assert_eq!(right(&host).len(), 1, "{shell}");
+        }
+
+        // The unix shell's loadouts, hidden on an output, take the line before them along.
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        let left = |host: &SceneHost| {
+            let mut lines = dividers(host, "DP-1", 16.);
+            lines.retain(|x| *x < 960.);
+            lines.len()
+        };
+        assert_eq!(left(&host), 1);
+        host.settings.clone().unwrap().borrow_mut().write_file(
+            "unix {\n    placed {\n        component name=\"loadouts.LoadoutPill\" \
+             shown=false\n    }\n}\n",
+        );
+        let outputs = [
+            (String::from("DP-1"), (1920., 1080.)),
+            (String::from("DP-2"), (1920., 1080.)),
+        ];
+        host.ensure_loaded(&outputs, None, UNIX, None, serde_json::json!({ "gaps": 8 }));
+        settle(&mut host, &mut now);
+        assert_eq!(left(&host), 0);
+    }
+
     #[test]
     fn a_shell_with_a_placed_of_its_own_keeps_it() {
         let dir = std::env::temp_dir().join(format!("bento-placed-{}", std::process::id()));
@@ -4563,6 +4631,26 @@ mod tests {
         settle(&mut host, &mut now);
         assert!(shows(&host, "DP-1", "Equalizer"), "the page's title");
         commands(&host);
+
+        // Each band's knob is on its track, flat in the middle of it.
+        let parts = |width: f32, height: f32| {
+            let scene = host.shell.as_ref().unwrap().scene.borrow();
+            let mut middles: Vec<[f32; 2]> = scene
+                .draw_all("DP-1")
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Shape { rect, .. } if rect[2] == width && rect[3] == height => {
+                        Some([rect[0] + width / 2., rect[1] + height / 2.])
+                    }
+                    _ => None,
+                })
+                .collect();
+            middles.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            middles
+        };
+        let knobs = parts(14., 14.);
+        assert_eq!(knobs.len(), 10);
+        assert_eq!(parts(6., 150.), knobs);
 
         let bass = middle_of(&host, "DP-1", "Bass Boost");
         click(&mut host, "DP-1", bass);
@@ -5524,6 +5612,183 @@ mod tests {
     }
 
     #[test]
+    fn toasts_settle_apart_from_each_other_and_the_island() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        for id in 1..=3 {
+            host.data_line(&notification(id, &format!("Message {id}"), false));
+        }
+        // Long enough for them to come to rest, and short of their time being up.
+        for _ in 0..100 {
+            now += Duration::from_millis(16);
+            host.advance(now, Some(1.));
+        }
+        let scene = host.shell.as_ref().unwrap().scene.borrow();
+        let items = scene.draw_all("DP-1");
+        // The glass at the right end of the output: the status island, then the toasts.
+        let mut column: Vec<_> = glass_of(&items)
+            .into_iter()
+            .map(|piece| piece.0)
+            .filter(|[x, _, w, _]| x + w > 1900. && *w < 1900.)
+            .collect();
+        column.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        assert_eq!(column.len(), 4, "{column:?}");
+        for pair in column.windows(2) {
+            let gap = pair[1][1] - (pair[0][1] + pair[0][3]);
+            // Closer than half of how far glass melts, two edges swell until they meet.
+            assert!(
+                gap > MELT / 2.,
+                "they melt into one, {gap} apart: {column:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_notification_reads_in_full_in_the_control_center() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        let summary = "A title that doesn't fit on the one line that there is for it in the card";
+        let body = "The first line.<br/>The second, after a break &amp; with more to say than \
+                    fits in a row of the card.\n\n\n  And a last one, after some room, that brings \
+                    it past what a toast has room for, so it's only here that it reads to its end.";
+        host.data_line(
+            &serde_json::json!({
+                "type": "notification", "event": "shown", "id": 1, "app": "Chat",
+                "summary": summary, "body": body, "actions": [], "urgency": 1, "timeout": 1000,
+                "image": null, "appIcon": null, "transient": false,
+            })
+            .to_string(),
+        );
+        settle(&mut host, &mut now);
+        open_control_center(&mut host, &mut now);
+        // Its lines are its own, with one empty one at most between two.
+        let full = "The first line.\nThe second, after a break & with more to say than fits in a \
+                    row of the card.\n\nAnd a last one, after some room, that brings it past what a \
+                    toast has room for, so it's only here that it reads to its end.";
+        assert!(shows(&host, "DP-1", full));
+        // The title takes a second line rather than being cut short.
+        let frame = {
+            let scene = host.shell.as_ref().unwrap().scene.borrow();
+            scene.find("DP-1", summary)[0]
+        };
+        assert!(frame[3] > 30., "{frame:?}");
+    }
+
+    #[test]
+    fn only_so_many_toasts_show_and_the_rest_are_counted() {
+        for shell in ["unix", "windows"] {
+            super::super::modules::TEST_ENTRY
+                .with(|entry| *entry.borrow_mut() = Some(format!("bento:shells/{shell}")));
+            let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+            super::super::modules::TEST_ENTRY.with(|entry| *entry.borrow_mut() = None);
+            let pause = |host: &mut SceneHost, now: &mut Instant| {
+                for _ in 0..60 {
+                    *now += Duration::from_millis(16);
+                    host.advance(*now, Some(1.));
+                }
+            };
+            for id in 1..=20 {
+                host.data_line(&notification(id, &format!("Message {id}"), false));
+            }
+            pause(&mut host, &mut now);
+            // Every piece of glass is on the output, and is drawn: bento draws so many at a depth.
+            let glass = {
+                let scene = host.shell.as_ref().unwrap().scene.borrow();
+                glass_of(&scene.draw_all("DP-1"))
+            };
+            assert!(
+                glass.len() <= crate::protocols::bento_shell::MAX_GLASS_SHAPES,
+                "{shell}: {} pieces",
+                glass.len()
+            );
+            for ([_, y, _, h], _, _) in &glass {
+                assert!(*y >= 0. && y + h <= 1080., "{shell}: {glass:?}");
+            }
+            let showing = |host: &SceneHost| -> Vec<u32> {
+                (1..=30)
+                    .filter(|id| shows(host, "DP-1", &format!("Message {id}")))
+                    .collect()
+            };
+            assert_eq!(showing(&host), [17, 18, 19, 20], "{shell}: the newest");
+            assert!(shows(&host, "DP-1", "+16 More"), "{shell}");
+
+            // Pushed out from under the pointer, one's time runs all the same, so that none is
+            // left over once the rest are gone.
+            let oldest = middle_of(&host, "DP-1", "Message 17");
+            host.pointer_at(Some(("DP-1", oldest)));
+            pause(&mut host, &mut now);
+            for id in 21..=24 {
+                host.data_line(&notification(id, &format!("Message {id}"), false));
+            }
+            host.pointer_at(Some(("DP-1", [400., 500.])));
+            pause(&mut host, &mut now);
+            assert_eq!(showing(&host), [21, 22, 23, 24], "{shell}");
+            for _ in 0..3 {
+                settle(&mut host, &mut now);
+            }
+            assert!(showing(&host).is_empty(), "{shell}");
+
+            // The count opens the notification center, which lists them.
+            for id in 25..=30 {
+                host.data_line(&notification(id, &format!("Message {id}"), false));
+            }
+            pause(&mut host, &mut now);
+            let more = middle_of(&host, "DP-1", "+2 More");
+            assert!(!shows(&host, "DP-1", "Clear All"), "{shell}");
+            click(&mut host, "DP-1", more);
+            settle(&mut host, &mut now);
+            assert!(shows(&host, "DP-1", "Clear All"), "{shell}");
+            assert!(shows(&host, "DP-1", "Message 30"), "{shell}");
+        }
+    }
+
+    #[test]
+    fn a_toast_is_sent_away_by_its_close_button_or_dragged_aside() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        let toast = |id: u32| {
+            serde_json::json!({
+                "type": "notification", "event": "shown", "id": id, "app": "Chat",
+                "summary": format!("Message {id}"), "body": "", "actions": [["default", ""]],
+                "urgency": 1, "timeout": 60000, "image": null, "appIcon": null,
+                "transient": false,
+            })
+            .to_string()
+        };
+        let dismiss = |id: u32| serde_json::json!({ "cmd": "dismiss", "id": id });
+        for id in 1..=4 {
+            host.data_line(&toast(id));
+        }
+        settle(&mut host, &mut now);
+        commands(&host);
+
+        // The newest is on top, and the first close button is its own. It does nothing else.
+        let close = middle_of(&host, "DP-1", "window-close-symbolic");
+        assert!((close[1] - middle_of(&host, "DP-1", "Message 4")[1]).abs() < 8.);
+        click(&mut host, "DP-1", close);
+        assert_eq!(commands(&host), [dismiss(4)]);
+
+        // Dragged a little, it goes back to its place, and that isn't a click on it.
+        let at = middle_of(&host, "DP-1", "Message 3");
+        drag_to(&mut host, &mut now, at, [at[0] - 40., at[1]]);
+        assert_eq!(middle_of(&host, "DP-1", "Message 3"), at);
+        assert!(commands(&host).is_empty());
+
+        // Further, to either side, it goes.
+        for (id, far) in [(3, -120.), (2, 120.)] {
+            let at = middle_of(&host, "DP-1", &format!("Message {id}"));
+            drag_to(&mut host, &mut now, at, [at[0] + far, at[1]]);
+            assert_eq!(commands(&host), [dismiss(id)]);
+            assert!(!shows(&host, "DP-1", &format!("Message {id}")));
+        }
+
+        // The rest are still there, and a click still does what one is for.
+        let at = middle_of(&host, "DP-1", "Message 1");
+        click(&mut host, "DP-1", at);
+        let sent = commands(&host);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["cmd"], "invoke");
+        assert_eq!(sent[0]["id"], 1);
+    }
+
+    #[test]
     fn a_search_fields_placeholder_is_on_one_line() {
         let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
         let one_line = |host: &SceneHost, placeholder: &str, size: f32| {
@@ -6257,6 +6522,33 @@ mod tests {
             glass[2], 720.,
             "stretched to its full width, not a circle: {glass:?}"
         );
+    }
+
+    #[test]
+    fn the_launchers_caret_is_as_tall_the_first_time_it_opens() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        // How tall its caret is once the launcher is open, as it last showed while it blinks.
+        let mut open = || {
+            host.shell_action("toggle-launcher", &[], Some(String::from("DP-1")));
+            let mut caret = None;
+            for _ in 0..30 {
+                now += Duration::from_millis(100);
+                host.advance(now, Some(1.));
+                let scene = host.shell.as_ref().unwrap().scene.borrow();
+                let items = scene.draw_all("DP-1");
+                let shown = items.iter().find_map(|item| match item {
+                    // Below the islands, where the launcher is.
+                    Item::Shape { rect, .. } if rect[2] < 3. && rect[1] > 100. => Some(rect[3]),
+                    _ => None,
+                });
+                caret = shown.or(caret);
+            }
+            host.shell_action("toggle-launcher", &[], Some(String::from("DP-1")));
+            settle(&mut host, &mut now);
+            caret.expect("a caret")
+        };
+        let first = open();
+        assert_eq!(first, open());
     }
 
     #[test]

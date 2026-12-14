@@ -339,6 +339,13 @@ melts down out of it like a drop of liquid, pulls away and settles into its toas
 up into it the same way when it's dismissed. It has to feel like one liquid, never like a second
 panel sliding out of the first.
 
+Settled, notifications are apart, with a gap between each. Each has a close button, as in the
+notification center, and dragging one to the left or the right dismisses it too.
+
+These have one standard look, critical ones too: what tells a critical one apart is its sound. The
+notification center is where one is read in full, up to a reasonable length. Only the newest four
+show at once, with a count of the rest that opens the notification center.
+
 ## On-screen indicators show at the bottom
 
 On-screen indicators, like volume, brightness and caps lock, show at the bottom middle of the

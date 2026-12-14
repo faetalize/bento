@@ -9,7 +9,7 @@ import {
   Surface, action, focusedOutput, outputs, useModule, type Meta, type Style,
 } from "bento";
 import { createSignal, For, Show } from "solid-js";
-import { Divider, Flyout, popup } from "bento:modules/ui";
+import { Divided, Flyout, popup } from "bento:modules/ui";
 import { ClipboardHistory } from "bento:modules/clipboard";
 import { Clock, Month } from "bento:modules/clock";
 import { Toasts, notifications } from "bento:modules/notifications";
@@ -151,49 +151,61 @@ function Taskbar(props: { output: string }) {
           >
             {/* Three areas, a line between each: the tray, quick things like the sound output
                 switcher and the clipboard, and quick settings with the clock. */}
-            <Tray output={output} side="top" gap={over(28)} />
-            <Divider length={24} style={{ margin: [0, 4] }} />
-            {/* While sound outputs are pinned, a click goes to the next, and a right click opens
-                quick settings, where they're pinned. */}
-            <OutputSwitcher style={SMALL} onMore={() => popup.open(quick)} />
-            <box
-              ref={setClipboardButton}
-              style={[SMALL, { alignItems: "center", justifyContent: "center" }, popup.is(clipboard) && { background: "fg/0.1" }]}
-              onClick={() => popup.toggle(clipboard)}
-            >
-              <image icon="edit-paste-symbolic" />
-            </box>
-            <Divider length={24} style={{ margin: [0, 4] }} />
-            <BarButton
-              ref={setQuickButton}
-              open={popup.is(quick)}
-              onClick={() => popup.toggle(quick)}
-            >
-              <image icon={networkIcon()} />
-              <Show when={out()}>
-                <image icon={volumeIcon(out())} />
-              </Show>
-              <Show when={battery()}>
-                <image icon={battery()!.icon} />
-              </Show>
-            </BarButton>
-            <BarButton
-              ref={setClockButton}
-              open={popup.is(calendar)}
-              onClick={() => popup.toggle(calendar)}
-            >
-              <Clock lines={2} />
-              <Show
-                when={notifications.doNotDisturb()}
-                fallback={
-                  <Show when={notifications.unseen()}>
-                    <box style={{ width: 8, height: 8, borderRadius: 4, background: "accent" }} />
-                  </Show>
-                }
-              >
-                <image icon="notifications-disabled-symbolic" />
-              </Show>
-            </BarButton>
+            <Divided
+              length={24}
+              style={{ margin: [0, 4] }}
+              groups={[
+                () => <Tray output={output} side="top" gap={over(28)} />,
+                () => (
+                  <>
+                    {/* While sound outputs are pinned, a click goes to the next, and a right click opens
+                        quick settings, where they're pinned. */}
+                    <OutputSwitcher style={SMALL} onMore={() => popup.open(quick)} />
+                    <box
+                      ref={setClipboardButton}
+                      style={[SMALL, { alignItems: "center", justifyContent: "center" }, popup.is(clipboard) && { background: "fg/0.1" }]}
+                      onClick={() => popup.toggle(clipboard)}
+                    >
+                      <image icon="edit-paste-symbolic" />
+                    </box>
+                  </>
+                ),
+                () => (
+                  <>
+                    <BarButton
+                      ref={setQuickButton}
+                      open={popup.is(quick)}
+                      onClick={() => popup.toggle(quick)}
+                    >
+                      <image icon={networkIcon()} />
+                      <Show when={out()}>
+                        <image icon={volumeIcon(out())} />
+                      </Show>
+                      <Show when={battery()}>
+                        <image icon={battery()!.icon} />
+                      </Show>
+                    </BarButton>
+                    <BarButton
+                      ref={setClockButton}
+                      open={popup.is(calendar)}
+                      onClick={() => popup.toggle(calendar)}
+                    >
+                      <Clock lines={2} />
+                      <Show
+                        when={notifications.doNotDisturb()}
+                        fallback={
+                          <Show when={notifications.unseen()}>
+                            <box style={{ width: 8, height: 8, borderRadius: 4, background: "accent" }} />
+                          </Show>
+                        }
+                      >
+                        <image icon="notifications-disabled-symbolic" />
+                      </Show>
+                    </BarButton>
+                  </>
+                ),
+              ]}
+            />
             {/* The sliver at the end shows the desktop. */}
             <box
               style={{
@@ -233,6 +245,7 @@ function Taskbar(props: { output: string }) {
         from={bar()}
         side="top"
         held={popup.is(calendar) || focusedOutput() !== output}
+        onMore={() => popup.open(calendar)}
       />
     </>
   );

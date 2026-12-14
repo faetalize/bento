@@ -5,7 +5,7 @@ import {
   Surface, after, css, outputs, paced, settling, useKeyboard, type Edge, type JSX, type KeyEvent,
   type Offset, type TextProps,
 } from "bento";
-import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { children, createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 
 /** What's lit, like the current workspace or a slider's level: the accent, see-through enough
  * to keep the glass under it. */
@@ -505,6 +505,27 @@ export function Divider(props: { length?: number; style?: any }) {
   );
 }
 
+/** Groups of things in a row, as `groups` makes them, with a `Divider` between each two. A group
+ * with nothing in it now, as when its components are hidden, has no line: what's in a group is
+ * looked at, so a component with nothing to show is to be nothing, not an empty box. */
+export function Divided(props: { groups: (() => JSX.Element)[]; length?: number; style?: any }) {
+  const groups = untrack(() => props.groups).map((group) => children(group));
+  const filled = (group: (typeof groups)[number]) =>
+    group.toArray().some((one) => one != null && typeof one !== "boolean" && one !== "");
+  return (
+    <For each={groups}>
+      {(group, at) => (
+        <>
+          <Show when={filled(group) && groups.slice(0, at()).some(filled)}>
+            <Divider length={props.length} style={props.style} />
+          </Show>
+          {group()}
+        </>
+      )}
+    </For>
+  );
+}
+
 /** A section's title. */
 export function Heading(props: { children: TextProps["children"] }) {
   return <text style={{ fontSize: 12, fontWeight: 700, color: "fg/0.6" }}>{props.children}</text>;
@@ -559,18 +580,27 @@ export function Row(props: RowProps) {
   );
 }
 
-/** Text without its markup, at most `length` long, as notifications and the clipboard give it. */
-export function plain(markup: unknown, length = 180) {
-  const flat = String(markup ?? "")
+/** Text without its markup, at most `length` long, as notifications and the clipboard give it:
+ * on one line, or with `lines`, keeping its own line breaks in as many lines, with one empty one
+ * at most between two. */
+export function plain(markup: unknown, length = 180, lines = 1) {
+  const text = String(markup ?? "")
+    .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<[^>]*>/g, "")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
     .replace(/&amp;/g, "&")
-    .replace(/\s+/g, " ")
     .trim();
-  return flat.length > length ? `${flat.slice(0, length - 1).trimEnd()}…` : flat;
+  const all = lines === 1
+    ? [text.replace(/\s+/g, " ")]
+    : text.split("\n").map((line) => line.replace(/\s+/g, " ").trim())
+      .filter((line, i, list) => line !== "" || list[i - 1] !== "");
+  const kept = all.slice(0, lines).join("\n");
+  return kept.length > length || all.length > lines
+    ? `${kept.slice(0, length - 1).trimEnd()}…`
+    : kept;
 }
 
 // ------------------------------------------------------------------------------------------------

@@ -1229,7 +1229,7 @@ function EqualizerPage(props: { device: string }) {
           {`${gain() > 0 ? "+" : ""}${gain()}`}
         </text>
         <box
-          style={{ width: 24, height: 150, alignItems: "center", cursor: "pointer" }}
+          style={{ width: 24, height: 150, justifyContent: "center", cursor: "pointer" }}
           onPress={(event) => event.button === 1 && at(event)}
           onDrag={at}
           onRelease={() => {
