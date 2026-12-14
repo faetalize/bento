@@ -343,7 +343,8 @@ Settled, notifications are apart, with a gap between each. Each has a close butt
 notification center, and dragging one to the left or the right dismisses it too.
 
 These have one standard look, critical ones too: what tells a critical one apart is its sound. The
-notification center is where one is read in full, up to a reasonable length.
+notification center is where one is read in full, up to a reasonable length. Only the newest four
+show at once, with a count of the rest that opens the notification center.
 
 ## On-screen indicators show at the bottom
 

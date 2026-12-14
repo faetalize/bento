@@ -159,6 +159,9 @@ const TOAST_WIDTH = 340;
 const TOAST_RADIUS = 18;
 // How long a toast that doesn't say stays, in milliseconds.
 const STAY = 5000;
+// How many show at once, the newest; the rest are counted under them. They fit on any output, and
+// in the 16 pieces of glass bento draws at a depth, with the bars' own.
+const MOST = 4;
 // How far toasts are from each other and from what they come out of. Glass closer than 12 melts
 // into one piece, and up to 24 its edges swell towards each other, which leaves 14 of this to see.
 const APART = 16;
@@ -181,15 +184,18 @@ export interface ToastsProps {
   margin?: number;
   /** While true, none come, and those showing go, as while a list shows them itself. */
   held?: boolean;
-  /** Hears how many show, as it changes. */
+  /** Hears how many there are, as it changes, those only counted too. */
   onCount?: (count: number) => void;
+  /** A click on the count of those that don't show, to open what lists them all. */
+  onMore?: () => void;
 }
 
 /** Notifications as they come, as toasts under what they come out of. A click does what the
  * notification is for, its buttons do its other actions, and the pointer on it keeps it. Its
  * close button sends it away, and so does dragging it to the left or the right. Once
  * its time is up the toast goes, and the notification stays listed, unless it's transient. With
- * Do Not Disturb on, only critical ones show. */
+ * Do Not Disturb on, only critical ones show. The newest few show, and the rest are counted under
+ * them, each with its time running, and come back if there's room while it does. */
 export function Toasts(props: ToastsProps) {
   const [showing, setShowing] = createSignal<Notification[]>([]);
   const timers = new Map<number, () => void>();
@@ -222,6 +228,10 @@ export function Toasts(props: ToastsProps) {
     setShowing((list) => {
       const next = [n, ...list.filter((one) => one.id !== n.id)];
       report(next);
+      // One pushed out from under the pointer, which kept it, won't hear the pointer leave.
+      for (const one of next.slice(MOST)) {
+        if (!stays(one) && !timers.has(one.id)) timers.set(one.id, timeUp(one, stay(one)));
+      }
       return next;
     });
   };
@@ -367,7 +377,21 @@ export function Toasts(props: ToastsProps) {
       }}
     >
       <Show when={!props.held}>
-        <For each={showing()}>{(n) => <Toast n={n} />}</For>
+        <For each={showing().slice(0, MOST)}>{(n) => <Toast n={n} />}</For>
+        <Show when={showing().length > MOST}>
+          <box
+            style={{
+              material: "glass", borderRadius: 14, height: 28, padding: [0, 12],
+              alignItems: "center", alignSelf: "center",
+              cursor: props.onMore ? "pointer" : "default",
+            }}
+            enter={{ opacity: 0 }}
+            exit={{ opacity: 0 }}
+            onClick={() => props.onMore?.()}
+          >
+            <text style={{ fontSize: 13, fontWeight: 600 }}>{`+${showing().length - MOST} More`}</text>
+          </box>
+        </Show>
       </Show>
     </Surface>
   );

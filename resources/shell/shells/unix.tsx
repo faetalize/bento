@@ -148,6 +148,7 @@ function Bar() {
         from={statusNode()}
         held={listing() || focusedOutput() !== output}
         onCount={setToasts}
+        onMore={() => popup.open(`control:${output}`)}
       />
     </box>
   );

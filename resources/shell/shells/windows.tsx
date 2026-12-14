@@ -245,6 +245,7 @@ function Taskbar(props: { output: string }) {
         from={bar()}
         side="top"
         held={popup.is(calendar) || focusedOutput() !== output}
+        onMore={() => popup.open(calendar)}
       />
     </>
   );

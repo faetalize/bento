@@ -5673,6 +5673,74 @@ mod tests {
     }
 
     #[test]
+    fn only_so_many_toasts_show_and_the_rest_are_counted() {
+        for shell in ["unix", "windows"] {
+            super::super::modules::TEST_ENTRY
+                .with(|entry| *entry.borrow_mut() = Some(format!("bento:shells/{shell}")));
+            let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+            super::super::modules::TEST_ENTRY.with(|entry| *entry.borrow_mut() = None);
+            let pause = |host: &mut SceneHost, now: &mut Instant| {
+                for _ in 0..60 {
+                    *now += Duration::from_millis(16);
+                    host.advance(*now, Some(1.));
+                }
+            };
+            for id in 1..=20 {
+                host.data_line(&notification(id, &format!("Message {id}"), false));
+            }
+            pause(&mut host, &mut now);
+            // Every piece of glass is on the output, and is drawn: bento draws so many at a depth.
+            let glass = {
+                let scene = host.shell.as_ref().unwrap().scene.borrow();
+                glass_of(&scene.draw_all("DP-1"))
+            };
+            assert!(
+                glass.len() <= crate::protocols::bento_shell::MAX_GLASS_SHAPES,
+                "{shell}: {} pieces",
+                glass.len()
+            );
+            for ([_, y, _, h], _, _) in &glass {
+                assert!(*y >= 0. && y + h <= 1080., "{shell}: {glass:?}");
+            }
+            let showing = |host: &SceneHost| -> Vec<u32> {
+                (1..=30)
+                    .filter(|id| shows(host, "DP-1", &format!("Message {id}")))
+                    .collect()
+            };
+            assert_eq!(showing(&host), [17, 18, 19, 20], "{shell}: the newest");
+            assert!(shows(&host, "DP-1", "+16 More"), "{shell}");
+
+            // Pushed out from under the pointer, one's time runs all the same, so that none is
+            // left over once the rest are gone.
+            let oldest = middle_of(&host, "DP-1", "Message 17");
+            host.pointer_at(Some(("DP-1", oldest)));
+            pause(&mut host, &mut now);
+            for id in 21..=24 {
+                host.data_line(&notification(id, &format!("Message {id}"), false));
+            }
+            host.pointer_at(Some(("DP-1", [400., 500.])));
+            pause(&mut host, &mut now);
+            assert_eq!(showing(&host), [21, 22, 23, 24], "{shell}");
+            for _ in 0..3 {
+                settle(&mut host, &mut now);
+            }
+            assert!(showing(&host).is_empty(), "{shell}");
+
+            // The count opens the notification center, which lists them.
+            for id in 25..=30 {
+                host.data_line(&notification(id, &format!("Message {id}"), false));
+            }
+            pause(&mut host, &mut now);
+            let more = middle_of(&host, "DP-1", "+2 More");
+            assert!(!shows(&host, "DP-1", "Clear All"), "{shell}");
+            click(&mut host, "DP-1", more);
+            settle(&mut host, &mut now);
+            assert!(shows(&host, "DP-1", "Clear All"), "{shell}");
+            assert!(shows(&host, "DP-1", "Message 30"), "{shell}");
+        }
+    }
+
+    #[test]
     fn a_toast_is_sent_away_by_its_close_button_or_dragged_aside() {
         let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
         let toast = |id: u32| {
