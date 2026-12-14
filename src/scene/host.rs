@@ -4632,6 +4632,26 @@ mod tests {
         assert!(shows(&host, "DP-1", "Equalizer"), "the page's title");
         commands(&host);
 
+        // Each band's knob is on its track, flat in the middle of it.
+        let parts = |width: f32, height: f32| {
+            let scene = host.shell.as_ref().unwrap().scene.borrow();
+            let mut middles: Vec<[f32; 2]> = scene
+                .draw_all("DP-1")
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Shape { rect, .. } if rect[2] == width && rect[3] == height => {
+                        Some([rect[0] + width / 2., rect[1] + height / 2.])
+                    }
+                    _ => None,
+                })
+                .collect();
+            middles.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            middles
+        };
+        let knobs = parts(14., 14.);
+        assert_eq!(knobs.len(), 10);
+        assert_eq!(parts(6., 150.), knobs);
+
         let bass = middle_of(&host, "DP-1", "Bass Boost");
         click(&mut host, "DP-1", bass);
         let sent = commands(&host);
