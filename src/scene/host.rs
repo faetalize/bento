@@ -5524,6 +5524,85 @@ mod tests {
     }
 
     #[test]
+    fn toasts_settle_apart_from_each_other_and_the_island() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        for id in 1..=3 {
+            host.data_line(&notification(id, &format!("Message {id}"), false));
+        }
+        // Long enough for them to come to rest, and short of their time being up.
+        for _ in 0..100 {
+            now += Duration::from_millis(16);
+            host.advance(now, Some(1.));
+        }
+        let scene = host.shell.as_ref().unwrap().scene.borrow();
+        let items = scene.draw_all("DP-1");
+        // The glass at the right end of the output: the status island, then the toasts.
+        let mut column: Vec<_> = glass_of(&items)
+            .into_iter()
+            .map(|piece| piece.0)
+            .filter(|[x, _, w, _]| x + w > 1900. && *w < 1900.)
+            .collect();
+        column.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        assert_eq!(column.len(), 4, "{column:?}");
+        for pair in column.windows(2) {
+            let gap = pair[1][1] - (pair[0][1] + pair[0][3]);
+            // Closer than half of how far glass melts, two edges swell until they meet.
+            assert!(
+                gap > MELT / 2.,
+                "they melt into one, {gap} apart: {column:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_toast_is_sent_away_by_its_close_button_or_dragged_aside() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        let toast = |id: u32| {
+            serde_json::json!({
+                "type": "notification", "event": "shown", "id": id, "app": "Chat",
+                "summary": format!("Message {id}"), "body": "", "actions": [["default", ""]],
+                "urgency": 1, "timeout": 60000, "image": null, "appIcon": null,
+                "transient": false,
+            })
+            .to_string()
+        };
+        let dismiss = |id: u32| serde_json::json!({ "cmd": "dismiss", "id": id });
+        for id in 1..=4 {
+            host.data_line(&toast(id));
+        }
+        settle(&mut host, &mut now);
+        commands(&host);
+
+        // The newest is on top, and the first close button is its own. It does nothing else.
+        let close = middle_of(&host, "DP-1", "window-close-symbolic");
+        assert!((close[1] - middle_of(&host, "DP-1", "Message 4")[1]).abs() < 8.);
+        click(&mut host, "DP-1", close);
+        assert_eq!(commands(&host), [dismiss(4)]);
+
+        // Dragged a little, it goes back to its place, and that isn't a click on it.
+        let at = middle_of(&host, "DP-1", "Message 3");
+        drag_to(&mut host, &mut now, at, [at[0] - 40., at[1]]);
+        assert_eq!(middle_of(&host, "DP-1", "Message 3"), at);
+        assert!(commands(&host).is_empty());
+
+        // Further, to either side, it goes.
+        for (id, far) in [(3, -120.), (2, 120.)] {
+            let at = middle_of(&host, "DP-1", &format!("Message {id}"));
+            drag_to(&mut host, &mut now, at, [at[0] + far, at[1]]);
+            assert_eq!(commands(&host), [dismiss(id)]);
+            assert!(!shows(&host, "DP-1", &format!("Message {id}")));
+        }
+
+        // The rest are still there, and a click still does what one is for.
+        let at = middle_of(&host, "DP-1", "Message 1");
+        click(&mut host, "DP-1", at);
+        let sent = commands(&host);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["cmd"], "invoke");
+        assert_eq!(sent[0]["id"], 1);
+    }
+
+    #[test]
     fn a_search_fields_placeholder_is_on_one_line() {
         let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
         let one_line = |host: &SceneHost, placeholder: &str, size: f32| {

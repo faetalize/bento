@@ -2,7 +2,7 @@
 // closes them, and Do Not Disturb; cards to list them, and toasts that show them as they come.
 // A transient one, like a change of sound output, is only a toast.
 
-import { Surface, after, command, now, onData, stored } from "bento";
+import { Surface, after, command, now, onData, settling, stored } from "bento";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { Button, DEPTH, ISLAND, grows, growsWith, plain } from "bento:modules/ui";
 
@@ -75,6 +75,18 @@ export function ago(at: number, time = Date.now()) {
 const picture = (n: Notification) => n.image ?? (n.appIcon || "dialog-information-symbolic");
 const buttons = (n: Notification) => (n.actions ?? []).filter(([key]) => key !== "default");
 
+/** The button that sends a notification away. */
+function Close(props: { notification: Notification; style?: any }) {
+  return (
+    <Button
+      icon="window-close-symbolic"
+      size={14}
+      style={[{ width: 26, height: 26, borderRadius: 13 }, props.style]}
+      onClick={() => notifications.dismiss(props.notification.id)}
+    />
+  );
+}
+
 /** A notification in a list: its app, when it came, its words and buttons, and a way to send it
  * away. A click does what it's for. */
 export function NotificationCard(props: { notification: Notification; onUsed?: () => void }) {
@@ -127,12 +139,7 @@ export function NotificationCard(props: { notification: Notification; onUsed?: (
           </box>
         </Show>
       </box>
-      <Button
-        icon="window-close-symbolic"
-        size={14}
-        style={{ width: 26, height: 26, borderRadius: 13 }}
-        onClick={() => notifications.dismiss(n().id)}
-      />
+      <Close notification={n()} />
     </box>
   );
 }
@@ -145,6 +152,13 @@ const TOAST_WIDTH = 340;
 const TOAST_RADIUS = 18;
 // How long a toast that doesn't say stays, in milliseconds.
 const STAY = 5000;
+// How far toasts are from each other and from what they come out of. Glass closer than 12 melts
+// into one piece, and up to 24 its edges swell towards each other, which leaves 14 of this to see.
+const APART = 16;
+// How far a press moves sideways before it drags a toast, and how far a toast is dragged before
+// letting go sends it away.
+const SLOP = 8;
+const SWIPE = 80;
 
 export interface ToastsProps {
   /** The output they show on. */
@@ -165,7 +179,8 @@ export interface ToastsProps {
 }
 
 /** Notifications as they come, as toasts under what they come out of. A click does what the
- * notification is for, its buttons do its other actions, and the pointer on it keeps it. Once
+ * notification is for, its buttons do its other actions, and the pointer on it keeps it. Its
+ * close button sends it away, and so does dragging it to the left or the right. Once
  * its time is up the toast goes, and the notification stays listed, unless it's transient. With
  * Do Not Disturb on, only critical ones show. */
 export function Toasts(props: ToastsProps) {
@@ -213,7 +228,7 @@ export function Toasts(props: ToastsProps) {
   // Over what they come from, they come up out of it; under it, down.
   const side = () => props.side ?? "bottom";
   const up = () => side() === "top";
-  const away = () => (up() ? ISLAND + 8 : -(ISLAND + 8));
+  const away = () => (up() ? ISLAND + APART : -(ISLAND + APART));
 
   // Held, the toasts showing go.
   createEffect(
@@ -223,75 +238,129 @@ export function Toasts(props: ToastsProps) {
     },
   );
 
+  const Toast = ({ n }: { n: Notification }) => {
+    // Where the press that may drag it was, how far it's dragged, and whether it's let go far
+    // enough to be on its way out, to that side.
+    let pressed: number | null = null;
+    const [dragged, setDragged] = createSignal<number | null>(null);
+    const [gone, setGone] = createSignal(0);
+    let inside = false;
+    // A press that went on to drag isn't a click.
+    let dropped = false;
+    const keep = () => {
+      timers.get(n.id)?.();
+      timers.delete(n.id);
+    };
+    // Under the pointer it stays, and while it's dragged; after that its time starts again.
+    const wait = () => {
+      keep();
+      if (!inside && pressed === null && !gone() && !stays(n)) timers.set(n.id, timeUp(n, stay(n)));
+    };
+    const release = () => {
+      if (pressed === null) return;
+      pressed = null;
+      const far = dragged();
+      setDragged(null);
+      if (far !== null) {
+        dropped = true;
+        after(0, () => (dropped = false));
+      }
+      if (far === null || Math.abs(far) < SWIPE) {
+        wait();
+        return;
+      }
+      setGone(Math.sign(far));
+      // Out of sight, it's taken away, and the others close up.
+      after(settling(), () => {
+        hide(n.id);
+        notifications.dismiss(n.id);
+      });
+    };
+    const aside = () => (gone() ? gone() * TOAST_WIDTH : dragged() ?? 0);
+    return (
+      <box
+        style={{
+          material: "glass", borderRadius: TOAST_RADIUS, width: TOAST_WIDTH, padding: 12,
+          overflow: "hidden", cursor: "pointer", flexDirection: "column",
+          // It fades the further it's dragged, and is gone a toast's width away.
+          translate: [aside(), 0], opacity: 1 - Math.min(1, Math.abs(aside()) / TOAST_WIDTH),
+          transition: dragged() !== null ? { translate: 0.04, opacity: 0.04 } : undefined,
+        }}
+        // It comes out of what it hangs from, whose glass it melts with on the way.
+        enter={{ ...grows(TOAST_RADIUS).enter, translate: [0, away()] }}
+        exit={{ ...grows(TOAST_RADIUS).exit, translate: [0, away()] }}
+        // A click does what the notification is for, or sends it away if it's for nothing.
+        onClick={() => {
+          if (dropped || gone()) return;
+          if (notifications.hasDefault(n)) notifications.invoke(n.id, "default");
+          else notifications.dismiss(n.id);
+        }}
+        onRightClick={() => notifications.dismiss(n.id)}
+        onPress={(event) => {
+          if (event.button !== 1 || gone()) return;
+          pressed = event.x;
+          keep();
+        }}
+        onDrag={(event) => {
+          if (pressed === null) return;
+          const far = event.x - pressed;
+          if (dragged() === null && Math.abs(far) < SLOP) return;
+          setDragged(far);
+        }}
+        onRelease={({ button }) => button === 1 && release()}
+        onNear={(event) => {
+          inside = event.inside;
+          wait();
+        }}
+      >
+        <box style={{ flexDirection: "column" }} {...growsWith}>
+          <box style={{ flexDirection: "row", gap: 12, alignItems: "start" }}>
+            <image icon={picture(n)} size={32} />
+            <box
+              style={{ flexDirection: "column", gap: 2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}
+            >
+              <text style={{ fontWeight: 700, lineClamp: 1 }}>
+                {plain(n.summary) || n.app || "Notification"}
+              </text>
+              <Show when={plain(n.body)}>
+                <text style={{ fontSize: 13, color: "fg/0.7" }}>{plain(n.body)}</text>
+              </Show>
+            </box>
+            {/* Its icon lines up with the title, and its round hover with the corner. */}
+            <Close notification={n} style={{ margin: [-4, -4, 0, 0] }} />
+          </box>
+          <Show when={buttons(n).length > 0}>
+            <box style={{ flexDirection: "row", gap: 6, justifyContent: "end", paddingTop: 10 }}>
+              <For each={buttons(n)}>
+                {([key, label]) => (
+                  <Button
+                    label={label}
+                    style={{ background: "fg/0.1", flexGrow: 1, flexShrink: 1, minWidth: 0 }}
+                    onClick={() => notifications.invoke(n.id, key)}
+                  />
+                )}
+              </For>
+            </box>
+          </Show>
+        </box>
+      </box>
+    );
+  };
+
   return (
     <Surface
       output={props.output}
       layer="overlay"
       z={DEPTH.shell}
-      attach={props.from ? { to: props.from, side: side(), align: "end", gap: 8 } : undefined}
+      attach={props.from ? { to: props.from, side: side(), align: "end", gap: APART } : undefined}
       anchor={props.from ? undefined : [up() ? "bottom" : "top", "right"]}
       style={{
-        flexDirection: up() ? "column-reverse" : "column", alignItems: "end", gap: 8,
+        flexDirection: up() ? "column-reverse" : "column", alignItems: "end", gap: APART,
         margin: props.margin ?? 8,
       }}
     >
       <Show when={!props.held}>
-        <For each={showing()}>
-          {(n) => (
-            <box
-              style={{
-                material: "glass", borderRadius: TOAST_RADIUS, width: TOAST_WIDTH, padding: 12,
-                overflow: "hidden", cursor: "pointer", flexDirection: "column",
-              }}
-              // It comes out of what it hangs from, whose glass it melts with on the way.
-              enter={{ ...grows(TOAST_RADIUS).enter, translate: [0, away()] }}
-              exit={{ ...grows(TOAST_RADIUS).exit, translate: [0, away()] }}
-              // A click does what the notification is for, or sends it away if it's for nothing.
-              onClick={() => {
-                if (notifications.hasDefault(n)) notifications.invoke(n.id, "default");
-                else notifications.dismiss(n.id);
-              }}
-              onRightClick={() => notifications.dismiss(n.id)}
-              // Under the pointer it stays; once the pointer leaves, its time starts again.
-              onNear={({ inside }) => {
-                timers.get(n.id)?.();
-                timers.delete(n.id);
-                if (!inside && !stays(n)) timers.set(n.id, timeUp(n, stay(n)));
-              }}
-            >
-              <box style={{ flexDirection: "column" }} {...growsWith}>
-                <box style={{ flexDirection: "row", gap: 12, alignItems: "start" }}>
-                  <image icon={picture(n)} size={32} />
-                  <box
-                    style={{
-                      flexDirection: "column", gap: 2, flexShrink: 1, width: TOAST_WIDTH - 24 - 32 - 12,
-                    }}
-                  >
-                    <text style={{ fontWeight: 700, lineClamp: 1 }}>
-                      {plain(n.summary) || n.app || "Notification"}
-                    </text>
-                    <Show when={plain(n.body)}>
-                      <text style={{ fontSize: 13, color: "fg/0.7" }}>{plain(n.body)}</text>
-                    </Show>
-                  </box>
-                </box>
-                <Show when={buttons(n).length > 0}>
-                  <box style={{ flexDirection: "row", gap: 6, justifyContent: "end", paddingTop: 10 }}>
-                    <For each={buttons(n)}>
-                      {([key, label]) => (
-                        <Button
-                          label={label}
-                          style={{ background: "fg/0.1", flexGrow: 1, flexShrink: 1, minWidth: 0 }}
-                          onClick={() => notifications.invoke(n.id, key)}
-                        />
-                      )}
-                    </For>
-                  </box>
-                </Show>
-              </box>
-            </box>
-          )}
-        </For>
+        <For each={showing()}>{(n) => <Toast n={n} />}</For>
       </Show>
     </Surface>
   );
