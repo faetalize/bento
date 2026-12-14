@@ -580,18 +580,27 @@ export function Row(props: RowProps) {
   );
 }
 
-/** Text without its markup, at most `length` long, as notifications and the clipboard give it. */
-export function plain(markup: unknown, length = 180) {
-  const flat = String(markup ?? "")
+/** Text without its markup, at most `length` long, as notifications and the clipboard give it:
+ * on one line, or with `lines`, keeping its own line breaks in as many lines, with one empty one
+ * at most between two. */
+export function plain(markup: unknown, length = 180, lines = 1) {
+  const text = String(markup ?? "")
+    .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<[^>]*>/g, "")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
     .replace(/&amp;/g, "&")
-    .replace(/\s+/g, " ")
     .trim();
-  return flat.length > length ? `${flat.slice(0, length - 1).trimEnd()}…` : flat;
+  const all = lines === 1
+    ? [text.replace(/\s+/g, " ")]
+    : text.split("\n").map((line) => line.replace(/\s+/g, " ").trim())
+      .filter((line, i, list) => line !== "" || list[i - 1] !== "");
+  const kept = all.slice(0, lines).join("\n");
+  return kept.length > length || all.length > lines
+    ? `${kept.slice(0, length - 1).trimEnd()}…`
+    : kept;
 }
 
 // ------------------------------------------------------------------------------------------------

@@ -5643,6 +5643,36 @@ mod tests {
     }
 
     #[test]
+    fn a_long_notification_reads_in_full_in_the_control_center() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        let summary = "A title that doesn't fit on the one line that there is for it in the card";
+        let body = "The first line.<br/>The second, after a break &amp; with more to say than \
+                    fits in a row of the card.\n\n\n  And a last one, after some room, that brings \
+                    it past what a toast has room for, so it's only here that it reads to its end.";
+        host.data_line(
+            &serde_json::json!({
+                "type": "notification", "event": "shown", "id": 1, "app": "Chat",
+                "summary": summary, "body": body, "actions": [], "urgency": 1, "timeout": 1000,
+                "image": null, "appIcon": null, "transient": false,
+            })
+            .to_string(),
+        );
+        settle(&mut host, &mut now);
+        open_control_center(&mut host, &mut now);
+        // Its lines are its own, with one empty one at most between two.
+        let full = "The first line.\nThe second, after a break & with more to say than fits in a \
+                    row of the card.\n\nAnd a last one, after some room, that brings it past what a \
+                    toast has room for, so it's only here that it reads to its end.";
+        assert!(shows(&host, "DP-1", full));
+        // The title takes a second line rather than being cut short.
+        let frame = {
+            let scene = host.shell.as_ref().unwrap().scene.borrow();
+            scene.find("DP-1", summary)[0]
+        };
+        assert!(frame[3] > 30., "{frame:?}");
+    }
+
+    #[test]
     fn a_toast_is_sent_away_by_its_close_button_or_dragged_aside() {
         let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
         let toast = |id: u32| {

@@ -342,6 +342,9 @@ panel sliding out of the first.
 Settled, notifications are apart, with a gap between each. Each has a close button, as in the
 notification center, and dragging one to the left or the right dismisses it too.
 
+These have one standard look, critical ones too: what tells a critical one apart is its sound. The
+notification center is where one is read in full, up to a reasonable length.
+
 ## On-screen indicators show at the bottom
 
 On-screen indicators, like volume, brightness and caps lock, show at the bottom middle of the

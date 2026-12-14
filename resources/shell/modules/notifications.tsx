@@ -87,10 +87,17 @@ function Close(props: { notification: Notification; style?: any }) {
   );
 }
 
+// How much of a notification shows in a list, where it's read in full unless it's very long: its
+// title's and its body's characters, and its body's lines.
+const TITLE = 200;
+const BODY = 1000;
+const LINES = 20;
+
 /** A notification in a list: its app, when it came, its words and buttons, and a way to send it
  * away. A click does what it's for. */
 export function NotificationCard(props: { notification: Notification; onUsed?: () => void }) {
   const n = () => props.notification;
+  const body = () => plain(n().body, BODY, LINES);
   const minute = now(60_000);
   return (
     <box
@@ -119,11 +126,11 @@ export function NotificationCard(props: { notification: Notification; onUsed?: (
             {ago(n().at, minute().getTime())}
           </text>
         </box>
-        <text style={{ fontWeight: 700, lineClamp: 1 }}>
-          {plain(n().summary, 80) || n().app || "Notification"}
+        <text style={{ fontWeight: 700 }}>
+          {plain(n().summary, TITLE) || n().app || "Notification"}
         </text>
-        <Show when={plain(n().body, 140)}>
-          <text style={{ fontSize: 13, color: "fg/0.75" }}>{plain(n().body, 140)}</text>
+        <Show when={body()}>
+          <text style={{ fontSize: 13, color: "fg/0.75" }}>{body()}</text>
         </Show>
         <Show when={buttons(n()).length > 0}>
           <box style={{ flexDirection: "row", gap: 6, paddingTop: 6 }}>
