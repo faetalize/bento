@@ -3865,6 +3865,74 @@ mod tests {
 
     /// Shells written before bento had placements may have a setting of that name: theirs counts,
     /// and bento's placements are left out of that shell.
+    /// Where the dividers on `output` are, from the left: the lines 1 wide and `length` long.
+    fn dividers(host: &SceneHost, output: &str, length: f32) -> Vec<f32> {
+        let scene = host.shell.as_ref().unwrap().scene.borrow();
+        let mut lines: Vec<f32> = scene
+            .draw_all(output)
+            .iter()
+            .filter_map(|item| match item {
+                Item::Shape { rect, .. } if rect[2] == 1. && rect[3] == length => Some(rect[0]),
+                _ => None,
+            })
+            .collect();
+        lines.sort_by(f32::total_cmp);
+        lines
+    }
+
+    #[test]
+    fn a_divider_shows_only_between_things_that_show() {
+        const ITEM: &str = r#"{"type":"tray","items":[{"id":":1.5/StatusNotifierItem","name":"thing","title":"Thing","icon":"thing-tray-symbolic","menu":false,"attention":false}]}"#;
+        for (shell, length) in [("unix", 16.), ("windows", 24.)] {
+            super::super::modules::TEST_ENTRY
+                .with(|entry| *entry.borrow_mut() = Some(format!("bento:shells/{shell}")));
+            let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+            super::super::modules::TEST_ENTRY.with(|entry| *entry.borrow_mut() = None);
+            // On the right, with nothing in the tray, only the clipboard and the status have a
+            // line between them. The one at the very end is the taskbar's sliver's.
+            let right = |host: &SceneHost| {
+                let mut lines = dividers(host, "DP-1", length);
+                lines.retain(|x| (960. ..1900.).contains(x));
+                lines
+            };
+            let clipboard = middle_of(&host, "DP-1", "edit-paste-symbolic")[0];
+            let lines = right(&host);
+            assert_eq!(lines.len(), 1, "{shell}, with an empty tray: {lines:?}");
+            assert!(lines[0] > clipboard, "{shell}: {lines:?}");
+
+            // Once the tray has something, there's a line after it, until it's empty again.
+            host.data_line(ITEM);
+            settle(&mut host, &mut now);
+            let clipboard = middle_of(&host, "DP-1", "edit-paste-symbolic")[0];
+            let lines = right(&host);
+            assert_eq!(lines.len(), 2, "{shell}: {lines:?}");
+            assert!(lines[0] < clipboard, "{shell}: {lines:?}");
+            host.data_line(r#"{"type":"tray","items":[]}"#);
+            settle(&mut host, &mut now);
+            assert_eq!(right(&host).len(), 1, "{shell}");
+        }
+
+        // The unix shell's loadouts, hidden on an output, take the line before them along.
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        let left = |host: &SceneHost| {
+            let mut lines = dividers(host, "DP-1", 16.);
+            lines.retain(|x| *x < 960.);
+            lines.len()
+        };
+        assert_eq!(left(&host), 1);
+        host.settings.clone().unwrap().borrow_mut().write_file(
+            "unix {\n    placed {\n        component name=\"loadouts.LoadoutPill\" \
+             shown=false\n    }\n}\n",
+        );
+        let outputs = [
+            (String::from("DP-1"), (1920., 1080.)),
+            (String::from("DP-2"), (1920., 1080.)),
+        ];
+        host.ensure_loaded(&outputs, None, UNIX, None, serde_json::json!({ "gaps": 8 }));
+        settle(&mut host, &mut now);
+        assert_eq!(left(&host), 0);
+    }
+
     #[test]
     fn a_shell_with_a_placed_of_its_own_keeps_it() {
         let dir = std::env::temp_dir().join(format!("bento-placed-{}", std::process::id()));

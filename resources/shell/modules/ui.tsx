@@ -5,7 +5,7 @@ import {
   Surface, after, css, outputs, paced, settling, useKeyboard, type Edge, type JSX, type KeyEvent,
   type Offset, type TextProps,
 } from "bento";
-import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { children, createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 
 /** What's lit, like the current workspace or a slider's level: the accent, see-through enough
  * to keep the glass under it. */
@@ -502,6 +502,27 @@ export function Divider(props: { length?: number; style?: any }) {
         props.style,
       ]}
     />
+  );
+}
+
+/** Groups of things in a row, as `groups` makes them, with a `Divider` between each two. A group
+ * with nothing in it now, as when its components are hidden, has no line: what's in a group is
+ * looked at, so a component with nothing to show is to be nothing, not an empty box. */
+export function Divided(props: { groups: (() => JSX.Element)[]; length?: number; style?: any }) {
+  const groups = untrack(() => props.groups).map((group) => children(group));
+  const filled = (group: (typeof groups)[number]) =>
+    group.toArray().some((one) => one != null && typeof one !== "boolean" && one !== "");
+  return (
+    <For each={groups}>
+      {(group, at) => (
+        <>
+          <Show when={filled(group) && groups.slice(0, at()).some(filled)}>
+            <Divider length={props.length} style={props.style} />
+          </Show>
+          {group()}
+        </>
+      )}
+    </For>
   );
 }
 

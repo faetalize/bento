@@ -101,7 +101,8 @@ function Icon(props: { item: TrayIcon; output: string; size: number }) {
 }
 
 /** The tray on `output`: the pinned icons in a row, and a chevron to the rest, which come out
- * on its `side`, `"top"` for a tray along the bottom of the output, `gap` from it. */
+ * on its `side`, `"top"` for a tray along the bottom of the output, `gap` from it. Nothing, with
+ * no icons. */
 export function Tray(props: {
   output: string;
   side?: Edge;
@@ -116,41 +117,43 @@ export function Tray(props: {
   const hidden = () => trayItems().filter((item) => !isPinned(item));
   let chevron: any;
   return (
-    <box style={[{ flexDirection: "row", alignItems: "center", gap: 2 }, props.style]}>
-      <Show when={hidden().length > 0}>
-        <box
-          ref={chevron}
-          style={{
-            width: 28, height: 28, borderRadius: 6, alignItems: "center", justifyContent: "center",
-            background: popup.is(key()) ? "fg/0.1" : undefined, ":hover": { background: "fg/0.08" },
-          }}
-          onClick={() => popup.toggle(key())}
-        >
-          {/* A chevron towards where the rest comes out, which turns back while it's out. */}
-          <image
-            icon={(side() === "top") !== popup.is(key()) ? "pan-up-symbolic" : "pan-down-symbolic"}
-            size={size()}
-          />
-        </box>
-        <Flyout
-          output={props.output}
-          popup={key()}
-          from={chevron}
-          side={side()}
-          gap={props.gap}
-          padding={6}
-          radius={12}
-        >
-          <box style={{ flexDirection: "row", flexWrap: "wrap", gap: 2, maxWidth: 5 * 30 }}>
-            <For each={hidden()} keyed={(item: TrayIcon) => item.id}>
-              {(item: () => TrayIcon) => <Icon item={item()} output={props.output} size={size()} />}
-            </For>
+    <Show when={trayItems().length > 0}>
+      <box style={[{ flexDirection: "row", alignItems: "center", gap: 2 }, props.style]}>
+        <Show when={hidden().length > 0}>
+          <box
+            ref={chevron}
+            style={{
+              width: 28, height: 28, borderRadius: 6, alignItems: "center", justifyContent: "center",
+              background: popup.is(key()) ? "fg/0.1" : undefined, ":hover": { background: "fg/0.08" },
+            }}
+            onClick={() => popup.toggle(key())}
+          >
+            {/* A chevron towards where the rest comes out, which turns back while it's out. */}
+            <image
+              icon={(side() === "top") !== popup.is(key()) ? "pan-up-symbolic" : "pan-down-symbolic"}
+              size={size()}
+            />
           </box>
-        </Flyout>
-      </Show>
-      <For each={shown()} keyed={(item: TrayIcon) => item.id}>
-        {(item: () => TrayIcon) => <Icon item={item()} output={props.output} size={size()} />}
-      </For>
-    </box>
+          <Flyout
+            output={props.output}
+            popup={key()}
+            from={chevron}
+            side={side()}
+            gap={props.gap}
+            padding={6}
+            radius={12}
+          >
+            <box style={{ flexDirection: "row", flexWrap: "wrap", gap: 2, maxWidth: 5 * 30 }}>
+              <For each={hidden()} keyed={(item: TrayIcon) => item.id}>
+                {(item: () => TrayIcon) => <Icon item={item()} output={props.output} size={size()} />}
+              </For>
+            </box>
+          </Flyout>
+        </Show>
+        <For each={shown()} keyed={(item: TrayIcon) => item.id}>
+          {(item: () => TrayIcon) => <Icon item={item()} output={props.output} size={size()} />}
+        </For>
+      </box>
+    </Show>
   );
 }

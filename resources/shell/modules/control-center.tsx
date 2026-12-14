@@ -17,7 +17,7 @@ import {
 } from "bento";
 import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
 import {
-  ACTIVE, Button, Divider, Heading, ICON_ROOM, Island, Note, Toggle, popup,
+  ACTIVE, Button, Divided, Heading, ICON_ROOM, Island, Note, Toggle, popup,
 } from "bento:modules/ui";
 import { Tray } from "bento:modules/tray";
 import { ClipboardHistory } from "bento:modules/clipboard";
@@ -405,30 +405,39 @@ export function StatusIsland(props: { ref?: (node: any) => void }) {
       {/* Three areas, a line between each: the tray, quick things like the sound output switcher
           and the clipboard, and the status, which opens the control center. */}
       <box style={[{ flexDirection: "row", alignItems: "center", gap: 8 }, fade()]}>
-        <Tray output={output} side="bottom" />
-        <Divider style={{ margin: [0, -4] }} />
-        <OutputSwitcher onMore={() => popup.open(control)} />
-        <Button icon="edit-paste-symbolic" onClick={() => popup.toggle(clipboard)} />
-        <Divider style={{ margin: [0, -4] }} />
-        <box style={{ flexDirection: "row", alignItems: "center", gap: 8, padding: [0, ICON_ROOM] }}>
-          <Show when={notifications.doNotDisturb()}>
-            <image icon="notifications-disabled-symbolic" />
-          </Show>
-          <image icon={networkIcon()} />
-          <Show when={out()}>
-            <image icon={volumeIcon(out())} />
-          </Show>
-          <Show when={battery()}>
-            <image icon={battery()!.icon} />
-            <text style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
-              {battery()!.percent}
-            </text>
-          </Show>
-          {/* A dot while there are notifications that haven't been looked at. */}
-          <Show when={notifications.unseen() && !away()}>
-            <box style={{ width: 6, height: 6, borderRadius: 3, background: "accent" }} />
-          </Show>
-        </box>
+        <Divided
+          style={{ margin: [0, -4] }}
+          groups={[
+            () => <Tray output={output} side="bottom" />,
+            () => (
+              <>
+                <OutputSwitcher onMore={() => popup.open(control)} />
+                <Button icon="edit-paste-symbolic" onClick={() => popup.toggle(clipboard)} />
+              </>
+            ),
+            () => (
+              <box style={{ flexDirection: "row", alignItems: "center", gap: 8, padding: [0, ICON_ROOM] }}>
+                <Show when={notifications.doNotDisturb()}>
+                  <image icon="notifications-disabled-symbolic" />
+                </Show>
+                <image icon={networkIcon()} />
+                <Show when={out()}>
+                  <image icon={volumeIcon(out())} />
+                </Show>
+                <Show when={battery()}>
+                  <image icon={battery()!.icon} />
+                  <text style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+                    {battery()!.percent}
+                  </text>
+                </Show>
+                {/* A dot while there are notifications that haven't been looked at. */}
+                <Show when={notifications.unseen() && !away()}>
+                  <box style={{ width: 6, height: 6, borderRadius: 3, background: "accent" }} />
+                </Show>
+              </box>
+            ),
+          ]}
+        />
       </box>
     </Island>
   );

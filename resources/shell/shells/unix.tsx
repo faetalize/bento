@@ -9,7 +9,7 @@ import {
   Surface, after, bentoStyle, focusedOutput, fullscreen, outputs, useOutput,
 } from "bento";
 import { createSignal, For } from "solid-js";
-import { DEPTH, Divider, ISLAND, Island, popup } from "bento:modules/ui";
+import { DEPTH, Divided, ISLAND, Island, popup } from "bento:modules/ui";
 import { Minimap, Workspaces } from "bento:modules/workspaces";
 import { LoadoutPill, LoadoutsPanel } from "bento:modules/loadouts";
 import { ClockIsland } from "bento:modules/clock";
@@ -119,13 +119,18 @@ function Bar() {
                 opacity: popup.is(loadouts) ? 0 : 1, blur: popup.is(loadouts) ? 4 : 0,
               }}
             >
-              <Workspaces />
-              <Minimap />
-              <Divider style={{ margin: [0, -4] }} />
-              <LoadoutPill
-                output={output}
-                open={popup.is(loadouts)}
-                onOpen={() => popup.toggle(loadouts)}
+              <Divided
+                style={{ margin: [0, -4] }}
+                groups={[
+                  () => <><Workspaces /><Minimap /></>,
+                  () => (
+                    <LoadoutPill
+                      output={output}
+                      open={popup.is(loadouts)}
+                      onOpen={() => popup.toggle(loadouts)}
+                    />
+                  ),
+                ]}
               />
             </box>
           </Island>
