@@ -7,9 +7,10 @@
 //! at all.
 //!
 //! Files copied are kept as the list of them, in each of the kinds the app offered it, to be
-//! pasted as files again, not as the text of their addresses. The portal's keys that come with
-//! them from some apps, for sandboxed apps to get them, aren't kept: they were made for the app
-//! that copied them.
+//! pasted as files again, not as the text of their addresses. A sandboxed app, like a Flatpak,
+//! can't open them by their addresses: it gets them through the document portal, by a key the
+//! portal makes for them. The keys some apps offer with their files are for one paste, so they
+//! aren't kept; each paste of files from here asks the portal for a key of its own.
 //!
 //! When the app that copied something goes, the clipboard would empty; this offers the newest
 //! thing kept in its place, so what was copied can still be pasted.
@@ -73,6 +74,13 @@ const GNOME_FILES: &str = "x-special/gnome-copied-files";
 const KDE_CUT: &str = "application/x-kde-cutselection";
 /// The kinds kept for files copied, with the kinds of text offered with them.
 const FILES: &[&str] = &[GNOME_FILES, KDE_CUT, URI_LIST];
+/// The kinds that give files as a key to the document portal, for sandboxed apps: GTK's, and the
+/// name it had first.
+const PORTAL: &[&str] = &[
+    "application/vnd.portal.filetransfer",
+    "application/vnd.portal.files",
+];
+const DOCUMENTS: &str = "org.freedesktop.portal.Documents";
 
 /// Something copied.
 #[derive(Debug, Clone, PartialEq)]
@@ -111,6 +119,16 @@ impl Content {
                 .find(|(kind, _)| *kind == mime)
                 .map_or_else(|| Arc::from(&[][..]), |(_, bytes)| bytes.clone()),
         }
+    }
+
+    /// The files on this computer it is, if it's files and they all are.
+    fn paths(&self) -> Option<Vec<PathBuf>> {
+        let Content::Files { uris, .. } = self else {
+            return None;
+        };
+        uris.iter()
+            .map(|uri| gio::File::for_uri(uri).path())
+            .collect()
     }
 
     /// Whether `other` is the same thing copied again.
@@ -323,6 +341,8 @@ struct State {
     generation: u64,
     service: Weak<ClipboardService>,
     dir: PathBuf,
+    /// Whether the document portal is there, to give files to sandboxed apps.
+    portal: bool,
 }
 
 struct Inner {
@@ -369,6 +389,13 @@ impl ClipboardService {
                 });
                 this.pump();
                 this.changed();
+                let weak = Rc::downgrade(&this);
+                glib::spawn_future_local(async move {
+                    let there = portal_is_there().await;
+                    if let Some(this) = weak.upgrade() {
+                        this.with(|state, _| state.portal = there);
+                    }
+                });
             }
             Err(err) => {
                 eprintln!("bento-services: no clipboard: {err}");
@@ -400,6 +427,7 @@ impl ClipboardService {
             generation: 0,
             service: Rc::downgrade(this),
             dir,
+            portal: false,
         };
         Ok(Inner {
             connection,
@@ -531,7 +559,7 @@ impl State {
         };
         let entry = self.entries.remove(at).unwrap();
         let source = manager.create_data_source(qh, entry.content.clone());
-        for mime in entry.content.mimes() {
+        for mime in offers(&entry.content, self.portal) {
             source.offer(mime.to_owned());
         }
         source.offer(OWN.to_owned());
@@ -625,6 +653,122 @@ impl State {
             }
         });
     }
+}
+
+/// The kinds `content` is offered as: its own, and for files on this computer, with the portal
+/// there, as keys to it, after the rest, as apps offer them, since an app outside a sandbox takes
+/// what it finds first.
+fn offers(content: &Content, portal: bool) -> Vec<&str> {
+    let mut mimes = content.mimes();
+    if portal && content.paths().is_some() {
+        mimes.extend(PORTAL);
+    }
+    mimes
+}
+
+/// Whether the document portal is on the session bus, or starts when it's called.
+async fn portal_is_there() -> bool {
+    let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
+        return false;
+    };
+    for list in ["ListNames", "ListActivatableNames"] {
+        let names = bus
+            .call_future(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                list,
+                None,
+                Some(glib::VariantTy::new("(as)").unwrap()),
+                gio::DBusCallFlags::NONE,
+                5000,
+            )
+            .await;
+        let has = names
+            .ok()
+            .and_then(|names| names.get::<(Vec<String>,)>())
+            .is_some_and(|(names,)| names.iter().any(|name| name == DOCUMENTS));
+        if has {
+            return true;
+        }
+    }
+    false
+}
+
+thread_local! {
+    /// The connection to the session bus keys are asked for on. The portal forgets the keys a
+    /// connection asked for once it closes, and the session bus's closes when nothing holds it,
+    /// so this holds it while the history is there to paste from.
+    static PORTAL_BUS: RefCell<Option<gio::DBusConnection>> = const { RefCell::new(None) };
+}
+
+async fn portal_bus() -> Option<gio::DBusConnection> {
+    if let Some(bus) = PORTAL_BUS.with_borrow(Clone::clone) {
+        return Some(bus);
+    }
+    let bus = gio::bus_get_future(gio::BusType::Session).await.ok()?;
+    PORTAL_BUS.set(Some(bus.clone()));
+    Some(bus)
+}
+
+/// A key the document portal gives `paths` by, to a sandboxed app, as GTK makes one: for one
+/// paste, after which the portal forgets it. The files are only read through it: an app given
+/// a copy of them has no need to change the originals.
+async fn portal_key(paths: &[PathBuf]) -> Option<String> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    const PATH: &str = "/org/freedesktop/portal/documents";
+    const TRANSFER: &str = "org.freedesktop.portal.FileTransfer";
+    let bus = portal_bus().await?;
+    let options = glib::VariantDict::new(None);
+    options.insert("writable", false);
+    options.insert("autostop", true);
+    let reply = bus
+        .call_future(
+            Some(DOCUMENTS),
+            PATH,
+            TRANSFER,
+            "StartTransfer",
+            Some(&glib::Variant::tuple_from_iter([options.end()])),
+            Some(glib::VariantTy::new("(s)").unwrap()),
+            gio::DBusCallFlags::NONE,
+            5000,
+        )
+        .await
+        .ok()?;
+    let (key,) = reply.get::<(String,)>()?;
+    // The portal is given the files as they are now, opened only to point at them, as GTK does.
+    let files = paths
+        .iter()
+        .map(|path| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
+                .open(path)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let handles: Vec<glib::variant::Handle> =
+        (0..files.len() as i32).map(glib::variant::Handle).collect();
+    let fds = gio::UnixFDList::from_array(files);
+    let added = bus
+        .call_with_unix_fd_list_future(
+            Some(DOCUMENTS),
+            PATH,
+            TRANSFER,
+            "AddFiles",
+            Some(&glib::Variant::tuple_from_iter([
+                key.to_variant(),
+                handles.to_variant(),
+                glib::VariantDict::new(None).end(),
+            ])),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            Some(&fds),
+        )
+        .await;
+    added.is_ok().then_some(key)
 }
 
 /// Reads all of `fd`, or nothing if it's more than `limit` bytes.
@@ -744,6 +888,17 @@ impl Dispatch<ExtDataControlSourceV1, Content> for State {
     ) {
         match event {
             ext_data_control_source_v1::Event::Send { mime_type, fd } => {
+                if PORTAL.contains(&mime_type.as_str()) {
+                    if let Some(paths) = content.paths() {
+                        glib::spawn_future_local(async move {
+                            // Without a key, the app gets nothing, and pastes nothing.
+                            if let Some(key) = portal_key(&paths).await {
+                                write(fd, Arc::from([key.as_bytes(), b"\0"].concat()));
+                            }
+                        });
+                    }
+                    return;
+                }
                 let bytes = if mime_type == OWN {
                     Arc::from(&[][..])
                 } else {
@@ -858,6 +1013,17 @@ mod tests {
     }
 
     #[test]
+    fn files_on_this_computer_are_offered_to_sandboxed_apps_too() {
+        let files = kept(NAUTILUS, nautilus("copy")).unwrap();
+        let mut with_portal = files.mimes();
+        with_portal.extend(PORTAL);
+        assert_eq!(offers(&files, true), with_portal);
+        assert_eq!(offers(&files, false), files.mimes());
+        let text = Content::Text(Arc::from("/v/a.mp4"));
+        assert_eq!(offers(&text, true), text.mimes());
+    }
+
+    #[test]
     fn files_cut_come_back_copied() {
         let files = kept(NAUTILUS, nautilus("cut")).unwrap();
         assert_eq!(
@@ -891,6 +1057,74 @@ mod tests {
         let entry = Entry { id: 1, content: a };
         let names: Vec<String> = entry.files().into_iter().map(|file| file.name).collect();
         assert_eq!(names, ["a b.mp4", "c.png"]);
+    }
+
+    /// Against the session's own document portal: a key from it gives the files back once.
+    #[test]
+    #[ignore = "needs the session's document portal"]
+    fn the_document_portal_gives_files_by_their_key_once() {
+        let dir = std::env::temp_dir().join(format!("bento-portal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a b.mp4");
+        std::fs::write(&file, b"not a video").unwrap();
+        let context = glib::MainContext::default();
+        context.block_on(async {
+            assert!(portal_is_there().await);
+            let key = portal_key(std::slice::from_ref(&file)).await.unwrap();
+            let bus = gio::bus_get_future(gio::BusType::Session).await.unwrap();
+            let retrieve = || {
+                bus.call_future(
+                    Some(DOCUMENTS),
+                    "/org/freedesktop/portal/documents",
+                    "org.freedesktop.portal.FileTransfer",
+                    "RetrieveFiles",
+                    Some(&glib::Variant::tuple_from_iter([
+                        key.to_variant(),
+                        glib::VariantDict::new(None).end(),
+                    ])),
+                    Some(glib::VariantTy::new("(as)").unwrap()),
+                    gio::DBusCallFlags::NONE,
+                    5000,
+                )
+            };
+            let (paths,) = retrieve().await.unwrap().get::<(Vec<String>,)>().unwrap();
+            eprintln!("retrieved {paths:?}");
+            assert_eq!(paths.len(), 1);
+            assert!(paths[0].ends_with("a b.mp4"), "{paths:?}");
+            assert!(retrieve().await.is_err(), "a key is for one paste");
+
+            // From a Flatpak named by `BENTO_PORTAL_APP`, the file is in the portal's own place.
+            let Ok(app) = std::env::var("BENTO_PORTAL_APP") else {
+                return;
+            };
+            let key = portal_key(std::slice::from_ref(&file)).await.unwrap();
+            let method = "org.freedesktop.portal.FileTransfer.RetrieveFiles";
+            let path = "/org/freedesktop/portal/documents";
+            let sandboxed = std::process::Command::new("flatpak")
+                .args([
+                    "run",
+                    "--command=gdbus",
+                    &app,
+                    "call",
+                    "--session",
+                    "--dest",
+                ])
+                .args([
+                    DOCUMENTS,
+                    "--object-path",
+                    path,
+                    "--method",
+                    method,
+                    &key,
+                    "{}",
+                ])
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&sandboxed.stdout);
+            eprintln!("{app} retrieved {said}");
+            assert!(said.contains("/doc/") && said.contains("a b.mp4"), "{said}");
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
