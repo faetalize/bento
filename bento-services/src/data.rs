@@ -409,6 +409,23 @@ pub fn run() -> glib::ExitCode {
                 Content::Image { path, .. } => json!({
                     "id": entry.id, "kind": "image", "image": path.to_string_lossy(),
                 }),
+                Content::Files { .. } => {
+                    let files = entry.files();
+                    let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
+                    let files: Vec<Value> = files
+                        .iter()
+                        .map(|file| {
+                            json!({
+                                "name": file.name,
+                                "icon": file.icon,
+                                "picture": file.picture.as_ref().map(|path| path.to_string_lossy()),
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "id": entry.id, "kind": "files", "text": names.join("\n"), "files": files,
+                    })
+                }
             })
             .collect();
         say(&json!({ "type": "clipboard", "available": available, "entries": entries }));

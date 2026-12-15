@@ -5922,6 +5922,60 @@ mod tests {
     }
 
     #[test]
+    fn files_copied_show_their_names_and_several_expand_to_show_each() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        host.data_line(
+            &serde_json::json!({ "type": "clipboard", "available": true, "entries": [
+                { "id": 2, "kind": "files", "text": "a b.mp4\nc.png", "files": [
+                    { "name": "a b.mp4", "icon": "video-x-generic", "picture": null },
+                    { "name": "c.png", "icon": "image-x-generic", "picture": "/nowhere/c.png" },
+                ] },
+                { "id": 1, "kind": "files", "text": "notes.txt", "files": [
+                    { "name": "notes.txt", "icon": "text-x-generic", "picture": null },
+                ] },
+            ] })
+            .to_string(),
+        );
+        host.shell_action("toggle-clipboard", &[], Some(String::from("DP-1")));
+        settle(&mut host, &mut now);
+        // The first of several, and how many more; one alone, by its name, with its kind's icon.
+        assert!(shows(&host, "DP-1", "a b.mp4 and 1 more"));
+        assert!(!shows(&host, "DP-1", "c.png"));
+        assert!(shows(&host, "DP-1", "notes.txt"));
+        assert!(shows(&host, "DP-1", "text-x-generic"));
+        // The buttons that expand, in the history's rows: those it has between them.
+        let expanders = |host: &SceneHost| {
+            let scene = host.shell.as_ref().unwrap().scene.borrow();
+            let top = scene.find("DP-1", "Search the clipboard")[0][1];
+            let bottom = scene.find("DP-1", "notes.txt")[0][1] + 30.;
+            let found = scene.find("DP-1", "pan-down-symbolic");
+            found
+                .into_iter()
+                .filter(|frame| frame[1] > top && frame[1] < bottom)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(expanders(&host).len(), 1, "only several expand");
+
+        // Expanded, each shows, and that copies nothing.
+        commands(&host);
+        let [x, y, w, h] = expanders(&host)[0];
+        click(&mut host, "DP-1", [x + w / 2., y + h / 2.]);
+        settle(&mut host, &mut now);
+        assert!(commands(&host).is_empty());
+        assert!(shows(&host, "DP-1", "a b.mp4"));
+        assert!(shows(&host, "DP-1", "c.png"));
+        assert!(shows(&host, "DP-1", "video-x-generic"));
+
+        // A click on them copies them all.
+        let at = middle_of(&host, "DP-1", "a b.mp4");
+        click(&mut host, "DP-1", at);
+        assert_eq!(
+            commands(&host),
+            [serde_json::json!({ "cmd": "clipboard-copy", "id": 2 })]
+        );
+    }
+
+    #[test]
     fn a_volume_changed_elsewhere_shows_its_level_at_the_bottom_for_a_moment() {
         let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
         host.data_line(&DEVICES.replace('\n', " "));
@@ -6329,6 +6383,40 @@ mod tests {
         host.shell_action("toggle-clipboard", &[], Some(String::from("DP-1")));
         settle(&mut host, &mut now);
         shot(&host, "clipboard", [1460, 0, 460, 420]);
+        host.data_line(
+            &serde_json::json!({ "type": "clipboard", "available": true, "entries": [
+                { "id": 7, "kind": "files", "text": "Screencast.mp4", "files": [
+                    { "name": "Screencast.mp4", "icon": "video-x-generic", "picture": picture },
+                ] },
+                { "id": 6, "kind": "files", "text": "a.mp4\nb.mp4", "files": [
+                    { "name": "pixel9-shell-demo.mp4", "icon": "video-x-generic", "picture": picture },
+                    { "name": "recording_20260307_164458.mp4", "icon": "video-x-generic", "picture": null },
+                ] },
+                { "id": 5, "kind": "files", "text": "edited.mp4", "files": [
+                    { "name": "Screencast from 2026-12-15 12-00-50 edited.mp4", "icon": "video-x-generic", "picture": null },
+                ] },
+            ] })
+            .to_string(),
+        );
+        settle(&mut host, &mut now);
+        shot(&host, "clipboard-files", [1460, 0, 460, 560]);
+        let expand = middle_of(&host, "DP-1", "pixel9-shell-demo.mp4 and 1 more");
+        let expand = {
+            let scene = host.shell.as_ref().unwrap().scene.borrow();
+            let found = scene.find("DP-1", "pan-down-symbolic");
+            let [x, y, w, h] = *found
+                .iter()
+                .min_by(|a, b| {
+                    (a[1] - expand[1])
+                        .abs()
+                        .total_cmp(&(b[1] - expand[1]).abs())
+                })
+                .unwrap();
+            [x + w / 2., y + h / 2.]
+        };
+        click(&mut host, "DP-1", expand);
+        settle(&mut host, &mut now);
+        shot(&host, "clipboard-files-expanded", [1460, 0, 460, 700]);
         type_keys(&mut host, &["Escape"]);
         settle(&mut host, &mut now);
 

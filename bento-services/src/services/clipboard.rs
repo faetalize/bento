@@ -6,6 +6,11 @@
 //! so none of it is written to the disk, and what a password manager marks as secret isn't kept
 //! at all.
 //!
+//! Files copied are kept as the list of them, in each of the kinds the app offered it, to be
+//! pasted as files again, not as the text of their addresses. The portal's keys that come with
+//! them from some apps, for sandboxed apps to get them, aren't kept: they were made for the app
+//! that copied them.
+//!
 //! When the app that copied something goes, the clipboard would empty; this offers the newest
 //! thing kept in its place, so what was copied can still be pasted.
 
@@ -60,6 +65,14 @@ const TEXT: &[&str] = &[
 ];
 /// The kinds of picture taken, best first: those the shell can show.
 const IMAGE: &[&str] = &["image/png", "image/jpeg", "image/webp"];
+/// The list of files copied, as addresses.
+const URI_LIST: &str = "text/uri-list";
+/// How GNOME's file managers and KDE's say whether files were copied or cut, the first as
+/// `copy` or `cut` and the files' addresses, a line each, and the second as `0` or `1`.
+const GNOME_FILES: &str = "x-special/gnome-copied-files";
+const KDE_CUT: &str = "application/x-kde-cutselection";
+/// The kinds kept for files copied, with the kinds of text offered with them.
+const FILES: &[&str] = &[GNOME_FILES, KDE_CUT, URI_LIST];
 
 /// Something copied.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,6 +84,11 @@ pub enum Content {
         /// Where it's written, for the shell to show.
         path: PathBuf,
     },
+    /// Files, as their addresses, and as each kind the app offered them as.
+    Files {
+        uris: Vec<String>,
+        kinds: Vec<(&'static str, Arc<[u8]>)>,
+    },
 }
 
 impl Content {
@@ -79,13 +97,19 @@ impl Content {
         match self {
             Content::Text(_) => TEXT.to_vec(),
             Content::Image { mime, .. } => vec![mime.as_str()],
+            Content::Files { kinds, .. } => kinds.iter().map(|(mime, _)| *mime).collect(),
         }
     }
 
-    fn bytes(&self) -> Arc<[u8]> {
+    /// What it is as the kind `mime`, one of its own.
+    fn bytes(&self, mime: &str) -> Arc<[u8]> {
         match self {
             Content::Text(text) => Arc::from(text.as_bytes()),
             Content::Image { bytes, .. } => bytes.clone(),
+            Content::Files { kinds, .. } => kinds
+                .iter()
+                .find(|(kind, _)| *kind == mime)
+                .map_or_else(|| Arc::from(&[][..]), |(_, bytes)| bytes.clone()),
         }
     }
 
@@ -94,6 +118,7 @@ impl Content {
         match (self, other) {
             (Content::Text(a), Content::Text(b)) => a == b,
             (Content::Image { bytes: a, .. }, Content::Image { bytes: b, .. }) => a == b,
+            (Content::Files { uris: a, .. }, Content::Files { uris: b, .. }) => a == b,
             _ => false,
         }
     }
@@ -111,28 +136,126 @@ impl Entry {
     pub fn preview(&self) -> Option<String> {
         match &self.content {
             Content::Text(text) => Some(text.chars().take(PREVIEW).collect()),
-            Content::Image { .. } => None,
+            Content::Image { .. } | Content::Files { .. } => None,
         }
     }
 }
 
-/// Which of the kinds an offer has to take, and whether it's text, or `None` to leave it.
-fn pick(mimes: &[String]) -> Option<(&'static str, bool)> {
+/// A file copied, as the shell shows it.
+pub struct Shown {
+    pub name: String,
+    /// The icon of its kind.
+    pub icon: String,
+    /// What it looks like, if that's known: its thumbnail, or the picture itself.
+    pub picture: Option<PathBuf>,
+}
+
+impl Entry {
+    /// The files it is, as the shell shows them.
+    pub fn files(&self) -> Vec<Shown> {
+        match &self.content {
+            Content::Files { uris, .. } => uris.iter().map(|uri| shown(uri)).collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The file at `uri`, as the shell shows it. Its thumbnail is the one file managers made, in
+/// the freedesktop thumbnail cache, named for its address; without one, a picture the shell can
+/// show is shown itself.
+fn shown(uri: &str) -> Shown {
+    let file = gio::File::for_uri(uri);
+    let path = file.path();
+    let name = file.basename().map_or_else(
+        || uri.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let folder = path.as_ref().is_some_and(|path| path.is_dir());
+    let (kind, _) = gio::content_type_guess(Some(name.as_str()), None);
+    let icon = if folder {
+        String::from("folder")
+    } else {
+        gio::content_type_get_generic_icon_name(&kind)
+            .map_or_else(|| String::from("text-x-generic"), String::from)
+    };
+    let thumbnail =
+        glib::compute_checksum_for_string(glib::ChecksumType::Md5, uri).and_then(|sum| {
+            let cache = glib::user_cache_dir().join("thumbnails");
+            ["large", "x-large", "xx-large", "normal"]
+                .iter()
+                .map(|size| cache.join(size).join(format!("{sum}.png")))
+                .find(|thumbnail| thumbnail.is_file())
+        });
+    let small_enough = |path: &PathBuf| {
+        std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() as usize <= MAX_IMAGE)
+    };
+    let picture = thumbnail.or_else(|| {
+        let mime = gio::content_type_get_mime_type(&kind)?;
+        path.filter(|path| IMAGE.contains(&mime.as_str()) && small_enough(path))
+    });
+    Shown {
+        name,
+        icon,
+        picture,
+    }
+}
+
+/// Which of the kinds an offer has to read, or `None` to leave it.
+fn pick(mimes: &[String]) -> Option<Vec<&'static str>> {
     let has = |kind: &str| mimes.iter().any(|mime| mime == kind);
     if has(SECRET) || has(OWN) {
         return None;
     }
-    let text = TEXT.iter().find(|kind| has(kind)).map(|kind| (*kind, true));
-    text.or_else(|| {
-        IMAGE
-            .iter()
-            .find(|kind| has(kind))
-            .map(|kind| (*kind, false))
-    })
+    // Files are read as each kind that says what they are, and their text, in the app's order:
+    // which they are is only known once the list of them is read.
+    if has(URI_LIST) {
+        let mut kinds: Vec<&'static str> = Vec::new();
+        for mime in mimes {
+            let ours = FILES.iter().chain(TEXT).find(|kind| *kind == mime);
+            if let Some(kind) = ours.filter(|kind| !kinds.contains(kind)) {
+                kinds.push(kind);
+            }
+        }
+        return Some(kinds);
+    }
+    let text = TEXT.iter().find(|kind| has(kind));
+    text.or_else(|| IMAGE.iter().find(|kind| has(kind)))
+        .map(|kind| vec![*kind])
 }
 
-/// What was copied, as `bytes` of the kind `mime`, if it's kept.
-fn content(mime: &str, bytes: Vec<u8>, path: impl FnOnce(&str) -> PathBuf) -> Option<Content> {
+/// The addresses in a `text/uri-list`, if they're all files: a link from a browser is text.
+fn files(list: &[u8]) -> Option<Vec<String>> {
+    let list = std::str::from_utf8(list).ok()?;
+    let uris: Vec<String> = list
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(String::from)
+        .collect();
+    let all_files = !uris.is_empty() && uris.iter().all(|uri| uri.starts_with("file://"));
+    all_files.then_some(uris)
+}
+
+/// What was copied, as the kinds `pick` chose with their bytes, if it's kept.
+fn content(
+    read: Vec<(&'static str, Vec<u8>)>,
+    path: impl FnOnce(&str) -> PathBuf,
+) -> Option<Content> {
+    let uris = read
+        .iter()
+        .find(|(mime, _)| *mime == URI_LIST)
+        .and_then(|(_, list)| files(list));
+    if let Some(uris) = uris {
+        let kinds = read
+            .into_iter()
+            .map(|(mime, bytes)| (mime, Arc::from(as_copied(mime, bytes))))
+            .collect();
+        return Some(Content::Files { uris, kinds });
+    }
+    // Otherwise it's the best of what's read: its text, or a picture.
+    let (mime, bytes) = read
+        .into_iter()
+        .find(|(mime, _)| TEXT.contains(mime) || IMAGE.contains(mime))?;
     if TEXT.contains(&mime) {
         let text = String::from_utf8(bytes).ok()?;
         // Only whitespace isn't worth keeping.
@@ -150,6 +273,17 @@ fn content(mime: &str, bytes: Vec<u8>, path: impl FnOnce(&str) -> PathBuf) -> Op
         bytes: Arc::from(bytes),
         path: path(extension),
     })
+}
+
+/// Files cut, as copied: the first paste moved them, so pasting them again can only copy them.
+fn as_copied(mime: &str, bytes: Vec<u8>) -> Vec<u8> {
+    match mime {
+        GNOME_FILES if bytes.starts_with(b"cut\n") || bytes == b"cut" => {
+            [&b"copy"[..], &bytes[3..]].concat()
+        }
+        KDE_CUT if bytes == b"1" => b"0".to_vec(),
+        _ => bytes,
+    }
 }
 
 /// The history, newest first: `content` goes in front, or moves there if it's in it. Gives the
@@ -452,16 +586,19 @@ impl State {
                 source.destroy();
             }
         }
-        let Some((mime, _)) = pick(&mimes) else {
+        let Some(wanted) = pick(&mimes) else {
             offer.destroy();
             return;
         };
-        let Ok((reader, writer)) = std::io::pipe() else {
-            offer.destroy();
-            return;
-        };
-        offer.receive(mime.to_owned(), writer.as_fd());
-        drop(writer);
+        let mut readers = Vec::new();
+        for mime in wanted {
+            let Ok((reader, writer)) = std::io::pipe() else {
+                offer.destroy();
+                return;
+            };
+            offer.receive(mime.to_owned(), writer.as_fd());
+            readers.push((mime, reader));
+        }
         offer.destroy();
         let _ = conn.flush();
 
@@ -469,10 +606,20 @@ impl State {
         let service = self.service.clone();
         let path = self.dir.join(format!("clipboard-{generation}"));
         glib::spawn_future_local(async move {
-            let Some(bytes) = read(OwnedFd::from(reader), MAX_IMAGE.max(MAX_TEXT)).await else {
-                return;
-            };
-            let content = content(mime, bytes, |extension| path.with_extension(extension));
+            // Read in the order they were asked for, as the app is likely to write them.
+            let mut read_all = Vec::new();
+            for (mime, reader) in readers {
+                let limit = if IMAGE.contains(&mime) {
+                    MAX_IMAGE
+                } else {
+                    MAX_TEXT
+                };
+                let Some(bytes) = read(OwnedFd::from(reader), limit).await else {
+                    return;
+                };
+                read_all.push((mime, bytes));
+            }
+            let content = content(read_all, |extension| path.with_extension(extension));
             if let (Some(service), Some(content)) = (service.upgrade(), content) {
                 service.took(generation, content);
             }
@@ -600,7 +747,7 @@ impl Dispatch<ExtDataControlSourceV1, Content> for State {
                 let bytes = if mime_type == OWN {
                     Arc::from(&[][..])
                 } else {
-                    content.bytes()
+                    content.bytes(&mime_type)
                 };
                 write(fd, bytes);
             }
@@ -633,11 +780,11 @@ mod tests {
                 "UTF8_STRING",
                 "text/plain;charset=utf-8"
             ])),
-            Some(("text/plain;charset=utf-8", true))
+            Some(vec!["text/plain;charset=utf-8"])
         );
         assert_eq!(
             pick(&mimes(&["text/html", "image/png"])),
-            Some(("image/png", false))
+            Some(vec!["image/png"])
         );
         // A password manager's copy, and this one's own coming back.
         assert_eq!(pick(&mimes(&["text/plain", SECRET])), None);
@@ -650,17 +797,100 @@ mod tests {
     fn it_keeps_text_worth_keeping() {
         let path = |_: &str| PathBuf::from("/nowhere");
         assert_eq!(
-            content("UTF8_STRING", b"hello".to_vec(), path),
+            content(vec![("UTF8_STRING", b"hello".to_vec())], path),
             Some(Content::Text(Arc::from("hello")))
         );
-        assert_eq!(content("text/plain", b"  \n".to_vec(), path), None);
-        assert_eq!(content("text/plain", vec![0xff, 0xfe], path), None);
-        let picture = content("image/png", vec![1, 2, 3], |ext| {
+        assert_eq!(content(vec![("text/plain", b"  \n".to_vec())], path), None);
+        assert_eq!(content(vec![("text/plain", vec![0xff, 0xfe])], path), None);
+        let picture = content(vec![("image/png", vec![1, 2, 3])], |ext| {
             PathBuf::from(format!("/a.{ext}"))
         });
         assert!(
             matches!(picture, Some(Content::Image { path, .. }) if path == Path::new("/a.png"))
         );
+    }
+
+    /// What a file manager offers for files it copied, as Nautilus does: `how` they were copied,
+    /// with the portal's keys for sandboxed apps.
+    const NAUTILUS: &[&str] = &[
+        "x-special/gnome-copied-files",
+        "text/plain;charset=utf-8",
+        "text/uri-list",
+        "application/vnd.portal.filetransfer",
+        "application/vnd.portal.files",
+    ];
+
+    fn nautilus(how: &str) -> impl Fn(&str) -> Vec<u8> + '_ {
+        move |mime| match mime {
+            "x-special/gnome-copied-files" => {
+                format!("{how}\nfile:///v/a%20b.mp4\nfile:///v/c.png").into_bytes()
+            }
+            "text/uri-list" => b"file:///v/a%20b.mp4\r\nfile:///v/c.png\r\n".to_vec(),
+            "text/plain;charset=utf-8" => b"/v/a b.mp4\n/v/c.png".to_vec(),
+            _ => b"a key\0".to_vec(),
+        }
+    }
+
+    /// What's kept from an offer of `offered`, which gives each kind as `given` says.
+    fn kept(offered: &[&str], given: impl Fn(&str) -> Vec<u8>) -> Option<Content> {
+        let wanted = pick(&mimes(offered))?;
+        let read = wanted.into_iter().map(|mime| (mime, given(mime))).collect();
+        content(read, |ext| PathBuf::from(format!("/a.{ext}")))
+    }
+
+    #[test]
+    fn copied_files_are_offered_again_as_the_app_offered_them() {
+        let given = nautilus("copy");
+        let files = kept(NAUTILUS, &given).unwrap();
+        // As files, and as their text, each as it was given, but for the portal's keys, which
+        // were made for the app that copied them.
+        assert_eq!(
+            files.mimes(),
+            [
+                "x-special/gnome-copied-files",
+                "text/plain;charset=utf-8",
+                "text/uri-list"
+            ]
+        );
+        for mime in files.mimes() {
+            assert_eq!(&*files.bytes(mime), &given(mime)[..], "{mime}");
+        }
+    }
+
+    #[test]
+    fn files_cut_come_back_copied() {
+        let files = kept(NAUTILUS, nautilus("cut")).unwrap();
+        assert_eq!(
+            &*files.bytes(GNOME_FILES),
+            b"copy\nfile:///v/a%20b.mp4\nfile:///v/c.png"
+        );
+        let kde = |mime: &str| match mime {
+            KDE_CUT => b"1".to_vec(),
+            _ => b"file:///v/a.mp4\r\n".to_vec(),
+        };
+        let files = kept(&[URI_LIST, KDE_CUT, "text/plain"], kde).unwrap();
+        assert_eq!(&*files.bytes(KDE_CUT), b"0");
+        assert_eq!(files.mimes(), [URI_LIST, KDE_CUT, "text/plain"]);
+    }
+
+    #[test]
+    fn a_link_is_text_and_files_are_told_apart_by_their_addresses() {
+        let link = |_: &str| b"https://example.org/a\r\n".to_vec();
+        let kept_link = kept(&["text/html", URI_LIST, "text/plain"], link);
+        assert_eq!(
+            kept_link,
+            Some(Content::Text(Arc::from("https://example.org/a\r\n")))
+        );
+
+        let given = nautilus("copy");
+        let a = kept(NAUTILUS, &given).unwrap();
+        let b = kept(&[URI_LIST, "text/plain"], &given).unwrap();
+        assert!(a.same(&b), "the same files, from another app");
+        let one = kept(&[URI_LIST], |_| b"file:///v/c.png".to_vec()).unwrap();
+        assert!(!a.same(&one));
+        let entry = Entry { id: 1, content: a };
+        let names: Vec<String> = entry.files().into_iter().map(|file| file.name).collect();
+        assert_eq!(names, ["a b.mp4", "c.png"]);
     }
 
     #[test]
