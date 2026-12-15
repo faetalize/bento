@@ -87,17 +87,35 @@ function Close(props: { notification: Notification; style?: any }) {
   );
 }
 
-// How much of a notification shows in a list, where it's read in full unless it's very long: its
-// title's and its body's characters, and its body's lines.
+// How much of a notification shows in a list, expanded to read it in full unless it's very long:
+// its title's and its body's characters, and its body's lines. Collapsed, each is a line.
 const TITLE = 200;
 const BODY = 1000;
 const LINES = 20;
 
 /** A notification in a list: its app, when it came, its words and buttons, and a way to send it
- * away. A click does what it's for. */
+ * away. A click does what it's for. Its title and its body are a line each, and one that's cut
+ * short has a button to expand it, to read it in full. */
 export function NotificationCard(props: { notification: Notification; onUsed?: () => void }) {
   const n = () => props.notification;
-  const body = () => plain(n().body, BODY, LINES);
+  const [open, setOpen] = createSignal(false);
+  const title = () => plain(n().summary, TITLE) || n().app || "Notification";
+  const body = () => plain(n().body, BODY, open() ? LINES : 1);
+  // Whether a line is cut short: collapsed, an unseen copy of each that isn't is taller than it.
+  // Expanded, it stays as it was found collapsed. The copies are held in no room, so that a long
+  // one doesn't make room for itself in what scrolls.
+  const [titleLine, setTitleLine] = createSignal(0);
+  const [titleAll, setTitleAll] = createSignal(0);
+  const [bodyLine, setBodyLine] = createSignal(0);
+  const [bodyAll, setBodyAll] = createSignal(0);
+  const cut = () => titleAll() > titleLine() + 0.5 || (body() !== "" && bodyAll() > bodyLine() + 0.5);
+  const measured = (set: (height: number) => void) => (rect: { height: number }) => {
+    if (!open()) set(rect.height);
+  };
+  const TITLE_STYLE = { fontWeight: 700 };
+  const BODY_STYLE = { fontSize: 13, color: "fg/0.75" };
+  const line = (style: object) => (open() ? style : { ...style, lineClamp: 1 });
+  const unseen = (style: object) => ({ ...style, flexShrink: 0, visibility: "hidden" });
   const minute = now(60_000);
   return (
     <box
@@ -116,6 +134,19 @@ export function NotificationCard(props: { notification: Notification; onUsed?: (
     >
       <image icon={picture(n())} size={28} />
       <box style={{ flexDirection: "column", gap: 2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+        <Show when={!open()}>
+          <box
+            style={{
+              position: "absolute", top: 0, left: 0, right: 0, height: 0, overflow: "hidden",
+              flexDirection: "column",
+            }}
+          >
+            <text style={unseen(TITLE_STYLE)} onLayout={measured(setTitleAll)}>{title()}</text>
+            <Show when={body()}>
+              <text style={unseen(BODY_STYLE)} onLayout={measured(setBodyAll)}>{body()}</text>
+            </Show>
+          </box>
+        </Show>
         <box style={{ flexDirection: "row", gap: 6 }}>
           <box style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
             <text style={{ fontSize: 12, color: "fg/0.6", lineClamp: 1 }}>
@@ -126,11 +157,16 @@ export function NotificationCard(props: { notification: Notification; onUsed?: (
             {ago(n().at, minute().getTime())}
           </text>
         </box>
-        <text style={{ fontWeight: 700 }}>
-          {plain(n().summary, TITLE) || n().app || "Notification"}
+        <text style={line(TITLE_STYLE)} onLayout={measured(setTitleLine)}>
+          {title()}
         </text>
         <Show when={body()}>
-          <text style={{ fontSize: 13, color: "fg/0.75" }}>{body()}</text>
+          <text
+            style={line(BODY_STYLE)}
+            onLayout={measured(setBodyLine)}
+          >
+            {body()}
+          </text>
         </Show>
         <Show when={buttons(n()).length > 0}>
           <box style={{ flexDirection: "row", gap: 6, paddingTop: 6 }}>
@@ -146,7 +182,17 @@ export function NotificationCard(props: { notification: Notification; onUsed?: (
           </box>
         </Show>
       </box>
-      <Close notification={n()} />
+      <box style={{ flexDirection: "row" }}>
+        <Show when={cut() || open()}>
+          <Button
+            icon={open() ? "pan-up-symbolic" : "pan-down-symbolic"}
+            size={14}
+            style={{ width: 26, height: 26, borderRadius: 13 }}
+            onClick={() => setOpen(!open())}
+          />
+        </Show>
+        <Close notification={n()} />
+      </box>
     </box>
   );
 }

@@ -5643,33 +5643,70 @@ mod tests {
     }
 
     #[test]
-    fn a_long_notification_reads_in_full_in_the_control_center() {
+    fn a_long_notification_is_collapsed_in_the_control_center_and_reads_in_full_expanded() {
         let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
         let summary = "A title that doesn't fit on the one line that there is for it in the card";
         let body = "The first line.<br/>The second, after a break &amp; with more to say than \
                     fits in a row of the card.\n\n\n  And a last one, after some room, that brings \
                     it past what a toast has room for, so it's only here that it reads to its end.";
-        host.data_line(
-            &serde_json::json!({
-                "type": "notification", "event": "shown", "id": 1, "app": "Chat",
-                "summary": summary, "body": body, "actions": [], "urgency": 1, "timeout": 1000,
-                "image": null, "appIcon": null, "transient": false,
-            })
-            .to_string(),
-        );
+        for (id, summary, body) in [(1, summary, body), (2, "Short", "Fits.")] {
+            host.data_line(
+                &serde_json::json!({
+                    "type": "notification", "event": "shown", "id": id, "app": "Chat",
+                    "summary": summary, "body": body, "actions": [], "urgency": 1, "timeout": 1000,
+                    "image": null, "appIcon": null, "transient": false,
+                })
+                .to_string(),
+            );
+        }
         settle(&mut host, &mut now);
         open_control_center(&mut host, &mut now);
-        // Its lines are its own, with one empty one at most between two.
-        let full = "The first line.\nThe second, after a break & with more to say than fits in a \
-                    row of the card.\n\nAnd a last one, after some room, that brings it past what a \
-                    toast has room for, so it's only here that it reads to its end.";
-        assert!(shows(&host, "DP-1", full));
-        // The title takes a second line rather than being cut short.
-        let frame = {
+        let title = |host: &SceneHost| {
             let scene = host.shell.as_ref().unwrap().scene.borrow();
             scene.find("DP-1", summary)[0]
         };
-        assert!(frame[3] > 30., "{frame:?}");
+        // The buttons that expand a card, beside the title's line or under it.
+        let expanders = |host: &SceneHost, icon: &str| {
+            let scene = host.shell.as_ref().unwrap().scene.borrow();
+            let short = scene.find("DP-1", "Short")[0];
+            let long = scene.find("DP-1", summary)[0];
+            let near = |frame: &[f32; 4], of: &[f32; 4]| (frame[1] - of[1]).abs() < 40.;
+            let found = scene.find("DP-1", icon);
+            (
+                found
+                    .iter()
+                    .filter(|frame| near(frame, &long))
+                    .copied()
+                    .collect::<Vec<_>>(),
+                found.iter().filter(|frame| near(frame, &short)).count(),
+            )
+        };
+        let full = "The first line.\nThe second, after a break & with more to say than fits in a \
+                    row of the card.\n\nAnd a last one, after some room, that brings it past what a \
+                    toast has room for, so it's only here that it reads to its end.";
+
+        // At first a card is a line of title and one of its body, cut short.
+        assert!(!shows(&host, "DP-1", full));
+        assert!(title(&host)[3] < 30., "{:?}", title(&host));
+        let (long, short) = expanders(&host, "pan-down-symbolic");
+        assert_eq!(long.len(), 1, "the long one can be expanded");
+        assert_eq!(short, 0, "the short one has nothing more to show");
+
+        // Expanded, it reads in full, its lines its own, with one empty one at most between two,
+        // and its title takes a second line rather than being cut short.
+        let [x, y, w, h] = long[0];
+        click(&mut host, "DP-1", [x + w / 2., y + h / 2.]);
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", full));
+        assert!(title(&host)[3] > 30., "{:?}", title(&host));
+
+        // And it collapses again.
+        let (long, _) = expanders(&host, "pan-up-symbolic");
+        let [x, y, w, h] = long[0];
+        click(&mut host, "DP-1", [x + w / 2., y + h / 2.]);
+        settle(&mut host, &mut now);
+        assert!(!shows(&host, "DP-1", full));
+        assert!(title(&host)[3] < 30., "{:?}", title(&host));
     }
 
     #[test]
