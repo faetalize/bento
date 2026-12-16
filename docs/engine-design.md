@@ -400,6 +400,11 @@ the engine's hold on the keyboard, and the engine can't take it during one.
 Outside of that, engines are only told when the held modifiers change, like for showing hints
 while Super is held. They never see keys they don't hold.
 
+### Engines own window switching
+
+Switching between windows, like with Alt+Tab, goes fully to the engine, which draws its own
+switcher with copies of windows. bento has none.
+
 ### Grouping is bento's, its presentation is the engine's
 
 bento has a native concept of a group of windows, which any engine can use. It's called
