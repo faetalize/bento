@@ -86,6 +86,7 @@ pub const SETTINGS_PAGES: &[&str] = &[
     "appearance",
     "layout",
     "engine",
+    "multitasking",
     "shell",
     "keyboard",
     "mouse",

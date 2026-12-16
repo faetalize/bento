@@ -134,6 +134,38 @@ struct Display {
     by_connector: bool,
 }
 
+/// The name bento matches `output` blocks against, from what a monitor says it is.
+pub(super) fn output_name(
+    connector: &str,
+    make: &str,
+    model: &str,
+    serial: Option<String>,
+) -> OutputName {
+    let known = |s: &str| (!s.is_empty() && s != "Unknown").then(|| s.to_owned());
+    OutputName {
+        connector: connector.to_owned(),
+        make: known(make),
+        model: known(model),
+        serial,
+    }
+}
+
+/// A monitor's name for people, like "Dell U2720Q", or the connector when it doesn't say.
+pub(super) fn title(connector: &str, make: &str, model: &str) -> String {
+    // A make that's only a PNP code, like `PNP(BNQ)`, says nothing a person reads; the model
+    // usually names the maker then, like `BenQ EX240N`.
+    let make = Some(make).filter(|make| !make.starts_with("PNP("));
+    let known: Vec<&str> = [make.unwrap_or_default(), model]
+        .into_iter()
+        .filter(|s| !s.is_empty() && *s != "Unknown")
+        .collect();
+    if known.is_empty() {
+        connector.to_owned()
+    } else {
+        known.join(" ")
+    }
+}
+
 /// Tells the `output` block of a display from the others.
 #[derive(Clone)]
 struct Matcher {
@@ -213,29 +245,17 @@ impl Display {
 
     /// The name bento matches `output` blocks against.
     fn output_name(&self) -> OutputName {
-        let known = |s: &str| (!s.is_empty() && s != "Unknown").then(|| s.to_owned());
-        OutputName {
-            connector: self.connector.clone(),
-            make: known(&self.make),
-            model: known(&self.model),
-            serial: self.serial.clone(),
-        }
+        output_name(
+            &self.connector,
+            &self.make,
+            &self.model,
+            self.serial.clone(),
+        )
     }
 
     /// Like "Dell U2720Q", or the connector when it doesn't say.
     fn title(&self) -> String {
-        // A make that's only a PNP code, like `PNP(BNQ)`, says nothing a person reads; the model
-        // usually names the maker then, like `BenQ EX240N`.
-        let make = Some(self.make.as_str()).filter(|make| !make.starts_with("PNP("));
-        let known: Vec<&str> = [make.unwrap_or_default(), self.model.as_str()]
-            .into_iter()
-            .filter(|s| !s.is_empty() && *s != "Unknown")
-            .collect();
-        if known.is_empty() {
-            self.connector.clone()
-        } else {
-            known.join(" ")
-        }
+        title(&self.connector, &self.make, &self.model)
     }
 
     /// Like "DP-1 · 27″".

@@ -53,6 +53,7 @@ const WHOLE_SECTIONS: &[&str] = &[
     "input.tablet",
     "input.touch",
     "layout.struts",
+    "gestures.hot-corners",
 ];
 
 /// Nodes that come as a list, where the section with any of them gives all of them, and later
@@ -494,7 +495,7 @@ impl Document {
             .iter()
             .rfind(|node| node.name == name && node.braces.is_some())
             .cloned();
-        self.edit_found(found, name, f);
+        self.edit_found(found, name, false, f);
     }
 
     /// The name and arguments of each top-level node, in order, like each `spawn-at-startup` and
@@ -583,6 +584,29 @@ impl Document {
         arg: &str,
         f: impl FnOnce(&mut Document),
     ) {
+        self.edit_named(name, matches, arg, false, f);
+    }
+
+    /// Like [`Document::edit_named_block`], for a node that stands without its block, like a
+    /// `workspace "chat"`: a block left empty leaves the node, without a block.
+    pub fn edit_named_node(
+        &mut self,
+        name: &str,
+        matches: impl Fn(&str) -> bool,
+        arg: &str,
+        f: impl FnOnce(&mut Document),
+    ) {
+        self.edit_named(name, matches, arg, true, f);
+    }
+
+    fn edit_named(
+        &mut self,
+        name: &str,
+        matches: impl Fn(&str) -> bool,
+        arg: &str,
+        keep: bool,
+        f: impl FnOnce(&mut Document),
+    ) {
         let nodes = self.nodes();
         let found = nodes
             .iter()
@@ -595,11 +619,18 @@ impl Document {
                 properties: &[],
             },
         );
-        self.edit_found(found, &head, f);
+        self.edit_found(found, &head, keep, f);
     }
 
     /// Edits the contents of `found`, a top-level block, or of a new one starting with `head`.
-    fn edit_found(&mut self, found: Option<Node>, head: &str, f: impl FnOnce(&mut Document)) {
+    /// `keep` keeps `found` when its block is left empty, without the block.
+    fn edit_found(
+        &mut self,
+        found: Option<Node>,
+        head: &str,
+        keep: bool,
+        f: impl FnOnce(&mut Document),
+    ) {
         let found = found.as_ref();
         let inner = found
             .and_then(|node| node.braces)
@@ -623,6 +654,11 @@ impl Document {
         let contents = doc.text.trim();
 
         match found {
+            Some(node) if contents.is_empty() && keep => {
+                if let Some((_, close)) = node.braces {
+                    self.text.replace_range(node.head_end..close + 1, "");
+                }
+            }
             Some(node) if contents.is_empty() => {
                 let (start, end) = removal_range(&self.text, node);
                 self.text.replace_range(start..end, "");
@@ -1300,6 +1336,37 @@ mod tests {
             )
         });
         assert_eq!(out, "output \"DP-1\" {\n    off\n}\n");
+    }
+
+    #[test]
+    fn a_node_that_stands_without_its_block_stays_when_the_block_empties() {
+        let text = "workspace \"chat\" {\n    open-on-output \"DP-1\"\n}\nworkspace \"web\"\n";
+        let out = edit(text, |doc| {
+            doc.edit_named_node(
+                "workspace",
+                |name| name == "chat",
+                "chat",
+                |block| {
+                    block.remove(&["open-on-output"]);
+                },
+            )
+        });
+        assert_eq!(out, "workspace \"chat\"\nworkspace \"web\"\n");
+
+        let out = edit(&out, |doc| {
+            doc.edit_named_node(
+                "workspace",
+                |name| name == "web",
+                "web",
+                |block| {
+                    block.set(&["open-on-output"], vec![Value::Str(String::from("DP-2"))]);
+                },
+            )
+        });
+        assert_eq!(
+            out,
+            "workspace \"chat\"\nworkspace \"web\" {\n    open-on-output \"DP-2\"\n}\n"
+        );
     }
 
     #[test]
