@@ -171,7 +171,7 @@ pub enum FloatingLength {
 
 impl FloatingLength {
     /// Read from a string, `"800"` or `"50%"`.
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         let length = match text.strip_suffix('%') {
             Some(percent) => Self::Proportion(percent.trim().parse::<f64>().ok()? / 100.),

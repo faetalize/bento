@@ -160,7 +160,8 @@ It reads `~/.config/niri/config.kdl`, or the path you give it, and writes `~/.co
 Files that already exist are kept next to the new ones, with `.before-migration` added to their names.
 Everything else in your config stays as you wrote it, comments included.
 The `layout {}` of an `output` or a `workspace` moves too, to an `output` or `workspace` block of the engine's file, and so do gradients and a window rule's `tab-indicator`.
-What can't be converted is dropped and listed when it finishes: window rules with `is-active-in-column` (no engine has it), and binds to actions bento doesn't have.
+A window rule's `default-column-width` and `default-window-height` also set the size a window opens at when it opens floating, as they did in niri, so they stay in the main config as that rule's `default-floating-size`.
+What can't be converted is dropped and listed when it finishes: window rules with `is-active-in-column` (no engine has it), binds to actions bento doesn't have, and floating sizes bigger than the working area.
 It doesn't follow `include`s, so move those by hand.
 Run `bento validate` after it.
 
