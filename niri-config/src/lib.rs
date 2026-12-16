@@ -70,7 +70,8 @@ use crate::tiling::{EngineFile, EnginePart};
 pub use crate::utils::FloatOrInt;
 use crate::utils::{expand_home_path, Flag, MergeWith as _};
 pub use crate::window_rule::{
-    FloatingPosition, OnXdgActivate, PopupsRule, RelativeTo, ResolvedPopupsRules, WindowRule,
+    FloatingLength, FloatingPosition, FloatingSize, OnXdgActivate, PopupsRule, RelativeTo,
+    ResolvedPopupsRules, WindowRule,
 };
 pub use crate::workspace::{Workspace, WorkspaceLayoutPart};
 
@@ -2516,6 +2517,7 @@ mod tests {
                             relative_to: BottomLeft,
                         },
                     ),
+                    default_floating_size: None,
                     scroll_factor: None,
                     pinch_sensitivity: Some(
                         FloatOrInt(

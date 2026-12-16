@@ -26,7 +26,7 @@ use knuffel::span::Span;
 
 use crate::actions::native_actions;
 use crate::tiling::{engine_config_path, Tiling, TilingLayout};
-use crate::{Color, GradientInterpolation};
+use crate::{Color, FloatingLength, GradientInterpolation};
 
 type Node = ast::SpannedNode<Span>;
 
@@ -431,8 +431,32 @@ impl<'a> Converter<'a> {
 
         let mut moved: Vec<&Node> = Vec::new();
         let mut properties = Vec::new();
+        // niri's sizes also set the size a window that opens floating opens at, which is
+        // bento's default-floating-size: each side as written, and the first of them where it
+        // goes in the main config.
+        let mut floating: Vec<(&str, String)> = Vec::new();
+        let mut floating_at: Option<&Node> = None;
         for child in node.children() {
             let name = &**child.node_name;
+            if let ("default-column-width" | "default-window-height", Some(size)) =
+                (name, child.children().next().and_then(preset))
+            {
+                let side = if name == "default-column-width" {
+                    "width"
+                } else {
+                    "height"
+                };
+                let unquoted = size.trim_matches('"');
+                if FloatingLength::parse(unquoted).is_some() {
+                    floating.push((side, size));
+                    floating_at.get_or_insert(child);
+                } else {
+                    self.notes.push(format!(
+                        "A window rule's {name} of {unquoted} is too big for the size a floating \
+                         window opens at, so floating windows open at their own {side}."
+                    ));
+                }
+            }
             let lines: Vec<String> = match name {
                 "default-column-width" | "default-window-height" => match child.children().next() {
                     Some(first) => preset(first)
@@ -459,10 +483,32 @@ impl<'a> Converter<'a> {
             return;
         }
 
-        let whole = node
-            .children()
-            .all(|c| is_matcher(c) || moved.iter().any(|m| std::ptr::eq(*m, c)));
-        if whole {
+        let whole = floating_at.is_none()
+            && node
+                .children()
+                .all(|c| is_matcher(c) || moved.iter().any(|m| std::ptr::eq(*m, c)));
+        if let Some(at) = floating_at {
+            let sides: Vec<String> = floating
+                .iter()
+                .map(|(side, size)| format!("{side}={size}"))
+                .collect();
+            let mut text = format!("default-floating-size {}", sides.join(" "));
+            let end = at.span().1;
+            if self.text[..end].ends_with('\n') {
+                text.push('\n');
+            }
+            self.edits.push(Edit {
+                start: at.node_name.span().0,
+                end,
+                text,
+            });
+            for child in &moved {
+                if !std::ptr::eq(*child, at) {
+                    self.remove(child);
+                }
+            }
+            self.rule_block(&[], &matchers, &properties);
+        } else if whole {
             // Nothing is left of the rule here, so its description goes with it.
             let comments = self.comments(node);
             self.remove(node);
@@ -988,7 +1034,7 @@ mod tests {
     use niri_ipc::LayoutEngineGradient;
 
     use super::*;
-    use crate::{Action, Config, Key, TilingOption};
+    use crate::{Action, Config, FloatingSize, Key, TilingOption};
 
     /// A niri config like the default one that niri writes, with the settings of an engine
     /// changed.
@@ -1075,6 +1121,18 @@ window-rule {
         active-color "#ff0000"
         inactive-gradient from="#111" to="#222" angle=90
     }
+}
+
+// Firefox opens wide.
+window-rule {
+    match app-id="firefox"
+    default-column-width { proportion 0.67; }
+}
+
+window-rule {
+    match app-id="huge"
+    default-column-width { proportion 1.5; }
+    default-window-height { fixed 600; }
 }
 
 window-rule {
@@ -1277,14 +1335,43 @@ workspace "web" {
         let (converted, config) = convert_niri();
 
         // The rules that only set the engine's properties are gone from the main config; the
-        // mpv one keeps what bento has.
-        assert_eq!(config.window_rules.len(), 2);
-        assert_eq!(config.window_rules[1].opacity, Some(0.9));
+        // mpv one keeps what bento has, and the size it gives windows, which in niri was also the
+        // size a window that opens floating opens at, is bento's default-floating-size too.
+        assert_eq!(config.window_rules.len(), 4);
+        let mpv = &config.window_rules[1];
+        assert_eq!(mpv.opacity, Some(0.9));
+        let floating = |height| FloatingSize {
+            width: None,
+            height: Some(FloatingLength::Fixed(height)),
+        };
+        assert_eq!(mpv.default_floating_size, Some(floating(500.)));
         assert!(!converted.config.contains("wezterm"));
         assert!(!converted.config.contains("open-maximized"));
+        assert!(!converted.config.contains("default-window-height"));
+
+        // A rule that only had sizes keeps its matcher and them, as the floating size.
+        let firefox = &config.window_rules[2];
+        assert_eq!(firefox.matches.len(), 1);
+        assert_eq!(
+            firefox.default_floating_size,
+            Some(FloatingSize {
+                width: Some(FloatingLength::Proportion(0.67)),
+                height: None,
+            })
+        );
+        assert!(converted
+            .config
+            .contains("    match app-id=\"firefox\"\n    default-floating-size width=\"67%\"\n}"));
+
+        // A side that can't be a floating size is left to the window, with a note.
+        assert_eq!(
+            config.window_rules[3].default_floating_size,
+            Some(floating(600.))
+        );
+        assert!(converted.notes.iter().any(|note| note.contains("150%")));
 
         let rules = &config.tiling.window_rules;
-        assert_eq!(rules.len(), 3);
+        assert_eq!(rules.len(), 5);
 
         let wezterm = &rules[0];
         assert_eq!(wezterm.matches.len(), 1);
@@ -1382,7 +1469,8 @@ workspace "web" {
         let (converted, config) = convert_niri();
         assert!(!converted.config.contains("is-active-in-column"));
         assert!(!converted.config.contains("opacity 0.8"));
-        assert_eq!(config.window_rules.len(), 2);
+        // Picture-in-picture's, mpv's, and the two with floating sizes.
+        assert_eq!(config.window_rules.len(), 4);
         assert!(converted
             .notes
             .iter()

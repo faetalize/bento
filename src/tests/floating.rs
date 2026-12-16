@@ -1388,3 +1388,41 @@ fn repeated_size_request() {
         @""
     );
 }
+
+#[test]
+fn a_window_opening_floating_opens_at_the_size_its_rules_say() {
+    let config = r##"
+window-rule {
+    open-floating true
+    default-floating-size width=800 height="50%"
+}
+window-rule {
+    match title="tall"
+    default-floating-size height=900
+}
+window-rule {
+    match title="free"
+    default-floating-size
+}
+"##;
+    let config = Config::parse_mem(config).unwrap();
+    let mut f = Fixture::with_config(config);
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+
+    // Each side as written: pixels, or a share of the working area; a later rule sets one side
+    // and keeps the other; one that sets neither leaves both as they were.
+    for (title, size) in [
+        ("any", "size: 800 × 540"),
+        ("tall", "size: 800 × 900"),
+        ("free", "size: 800 × 540"),
+    ] {
+        let window = f.client(id).create_window();
+        let surface = window.surface.clone();
+        window.set_title(title);
+        window.commit();
+        f.roundtrip(id);
+        let configures = f.client(id).window(&surface).format_recent_configures();
+        assert!(configures.starts_with(size), "{title}: {configures}");
+    }
+}

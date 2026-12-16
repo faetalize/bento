@@ -778,9 +778,9 @@ impl<W: LayoutElement> Workspace<W> {
         rules: &ResolvedWindowRules,
         (min_size, max_size): (Size<i32, Logical>, Size<i32, Logical>),
     ) -> Size<i32, Logical> {
-        // Floating windows pick their own size.
+        // Floating windows pick their own size, but for what a window rule asks.
         let mut size = if is_floating {
-            Size::from((0, 0))
+            self.floating.new_window_size(rules)
         } else {
             self.scrolling.new_window_size(rules)
         };

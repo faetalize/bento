@@ -2,7 +2,7 @@ use std::iter::zip;
 use std::rc::Rc;
 
 use niri_config::utils::MergeWith as _;
-use niri_config::RelativeTo;
+use niri_config::{FloatingLength, RelativeTo};
 use niri_ipc::{PositionChange, SizeChange, WindowLayout};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Serial, Size};
@@ -352,6 +352,26 @@ impl<W: LayoutElement> FloatingSpace<W> {
     pub fn new_window_toplevel_bounds(&self, rules: &ResolvedWindowRules) -> Size<i32, Logical> {
         let border_config = self.options.layout.border.merged_with(&rules.border);
         compute_toplevel_bounds(border_config, self.working_area.size)
+    }
+
+    /// Size to ask a window that opens floating to open at: what its rules' `default-floating-size`
+    /// says, and 0 for a side it doesn't, which leaves that side to the window.
+    pub fn new_window_size(&self, rules: &ResolvedWindowRules) -> Size<i32, Logical> {
+        let border = self.options.layout.border.merged_with(&rules.border);
+        let border = if border.off { 0. } else { border.width * 2. };
+        let side = |length: Option<FloatingLength>, area: f64| match length {
+            None => 0,
+            Some(FloatingLength::Fixed(pixels)) => pixels.round() as i32,
+            // A share of the working area is the tile's, borders and all, as engines' sizes are.
+            Some(FloatingLength::Proportion(part)) => {
+                f64::max(1., (area * part - border).floor()) as i32
+            }
+        };
+        let size = rules.default_floating_size;
+        Size::from((
+            side(size.width, self.working_area.size.w),
+            side(size.height, self.working_area.size.h),
+        ))
     }
 
     /// Returns the geometry of the active window relative to and clamped to the working area.
