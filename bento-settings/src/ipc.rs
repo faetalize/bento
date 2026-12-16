@@ -42,6 +42,30 @@ pub fn shell() -> Result<bento_ipc::Shell, String> {
     }
 }
 
+pub fn workspaces() -> Result<Vec<bento_ipc::Workspace>, String> {
+    match request(Request::Get {
+        what: Get::Workspaces,
+    })? {
+        Response::Workspaces(workspaces) => Ok(workspaces),
+        _ => Err(String::from("bento sent an unexpected reply")),
+    }
+}
+
+/// Names the workspace `id`, the running one, as the `set-workspace-name` action does.
+pub fn name_workspace(id: u64, name: &str) -> Result<(), String> {
+    let action = Request::Action {
+        name: String::from("set-workspace-name"),
+        args: vec![serde_json::Value::String(name.to_owned())],
+        properties: serde_json::Map::new(),
+        window: None,
+        workspace: Some(id),
+    };
+    match request(action)? {
+        Response::Error(err) => Err(err),
+        _ => Ok(()),
+    }
+}
+
 /// Runs one of bento's actions, like `quit`, which asks before logging out.
 pub fn action(name: &str) -> Result<(), String> {
     let action = Request::Action {

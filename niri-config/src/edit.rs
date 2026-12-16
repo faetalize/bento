@@ -61,6 +61,9 @@ const WHOLE_SECTIONS: &[&str] = &[
 /// `blur.glass.light.1`, and a new one goes after the others.
 const LISTS: &[&str] = &["blur.glass.light"];
 
+/// What [`Document::replace_args`] asks about each argument.
+type Pick<'a> = dyn Fn(&[&str], usize, &Value) -> Option<Value> + 'a;
+
 /// Sections that hold rules, where only rules without `match` or `exclude` apply to every window.
 const RULES: &[&str] = &["window-rule", "layer-rule"];
 
@@ -505,6 +508,81 @@ impl Document {
             .into_iter()
             .map(|node| (node.name, node.args))
             .collect()
+    }
+
+    /// Swaps the first top-level `name` node whose argument `matches` with the `name` node before
+    /// it, or after it, like moving a named workspace up or down. Whatever is between them, like
+    /// comments, stays where it is. Returns whether there was one to swap with.
+    pub fn swap_named(&mut self, name: &str, matches: impl Fn(&str) -> bool, up: bool) -> bool {
+        let nodes = self.nodes();
+        let named: Vec<&Node> = nodes.iter().filter(|node| node.name == name).collect();
+        let Some(at) = named
+            .iter()
+            .position(|node| node.arg.as_deref().is_some_and(&matches))
+        else {
+            return false;
+        };
+        let other = if up { at.checked_sub(1) } else { Some(at + 1) };
+        let Some(other) = other.and_then(|other| named.get(other)) else {
+            return false;
+        };
+        let (first, second) = if up {
+            (*other, named[at])
+        } else {
+            (named[at], *other)
+        };
+        // Each without its terminator, which stays where it is.
+        let range =
+            |node: &Node| node.start..node.braces.map_or(node.head_end, |(_, close)| close + 1);
+        let (first, second) = (range(first), range(second));
+        let first_text = self.text[first.clone()].to_owned();
+        let second_text = self.text[second.clone()].to_owned();
+        self.text.replace_range(second, &first_text);
+        self.text.replace_range(first, &second_text);
+        true
+    }
+
+    /// Gives arguments new values in place, leaving the rest of the text as it is, like a
+    /// workspace's name wherever it's named. `pick` gets the names of a node and the sections it's
+    /// in, from the top, the place of one of its arguments among them and its value, and returns
+    /// the value to put there instead. Returns whether any changed.
+    pub fn replace_args(&mut self, pick: impl Fn(&[&str], usize, &Value) -> Option<Value>) -> bool {
+        fn walk(
+            nodes: &[ast::SpannedNode<Span>],
+            path: &mut Vec<String>,
+            pick: &Pick,
+            changes: &mut Vec<(usize, usize, String)>,
+        ) {
+            for node in nodes {
+                path.push(node.node_name.to_string());
+                let names: Vec<&str> = path.iter().map(String::as_str).collect();
+                for (index, arg) in node.arguments.iter().enumerate() {
+                    let Some(old) = value(&arg.literal) else {
+                        continue;
+                    };
+                    if let Some(new) = pick(&names, index, &old) {
+                        let mut text = String::new();
+                        write_value(&mut text, &new);
+                        let span = arg.literal.span();
+                        changes.push((span.0, span.1, text));
+                    }
+                }
+                if let Some(children) = &node.children {
+                    walk(children, path, pick, changes);
+                }
+                path.pop();
+            }
+        }
+
+        let doc = knuffel::parse_ast::<Span>("config.kdl", &self.text)
+            .expect("edits keep the document valid");
+        let mut changes = Vec::new();
+        walk(&doc.nodes, &mut Vec::new(), &pick, &mut changes);
+        changes.sort_by_key(|(start, ..)| *start);
+        for (start, end, text) in changes.iter().rev() {
+            self.text.replace_range(*start..*end, text);
+        }
+        !changes.is_empty()
     }
 
     /// Removes the first top-level `name` node whose arguments are `args`, like one
@@ -1366,6 +1444,50 @@ mod tests {
         assert_eq!(
             out,
             "workspace \"chat\"\nworkspace \"web\" {\n    open-on-output \"DP-2\"\n}\n"
+        );
+    }
+
+    #[test]
+    fn named_nodes_swap_places_and_leave_what_is_between_them() {
+        let text =
+            "workspace \"a\" {\n    open-on-output \"DP-1\"\n}\n// Comment.\nworkspace \"b\"\n";
+        let mut swapped = None;
+        let out = edit(text, |doc| {
+            swapped = Some(doc.swap_named("workspace", |name| name == "b", true));
+        });
+        assert_eq!(swapped, Some(true));
+        assert_eq!(
+            out,
+            "workspace \"b\"\n// Comment.\nworkspace \"a\" {\n    open-on-output \"DP-1\"\n}\n"
+        );
+        let out = edit(&out, |doc| {
+            swapped = Some(doc.swap_named("workspace", |name| name == "b", true));
+        });
+        assert_eq!(swapped, Some(false));
+        assert_eq!(
+            out,
+            edit(text, |doc| {
+                doc.swap_named("workspace", |name| name == "a", false);
+            })
+        );
+    }
+
+    #[test]
+    fn arguments_get_new_values_in_place() {
+        let text = "binds {\n    Mod+1 repeat=false { focus-workspace \"chat\"; }\n    Mod+2 { spawn \"chat\"; }\n}\nwindow-rule {\n    match app-id=\"chat\"\n    open-on-workspace \"Chat\"\n}\n";
+        let out = edit(text, |doc| {
+            doc.replace_args(|path, index, value| {
+                let named = matches!(
+                    path,
+                    ["binds", _, "focus-workspace"] | ["window-rule", "open-on-workspace"]
+                );
+                let chat = matches!(value, Value::Str(s) if s.eq_ignore_ascii_case("chat"));
+                (named && index == 0 && chat).then(|| Value::Str(String::from("talk")))
+            });
+        });
+        assert_eq!(
+            out,
+            "binds {\n    Mod+1 repeat=false { focus-workspace \"talk\"; }\n    Mod+2 { spawn \"chat\"; }\n}\nwindow-rule {\n    match app-id=\"chat\"\n    open-on-workspace \"talk\"\n}\n"
         );
     }
 
