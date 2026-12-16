@@ -269,7 +269,12 @@ impl TestCase for Layout {
         self.layout
             .monitor_for_output(&self.output)
             .unwrap()
-            .render_workspaces(ctx, true, &mut |elem| rv.push(Box::new(elem) as _));
+            .render_workspaces(
+                ctx,
+                true,
+                &|id| self.layout.tiled_window_by_layout_id(id),
+                &mut |elem| rv.push(Box::new(elem) as _),
+            );
         rv
     }
 }

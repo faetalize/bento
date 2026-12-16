@@ -13,7 +13,7 @@
 #[macro_use]
 extern crate tracing;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -43,7 +43,6 @@ pub mod layer_rule;
 pub mod layout;
 pub mod misc;
 pub mod output;
-pub mod recent_windows;
 pub mod tiling;
 pub mod utils;
 pub mod window_rule;
@@ -54,14 +53,12 @@ pub use crate::appearance::*;
 pub use crate::binds::*;
 pub use crate::debug::Debug;
 pub use crate::error::{ConfigIncludeError, ConfigParseResult};
-pub use crate::gestures::Gestures;
+pub use crate::gestures::{Gestures, GesturesPart};
 pub use crate::input::{Input, ModKey, ScrollMethod, TrackLayout, WarpMouseToFocusMode, Xkb};
 pub use crate::layer_rule::LayerRule;
 pub use crate::layout::*;
 pub use crate::misc::*;
 pub use crate::output::{Output, OutputName, Outputs, Position, Vrr};
-use crate::recent_windows::RecentWindowsPart;
-pub use crate::recent_windows::{MruDirection, MruFilter, MruPreviews, MruScope, RecentWindows};
 pub use crate::tiling::{
     engine_config_path, engine_config_path_in, resolve_gradient, EngineRules, EngineSettings,
     EngineWindowRule, ScopedSettings, ShellSettings, Tiling, TilingLayout, TilingOption,
@@ -136,7 +133,63 @@ pub struct Config {
     pub switch_events: SwitchBinds,
     pub debug: Debug,
     pub workspaces: Vec<Workspace>,
-    pub recent_windows: RecentWindows,
+    /// The settings the config has that bento no longer reads, each once.
+    pub deprecated: Vec<Deprecated>,
+}
+
+/// A setting that bento no longer reads, which a config still has. bento says so, in the log, in
+/// `bento validate` and in bento Settings, and otherwise leaves it alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deprecated {
+    /// `recent-windows {}`: bento's window switcher. Each engine has its own.
+    RecentWindows,
+    /// `gestures { dnd-edge-view-scroll {} }`: scrolling the view while an app drags something,
+    /// which the engine does.
+    DndEdgeViewScroll,
+}
+
+impl Deprecated {
+    /// The setting, as the config writes it.
+    pub fn setting(self) -> &'static str {
+        match self {
+            Deprecated::RecentWindows => "recent-windows",
+            Deprecated::DndEdgeViewScroll => "gestures { dnd-edge-view-scroll }",
+        }
+    }
+
+    /// What it was for, and where it is now.
+    pub fn instead(self) -> &'static str {
+        match self {
+            Deprecated::RecentWindows => {
+                "bento's window switcher is gone: each engine has its own, with its own binds, and \
+                 its settings on the Multitasking page of bento Settings"
+            }
+            Deprecated::DndEdgeViewScroll => {
+                "scrolling the view while an app drags something is the engine's, with its \
+                 settings on the Multitasking page of bento Settings"
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for Deprecated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "`{}` is deprecated, and bento leaves it alone: {}",
+            self.setting(),
+            self.instead()
+        )
+    }
+}
+
+impl Config {
+    /// Notes that the config has `deprecated`, once.
+    fn deprecate(&mut self, deprecated: Deprecated) {
+        if !self.deprecated.contains(&deprecated) {
+            self.deprecated.push(deprecated);
+        }
+    }
 }
 
 /// The file each bind comes from, by its key: the main config, an included file or the engine's
@@ -195,7 +248,6 @@ struct IncludeErrors(Vec<knuffel::Error>);
 //
 // We don't *need* it because we have a recursion limit, but it makes for nicer error messages.
 struct IncludeStack(HashSet<PathBuf>);
-struct SawMruBinds(Rc<Cell<bool>>);
 
 // Rather than listing all fields and deriving knuffel::Decode, we implement
 // knuffel::DecodeChildren by hand, since we need custom logic for every field anyway: we want to
@@ -218,7 +270,6 @@ where
         let includes = ctx.get::<Rc<RefCell<Includes>>>().unwrap().clone();
         let include_errors = ctx.get::<Rc<RefCell<IncludeErrors>>>().unwrap().clone();
         let recursion = ctx.get::<Recursion>().unwrap().0;
-        let saw_mru_binds = ctx.get::<SawMruBinds>().unwrap().0.clone();
 
         let mut seen = HashSet::new();
 
@@ -279,7 +330,14 @@ where
                     }
                     config.borrow_mut().blur.merge_with(&part);
                 }
-                "gestures" => m_merge!(gestures),
+                "gestures" => {
+                    let part = GesturesPart::decode_node(node, ctx)?;
+                    let mut config = config.borrow_mut();
+                    if part.dnd_edge_view_scroll.is_some() {
+                        config.deprecate(Deprecated::DndEdgeViewScroll);
+                    }
+                    config.gestures.merge_with(&part);
+                }
                 "overview" => m_merge!(overview),
                 "xwayland-satellite" => m_merge!(xwayland_satellite),
                 "switch-events" => m_merge!(switch_events),
@@ -392,20 +450,8 @@ where
                     config.borrow_mut().layout.merge_with(&part);
                 }
 
-                "recent-windows" => {
-                    let part = RecentWindowsPart::decode_node(node, ctx)?;
-
-                    let mut config = config.borrow_mut();
-
-                    // When an MRU binds section is encountered for the first time, clear out the
-                    // default MRU binds.
-                    if !saw_mru_binds.get() && part.binds.is_some() {
-                        saw_mru_binds.set(true);
-                        config.recent_windows.binds.clear();
-                    }
-
-                    config.recent_windows.merge_with(&part);
-                }
+                // Deprecated, and left alone whatever it holds.
+                "recent-windows" => config.borrow_mut().deprecate(Deprecated::RecentWindows),
 
                 "include" => {
                     // Parse the path argument
@@ -520,7 +566,6 @@ where
                                 ctx.set(includes.clone());
                                 ctx.set(include_errors.clone());
                                 ctx.set(IncludeStack(include_stack));
-                                ctx.set(SawMruBinds(saw_mru_binds.clone()));
                                 ctx.set(config.clone());
                             });
 
@@ -619,6 +664,9 @@ impl Config {
                     Shell::RETIRED
                 );
             }
+            for deprecated in &config.deprecated {
+                warn!("{deprecated}");
+            }
             Ok(config)
         })
     }
@@ -668,7 +716,6 @@ impl Config {
                 ctx.set(includes.clone());
                 ctx.set(include_errors.clone());
                 ctx.set(IncludeStack(include_stack));
-                ctx.set(SawMruBinds(Rc::new(Cell::new(false))));
                 ctx.set(config.clone());
             },
         );
@@ -1191,17 +1238,6 @@ mod tests {
             "#,
             "conflicting keybind later defined here",
         );
-        assert_parse_error(
-            r#"
-            recent-windows {
-                binds {
-                    Alt+Control_L { next-window; }
-                    Alt+Ctrl { next-window; }
-                }
-            }
-            "#,
-            "conflicting keybind later defined here",
-        );
 
         // The left and right keysyms are different keys, so those can be bound separately.
         do_parse(
@@ -1231,64 +1267,30 @@ mod tests {
     }
 
     #[test]
-    fn parse_recent_windows_bind_modifier() {
-        // Modifier-only binds are allowed.
-        do_parse(
-            r#"
-            recent-windows {
-                binds {
-                    Ctrl+Alt_L { next-window; }
-                    Ctrl+Shift { next-window; }
-                }
-            }
-            "#,
-        );
-
-        // Binds must have an extra modifier.
-        assert_parse_error(
-            r#"
-            recent-windows {
-                binds {
-                    Alt_L { next-window; }
-                }
-            }
-            "#,
-            "keybind must have a modifier key",
-        );
-        assert_parse_error(
-            r#"
-            recent-windows {
-                binds {
-                    Alt+Alt_L { next-window; }
-                }
-            }
-            "#,
-            "keybind must have a modifier key",
-        );
-
-        // A trigger with no modifier at all is rejected.
-        assert_parse_error(
+    fn deprecated_settings_still_load_and_say_so() {
+        // Whatever `recent-windows` holds, even what its switcher refused, is left alone.
+        let config = do_parse(
             r#"
             recent-windows {
                 binds {
                     Tab { next-window; }
                 }
+                anything-at-all 1
             }
-            "#,
-            "keybind must have a modifier key",
-        );
-
-        // Only keyboard keys are supported here for now.
-        assert_parse_error(
-            r#"
-            recent-windows {
-                binds {
-                    Alt+MouseLeft { next-window; }
+            gestures {
+                dnd-edge-view-scroll {
+                    trigger-width 0
                 }
             }
             "#,
-            "key must be a keyboard key",
         );
+        assert_eq!(
+            config.deprecated,
+            [Deprecated::RecentWindows, Deprecated::DndEdgeViewScroll]
+        );
+
+        let config = do_parse("gestures { hot-corners { off; }; }");
+        assert_eq!(config.deprecated, []);
     }
 
     #[test]
@@ -1317,17 +1319,6 @@ mod tests {
             binds {
                 Mod { close-window; }
                 Mod+Mod { center-floating-window; }
-            }
-            "#,
-            "duplicate keybind later defined here",
-        );
-        assert_parse_error(
-            r#"
-            recent-windows {
-                binds {
-                    Alt+Control_L { next-window; }
-                    Alt+Ctrl+Control_L { next-window; }
-                }
             }
             "#,
             "duplicate keybind later defined here",
@@ -2321,11 +2312,6 @@ mod tests {
                 },
             },
             gestures: Gestures {
-                dnd_edge_view_scroll: DndEdgeViewScroll {
-                    trigger_width: 10.0,
-                    delay_ms: 100,
-                    max_speed: 50.0,
-                },
                 dnd_edge_workspace_switch: DndEdgeWorkspaceSwitch {
                     trigger_height: 50.0,
                     delay_ms: 100,
@@ -3011,110 +2997,10 @@ mod tests {
                     layout: None,
                 },
             ],
-            recent_windows: RecentWindows {
-                on: false,
-                debounce_ms: 750,
-                open_delay_ms: 150,
-                highlight: MruHighlight {
-                    active_color: Color {
-                        r: 0.0,
-                        g: 1.0,
-                        b: 0.0,
-                        a: 1.0,
-                    },
-                    urgent_color: Color {
-                        r: 1.0,
-                        g: 0.6,
-                        b: 0.6,
-                        a: 1.0,
-                    },
-                    padding: 15.0,
-                    corner_radius: 0.0,
-                },
-                previews: MruPreviews {
-                    max_height: 960.0,
-                    max_scale: 0.5,
-                },
-                binds: [
-                    Bind {
-                        key: Key {
-                            trigger: Keysym(
-                                XK_Tab,
-                            ),
-                            modifiers: Modifiers(
-                                ALT,
-                            ),
-                        },
-                        action: Press(
-                            MruAdvance {
-                                direction: Forward,
-                                scope: None,
-                                filter: Some(
-                                    All,
-                                ),
-                            },
-                        ),
-                        repeat: true,
-                        pass_through: None,
-                        cooldown: None,
-                        allow_when_locked: false,
-                        allow_inhibiting: true,
-                        hotkey_overlay_title: None,
-                    },
-                    Bind {
-                        key: Key {
-                            trigger: Keysym(
-                                XK_grave,
-                            ),
-                            modifiers: Modifiers(
-                                ALT,
-                            ),
-                        },
-                        action: Press(
-                            MruAdvance {
-                                direction: Forward,
-                                scope: None,
-                                filter: Some(
-                                    AppId,
-                                ),
-                            },
-                        ),
-                        repeat: true,
-                        pass_through: None,
-                        cooldown: None,
-                        allow_when_locked: false,
-                        allow_inhibiting: true,
-                        hotkey_overlay_title: None,
-                    },
-                    Bind {
-                        key: Key {
-                            trigger: Keysym(
-                                XK_Tab,
-                            ),
-                            modifiers: Modifiers(
-                                SUPER,
-                            ),
-                        },
-                        action: Press(
-                            MruAdvance {
-                                direction: Forward,
-                                scope: Some(
-                                    Output,
-                                ),
-                                filter: Some(
-                                    All,
-                                ),
-                            },
-                        ),
-                        repeat: true,
-                        pass_through: None,
-                        cooldown: None,
-                        allow_when_locked: false,
-                        allow_inhibiting: true,
-                        hotkey_overlay_title: None,
-                    },
-                ],
-            },
+            deprecated: [
+                DndEdgeViewScroll,
+                RecentWindows,
+            ],
         }
         "#);
     }

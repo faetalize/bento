@@ -97,6 +97,9 @@ pub struct WindowInfo {
     pub decorations: Decorations,
     pub mode: Mode,
     pub urgent: bool,
+    /// When the window was last used, in milliseconds on a clock that only goes forward, or
+    /// `None` if it never had focus.
+    pub last_used: Option<f64>,
     /// The layout's window rules that match the window, resolved.
     pub rules: serde_json::Value,
     /// What the layout stored on the window.
@@ -297,6 +300,9 @@ pub struct Output {
     /// Whether windows get focus when the pointer comes onto them, if the layout said.
     #[serde(default, rename = "focusFollowsMouse")]
     pub focus_follows_mouse: Option<FocusFollowsMouseRequest>,
+    /// What the layout asked a screen reader to say.
+    #[serde(default)]
+    pub announce: Option<String>,
 }
 
 /// What the layout says about focus following the pointer.

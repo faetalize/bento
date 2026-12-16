@@ -6,9 +6,7 @@ use std::time::Duration;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::RegistrationToken;
 use input::event::gesture::GestureEventCoordinates as _;
-use niri_config::{
-    Action, Bind, BoundAction, Config, Key, ModKey, Modifiers, MruDirection, SwitchBinds, Trigger,
-};
+use niri_config::{Action, Bind, BoundAction, Key, ModKey, Modifiers, SwitchBinds, Trigger};
 use niri_ipc::LayoutSwitchTarget;
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, DeviceCapability, Event,
@@ -55,7 +53,6 @@ use crate::layout::monitor::Monitor;
 use crate::layout::tiling::host::{KeyboardOwner, KeyboardRelease, NodeGrab};
 use crate::layout::{ActivateWindow, LayoutElement as _};
 use crate::niri::{CastTarget, Niri, PointerVisibility, State};
-use crate::ui::mru::{WindowMru, WindowMruUi};
 use crate::ui::screenshot_ui::ScreenshotUi;
 use crate::utils::spawning::{spawn, spawn_sh};
 use crate::utils::{center, get_monotonic_time, CastSessionId, ResizeEdge};
@@ -501,6 +498,7 @@ impl State {
             self.niri.layout.keyboard_grabbed(),
         );
         let mut engine_key = None;
+        let mut engine_action = None;
         let mut search_key = None;
 
         // Accessibility modifier grabs should override XKB state changes (e.g. Caps Lock), so we
@@ -672,20 +670,6 @@ impl State {
                     return ShouldInterceptResult::InterceptOnly;
                 }
 
-                // Check if all modifiers were released while the MRU UI was open. If so, close the
-                // UI (which will also transfer the focus to the current MRU UI selection).
-                if this.niri.window_mru_ui.is_open() && !pressed && modifiers.is_empty() {
-                    this.do_action(Action::MruConfirm, false);
-
-                    // A pending release action recorded for the key must still run if it
-                    // closed the MRU instead of going through the regular bind lookup.
-                    return released_key_intercept_result(
-                        &mut this.niri.suppressed_keys,
-                        &mut this.niri.pending_release_binds,
-                        key_code,
-                    );
-                }
-
                 if pressed && modified == Some(Keysym::Escape) {
                     // Cancel certain grabs on Escape.
                     let pointer = this.niri.seat.get_pointer().unwrap();
@@ -715,13 +699,30 @@ impl State {
                     let shortcuts = this.niri.resolved_binds();
                     let config = this.niri.config.borrow();
                     let bindings = make_binds_iter(
-                        &config,
                         &shortcuts.in_use,
                         &this.niri.screenshot_ui,
-                        &mut this.niri.window_mru_ui,
                         this.niri.keyboard_focus.is_overview(),
-                        modifiers,
                     );
+
+                    // The engine's own action that a key it holds would run as a bind, so that it
+                    // can tell the keys that opened what it shows, like Alt+Tab pressed again in a
+                    // switcher.
+                    if engine_grabbed && pressed {
+                        engine_action = find_bind(
+                            bindings.clone(),
+                            mod_key,
+                            modified,
+                            raw,
+                            modifiers,
+                            config.input.disable_power_key_handling,
+                        )
+                        .and_then(|bind| match bind.press_action() {
+                            Some(Action::LayoutAction(name, args, None)) => {
+                                Some((name.clone(), args.clone()))
+                            }
+                            _ => None,
+                        });
+                    }
 
                     should_intercept_key(
                         &mut this.niri.suppressed_keys,
@@ -769,7 +770,8 @@ impl State {
                 );
                 if let (true, Some(key), Some((text, repeats))) = (to_engine, modified, engine_info)
                 {
-                    let key = engine_grab::engine_key(key, text, mods, pressed);
+                    let key =
+                        engine_grab::engine_key(key, text, mods, pressed, engine_action.take());
                     engine_key = Some((key, repeats));
                 }
 
@@ -777,9 +779,9 @@ impl State {
                     res,
                     ShouldInterceptResult::Forward | ShouldInterceptResult::ForwardAndHandle(_)
                 ) {
-                    // Interaction with the active window, immediately update the active window's
-                    // focus timestamp without waiting for a possible pending MRU lock-in delay.
-                    this.niri.mru_apply_keyboard_commit();
+                    // Interaction with the active window: it's used now, without waiting for it to
+                    // keep the focus for a moment.
+                    this.niri.apply_focus_stamp();
                 }
 
                 res
@@ -1132,9 +1134,7 @@ impl State {
             Action::Screenshot(show_cursor, Some(path)) => {
                 deprecated_capture("screenshot with a path");
                 self.open_screenshot_ui(show_cursor, Some(path));
-                self.niri.cancel_mru();
             }
-            // The window switcher stays open, for the tool to take it.
             Action::Screenshot(_, None) => self.take_screenshot(),
             Action::ToggleScreenRecording => self.toggle_screen_recording(),
             Action::ScreenshotWindow(write_to_disk, show_pointer, path) => {
@@ -1256,7 +1256,7 @@ impl State {
                     .map(|win| win.window.clone())
                 {
                     // Commit current focus so repeated focus-window-previous works as expected.
-                    self.niri.mru_apply_keyboard_commit();
+                    self.niri.apply_focus_stamp();
 
                     self.focus_window(&window);
                 }
@@ -2057,90 +2057,6 @@ impl State {
                     watcher.load_config(path);
                 }
             }
-            Action::MruConfirm => {
-                self.confirm_mru();
-            }
-            Action::MruCancel => {
-                self.niri.cancel_mru();
-            }
-            Action::MruAdvance {
-                direction,
-                scope,
-                filter,
-            } => {
-                if self.niri.window_mru_ui.is_open() {
-                    self.niri.window_mru_ui.advance(direction, filter);
-                    self.niri.queue_redraw_mru_output();
-                } else if self.niri.config.borrow().recent_windows.on {
-                    self.niri.mru_apply_keyboard_commit();
-
-                    let config = self.niri.config.borrow();
-                    let scope = scope.unwrap_or(self.niri.window_mru_ui.scope());
-
-                    let mut wmru = WindowMru::new(&self.niri);
-                    if !wmru.is_empty() {
-                        wmru.set_scope(scope);
-                        if let Some(filter) = filter {
-                            wmru.set_filter(filter);
-                        }
-
-                        if let Some(output) = self.niri.layout.active_output() {
-                            self.niri.window_mru_ui.open(
-                                self.niri.clock.clone(),
-                                wmru,
-                                output.clone(),
-                            );
-
-                            // Only select the *next* window if some window (which should be the
-                            // first one) is already focused. If nothing is focused, keep the first
-                            // window (which is logically the "previously selected" one).
-                            let keep_first = direction == MruDirection::Forward
-                                && self.niri.layout.focus().is_none();
-                            if !keep_first {
-                                self.niri.window_mru_ui.advance(direction, None);
-                            }
-
-                            drop(config);
-                            self.niri.queue_redraw_all();
-                        }
-                    }
-                }
-            }
-            Action::MruCloseCurrentWindow => {
-                if self.niri.window_mru_ui.is_open() {
-                    if let Some(id) = self.niri.window_mru_ui.current_window_id() {
-                        if let Some(w) = self.niri.find_window_by_id(id) {
-                            if let Some(tl) = w.toplevel() {
-                                tl.send_close();
-                            }
-                        }
-                    }
-                }
-            }
-            Action::MruFirst => {
-                if self.niri.window_mru_ui.is_open() {
-                    self.niri.window_mru_ui.first();
-                    self.niri.queue_redraw_mru_output();
-                }
-            }
-            Action::MruLast => {
-                if self.niri.window_mru_ui.is_open() {
-                    self.niri.window_mru_ui.last();
-                    self.niri.queue_redraw_mru_output();
-                }
-            }
-            Action::MruSetScope(scope) => {
-                if self.niri.window_mru_ui.is_open() {
-                    self.niri.window_mru_ui.set_scope(scope);
-                    self.niri.queue_redraw_mru_output();
-                }
-            }
-            Action::MruCycleScope => {
-                if self.niri.window_mru_ui.is_open() {
-                    self.niri.window_mru_ui.cycle_scope();
-                    self.niri.queue_redraw_mru_output();
-                }
-            }
             Action::TestAction => {
                 #[cfg(test)]
                 {
@@ -2292,14 +2208,6 @@ impl State {
             self.niri.screenshot_ui.pointer_motion(point, None);
         }
 
-        if let Some(mru_output) = self.niri.window_mru_ui.output() {
-            if let Some((output, pos_within_output)) = self.niri.output_under(new_pos) {
-                if mru_output == output {
-                    self.niri.window_mru_ui.pointer_motion(pos_within_output);
-                }
-            }
-        }
-
         let under = self.niri.contents_under(new_pos);
 
         // Handle confined pointer.
@@ -2430,14 +2338,6 @@ impl State {
             self.niri.screenshot_ui.pointer_motion(point, None);
         }
 
-        if let Some(mru_output) = self.niri.window_mru_ui.output() {
-            if let Some((output, pos_within_output)) = self.niri.output_under(pos) {
-                if mru_output == output {
-                    self.niri.window_mru_ui.pointer_motion(pos_within_output);
-                }
-            }
-        }
-
         let under = self.niri.contents_under(pos);
 
         self.niri.handle_focus_follows_mouse(&under);
@@ -2506,17 +2406,11 @@ impl State {
         trigger: Trigger,
         mods: ModifiersState,
     ) -> Option<Bind> {
-        let modifiers = modifiers_from_state(mods);
-
         let shortcuts = self.niri.resolved_binds();
-        let config = self.niri.config.borrow();
         let bindings = make_binds_iter(
-            &config,
             &shortcuts.in_use,
             &self.niri.screenshot_ui,
-            &mut self.niri.window_mru_ui,
             self.niri.keyboard_focus.is_overview(),
-            modifiers,
         );
 
         find_configured_bind(bindings, mod_key, trigger, mods)
@@ -2651,29 +2545,7 @@ impl State {
                 self.niri.layout.release_keyboard(KeyboardRelease::Click);
             }
 
-            let mut is_mru_open = false;
-            if let Some(mru_output) = self.niri.window_mru_ui.output() {
-                is_mru_open = true;
-                if let Some(MouseButton::Left) = button {
-                    let location = pointer.current_location();
-                    let (output, pos_within_output) = self.niri.output_under(location).unwrap();
-                    if mru_output == output {
-                        let id = self.niri.window_mru_ui.pointer_motion(pos_within_output);
-                        if id.is_some() {
-                            self.confirm_mru();
-                        } else {
-                            self.niri.cancel_mru();
-                        }
-                    } else {
-                        self.niri.cancel_mru();
-                    }
-
-                    self.niri.suppressed_buttons.insert(button_code);
-                    return;
-                }
-            }
-
-            if is_mru_open || self.niri.mods_with_mouse_binds.contains(&modifiers) {
+            if self.niri.mods_with_mouse_binds.contains(&modifiers) {
                 if let Some(bind) = match button {
                     // Screenshot UI takes precedence over binds.
                     Some(MouseButton::Left) if self.niri.screenshot_ui.is_open() => None,
@@ -3010,15 +2882,13 @@ impl State {
             .contents_under(pointer.current_location())
             .overview;
 
-        let is_mru_open = self.niri.window_mru_ui.is_open();
-
         // Handle wheel scroll bindings.
         if source == AxisSource::Wheel {
             // If we have a scroll bind with current modifiers, then accumulate and don't pass to
             // Wayland. If there's no bind, reset the accumulator.
             let mods = self.niri.seat.get_keyboard().unwrap().modifier_state();
             let modifiers = modifiers_from_state(mods);
-            let use_builtin_bindings = should_handle_in_overview || is_mru_open;
+            let use_builtin_bindings = should_handle_in_overview;
 
             if use_builtin_bindings
                 || self
@@ -3220,7 +3090,7 @@ impl State {
                 }
             }
 
-            if is_mru_open || self.niri.mods_with_finger_scroll_binds.contains(&modifiers) {
+            if self.niri.mods_with_finger_scroll_binds.contains(&modifiers) {
                 let ticks = self
                     .niri
                     .horizontal_finger_scroll_tracker
@@ -3383,14 +3253,6 @@ impl State {
             self.niri.screenshot_ui.pointer_motion(point, None);
         }
 
-        if let Some(mru_output) = self.niri.window_mru_ui.output() {
-            if let Some((output, pos_within_output)) = self.niri.output_under(pos) {
-                if mru_output == output {
-                    self.niri.window_mru_ui.pointer_motion(pos_within_output);
-                }
-            }
-        }
-
         let under = self.niri.contents_under(pos);
         self.niri.update_node_hover(&under, true);
         self.niri.update_shell_hover(&under, pos);
@@ -3491,19 +3353,6 @@ impl State {
                                 .pointer_down(output, point, None, mod_down)
                             {
                                 self.niri.queue_redraw_all();
-                            }
-                        }
-                    } else if let Some(mru_output) = self.niri.window_mru_ui.output() {
-                        if let Some((output, pos_within_output)) = self.niri.output_under(pos) {
-                            if mru_output == output {
-                                let id = self.niri.window_mru_ui.pointer_motion(pos_within_output);
-                                if id.is_some() {
-                                    self.confirm_mru();
-                                } else {
-                                    self.niri.cancel_mru();
-                                }
-                            } else {
-                                self.niri.cancel_mru();
                             }
                         }
                     } else if !tool.is_grabbed() {
@@ -3788,7 +3637,7 @@ impl State {
     fn on_gesture_swipe_begin<I: InputBackend>(&mut self, event: I::GestureSwipeBeginEvent) {
         self.niri.cancel_interrupted_release_binds();
 
-        if self.niri.window_mru_ui.is_open() || self.niri.screenshot_ui.is_open() {
+        if self.niri.screenshot_ui.is_open() {
             // Don't start swipe gestures while in the compositor UI.
             return;
         }
@@ -4184,19 +4033,6 @@ impl State {
                     .pointer_down(output, point, Some(slot), mod_down)
                 {
                     self.niri.queue_redraw_all();
-                }
-            }
-        } else if let Some(mru_output) = self.niri.window_mru_ui.output() {
-            if let Some((output, pos_within_output)) = self.niri.output_under(pos) {
-                if mru_output == output {
-                    let id = self.niri.window_mru_ui.pointer_motion(pos_within_output);
-                    if id.is_some() {
-                        self.confirm_mru();
-                    } else {
-                        self.niri.cancel_mru();
-                    }
-                } else {
-                    self.niri.cancel_mru();
                 }
             }
         } else if !handle.is_grabbed() {
@@ -5381,28 +5217,16 @@ fn hardcoded_overview_binds<'a>() -> impl Iterator<Item = &'a Bind> + Clone {
     BINDS.iter()
 }
 
-/// Returns an iterator over bindings.
-///
-/// Includes dynamically populated bindings like the MRU UI.
+/// Returns an iterator over bindings, including those of what bento shows, like the screenshot
+/// UI.
 fn make_binds_iter<'a>(
-    config: &'a Config,
     shortcuts: &'a [Bind],
     screenshot_ui: &'a ScreenshotUi,
-    mru: &'a mut WindowMruUi,
     overview_focused: bool,
-    mods: Modifiers,
 ) -> impl Iterator<Item = &'a Bind> + Clone {
     // The user's binds and every declarer's defaults, one bind for each key, as
-    // `bind_set::resolve` gives them; not while the MRU is open.
-    let general_binds = (!mru.is_open()).then_some(shortcuts.iter());
-    let general_binds = general_binds.into_iter().flatten();
-
-    let mru_binds =
-        (config.recent_windows.on || mru.is_open()).then_some(config.recent_windows.binds.iter());
-    let mru_binds = mru_binds.into_iter().flatten();
-
-    let mru_open_binds = mru.is_open().then(|| mru.opened_bindings(mods));
-    let mru_open_binds = mru_open_binds.into_iter().flatten();
+    // `bind_set::resolve` gives them.
+    let general_binds = shortcuts.iter();
 
     // Screenshot UI binds already disable themselves when it's closed.
     let screenshot_binds = screenshot_ui.binds();
@@ -5412,12 +5236,8 @@ fn make_binds_iter<'a>(
         .into_iter()
         .flatten();
 
-    // The precedence is screenshot UI, then general, then MRU binds.
-    screenshot_binds
-        .chain(general_binds)
-        .chain(mru_binds)
-        .chain(mru_open_binds)
-        .chain(overview_binds)
+    // The precedence is screenshot UI, then general binds.
+    screenshot_binds.chain(general_binds).chain(overview_binds)
 }
 
 #[cfg(test)]
@@ -5427,10 +5247,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keys_run_the_resolved_shortcuts_ahead_of_the_mru() {
+    fn keys_run_the_resolved_shortcuts() {
         let shell = |name: &str| Action::ShellAction(String::from(name), Vec::new());
         let config = "binds {\n    Mod+V { spawn \"paste\"; }\n}";
-        let config = std::rc::Rc::new(std::cell::RefCell::new(Config::parse_mem(config).unwrap()));
+        let config = std::rc::Rc::new(std::cell::RefCell::new(
+            niri_config::Config::parse_mem(config).unwrap(),
+        ));
         let clipboard = niri_config::bind_set::default_bind(
             "Mod+V".parse().unwrap(),
             shell("toggle-clipboard"),
@@ -5441,17 +5263,7 @@ mod tests {
         };
         let clock = crate::animation::Clock::default();
         let screenshot_ui = ScreenshotUi::new(clock, config.clone());
-        let mut mru = WindowMruUi::new(config.clone());
-        let config = config.borrow();
-        let mods = Modifiers::empty();
-        let binds = make_binds_iter(
-            &config,
-            &resolved.in_use,
-            &screenshot_ui,
-            &mut mru,
-            false,
-            mods,
-        );
+        let binds = make_binds_iter(&resolved.in_use, &screenshot_ui, false);
         let held = ModifiersState {
             logo: true,
             ..Default::default()

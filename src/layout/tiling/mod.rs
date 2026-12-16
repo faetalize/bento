@@ -154,27 +154,12 @@ struct Camera {
     x: Axis,
     y: Axis,
     zoom: Axis,
-    /// Drag-and-drop scrolling moving the camera horizontally.
-    gesture: Option<CameraGesture>,
 }
 
 #[derive(Debug)]
 enum Axis {
     Static(f64),
     Animation(Animation),
-}
-
-#[derive(Debug)]
-struct CameraGesture {
-    tracker: SwipeTracker,
-    /// Camera x that the tracker position is relative to.
-    delta_from_tracker: f64,
-    /// Current camera x.
-    current: f64,
-    /// Time of the last event.
-    dnd_last_event_time: Option<Duration>,
-    /// Time when the scroll started being non-zero.
-    dnd_nonzero_start_time: Option<Duration>,
 }
 
 /// A swipe along the workspace that the layout follows, which moves nothing by itself.
@@ -231,24 +216,15 @@ impl Axis {
 
 impl Camera {
     fn current(&self) -> Point<f64, Logical> {
-        let x = match &self.gesture {
-            Some(gesture) => gesture.current,
-            None => self.x.current(),
-        };
-        Point::from((x, self.y.current()))
+        Point::from((self.x.current(), self.y.current()))
     }
 
     fn target(&self) -> Point<f64, Logical> {
-        let x = match &self.gesture {
-            Some(gesture) => gesture.current,
-            None => self.x.target(),
-        };
-        Point::from((x, self.y.target()))
+        Point::from((self.x.target(), self.y.target()))
     }
 
     fn is_static(&self) -> bool {
-        self.gesture.is_none()
-            && matches!(self.x, Axis::Static(_))
+        matches!(self.x, Axis::Static(_))
             && matches!(self.y, Axis::Static(_))
             && matches!(self.zoom, Axis::Static(_))
     }
@@ -276,7 +252,6 @@ impl<W: LayoutElement> TilingSpace<W> {
                 x: Axis::Static(0.),
                 y: Axis::Static(0.),
                 zoom: Axis::Static(1.),
-                gesture: None,
             },
             tree,
             pointer: Point::from((0., 0.)),
@@ -664,6 +639,7 @@ impl<W: LayoutElement> TilingSpace<W> {
             decorations: tile.decorations,
             mode: mode_of(win.pending_sizing_mode()),
             urgent: win.is_urgent(),
+            last_used: win.last_used().map(|at| at.as_secs_f64() * 1000.),
             rules: engine::rules_json(&win.rules().engine),
             data,
             rect: None,
@@ -729,12 +705,8 @@ impl<W: LayoutElement> TilingSpace<W> {
         }
     }
 
-    /// Moves the camera as the layout says, unless drag-and-drop scrolling is moving it.
+    /// Moves the camera as the layout says.
     fn move_camera(&mut self, camera: &CameraChange, resizing: bool, apply: &Apply) {
-        if self.camera.gesture.is_some() {
-            return;
-        }
-
         let animate = |config: niri_config::Animation, velocity: f64| {
             camera
                 .animate
@@ -1782,107 +1754,10 @@ impl<W: LayoutElement> TilingSpace<W> {
         }
     }
 
-    pub fn dnd_scroll_gesture_begin(&mut self) {
-        // Under an engine whose windows move freely, the view stays where the engine has it.
-        if engine::free_drag_enabled() {
-            return;
-        }
-        if self
-            .camera
-            .gesture
-            .as_ref()
-            .is_some_and(|gesture| gesture.dnd_last_event_time.is_some())
-        {
-            // Already active.
-            return;
-        }
-
-        let current = self.camera.current().x;
-        self.camera.gesture = Some(CameraGesture {
-            tracker: SwipeTracker::new(),
-            delta_from_tracker: current,
-            current,
-            dnd_last_event_time: Some(self.clock.now_unadjusted()),
-            dnd_nonzero_start_time: None,
-        });
-
-        // A drag stops a resize, and the layout hears that it ended.
+    /// Something an app drags started: it stops a resize, and the layout hears that it ended.
+    /// Scrolling the view while it's dragged is the layout's, from the drag's events.
+    pub fn dnd_begin(&mut self) {
         self.interactive_resize_end(None);
-    }
-
-    pub fn dnd_scroll_gesture_scroll(&mut self, delta: f64) -> bool {
-        // Keep some of the windows in view.
-        let (min_x, max_x) = self.camera_bounds();
-
-        let Some(gesture) = &mut self.camera.gesture else {
-            return false;
-        };
-        let Some(last_time) = gesture.dnd_last_event_time else {
-            // Not a DnD scroll.
-            return false;
-        };
-
-        let config = &self.options.gestures.dnd_edge_view_scroll;
-
-        let now = self.clock.now_unadjusted();
-        gesture.dnd_last_event_time = Some(now);
-
-        if delta == 0. {
-            // We're outside the scrolling zone.
-            gesture.dnd_nonzero_start_time = None;
-            return false;
-        }
-
-        let nonzero_start = *gesture.dnd_nonzero_start_time.get_or_insert(now);
-
-        // Delay starting the gesture a bit to avoid unwanted movement when dragging across
-        // monitors.
-        let delay = Duration::from_millis(u64::from(config.delay_ms));
-        if now.saturating_sub(nonzero_start) < delay {
-            return true;
-        }
-
-        let time_delta = now.saturating_sub(last_time).as_secs_f64();
-        let delta = delta * time_delta * config.max_speed;
-        gesture.tracker.push(delta, now);
-
-        let x = gesture.tracker.pos() + gesture.delta_from_tracker;
-        let clamped = x.clamp(min_x, max_x.max(min_x));
-        gesture.delta_from_tracker += clamped - x;
-        gesture.current = clamped;
-        true
-    }
-
-    pub fn dnd_scroll_gesture_end(&mut self) {
-        let Some(gesture) = &self.camera.gesture else {
-            return;
-        };
-        if gesture.dnd_last_event_time.is_none() {
-            return;
-        }
-
-        let current = gesture.current;
-        self.camera.gesture = None;
-        self.camera.x = Axis::Static(current);
-
-        host::queue(json!({ "type": "camerachange", "workspace": self.id }));
-    }
-
-    /// Range of camera x that keeps some of the windows in view.
-    fn camera_bounds(&self) -> (f64, f64) {
-        let rects = || self.data.iter().filter_map(|data| data.rect);
-        let left = rects().map(|r| r.loc.x).fold(f64::INFINITY, f64::min);
-        let right = rects()
-            .map(|r| r.loc.x + r.size.w)
-            .fold(f64::NEG_INFINITY, f64::max);
-        if !left.is_finite() || !right.is_finite() {
-            let x = self.camera.target().x;
-            return (x, x);
-        }
-        (
-            left - self.working_area.size.w,
-            right - self.working_area.loc.x,
-        )
     }
 
     /// Starts an interactive resize of a window, before the layout is asked whether it's allowed.
@@ -1906,10 +1781,7 @@ impl<W: LayoutElement> TilingSpace<W> {
             data: InteractiveResizeData { edges },
         });
 
-        // Freeze the view while resizing. A swipe stops, and the layout hears that it ended.
-        if let Some(gesture) = self.camera.gesture.take() {
-            self.camera.x = Axis::Static(gesture.current);
-        }
+        // A swipe stops while resizing, and the layout hears that it ended.
         if let Some(swipe) = self.swipe.take() {
             self.queue_swipe("swipeend", 0., 0., swipe.is_touchpad);
         }
@@ -2023,7 +1895,7 @@ impl<W: LayoutElement> TilingSpace<W> {
 
     /// Whether a swipe or drag-and-drop gesture is moving the camera.
     pub fn is_camera_gesture(&self) -> bool {
-        self.swipe.is_some() || self.camera.gesture.is_some()
+        self.swipe.is_some()
     }
 
     /// Camera x on the canvas, like niri's view position.

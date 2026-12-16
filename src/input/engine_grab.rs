@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use calloop::timer::{TimeoutAction, Timer};
-use niri_config::Bind;
+use niri_config::{Bind, TilingOption};
 use smithay::backend::input::Keycode;
 use smithay::input::keyboard::xkb::keysym_get_name;
 use smithay::input::keyboard::{Keysym, KeysymHandle, ModifiersState};
@@ -80,12 +80,14 @@ pub(super) fn key_info(keysym: &KeysymHandle<'_>) -> (String, bool) {
     }
 }
 
-/// A key as the engine gets it, with the modifiers held.
+/// A key as the engine gets it, with the modifiers held, and the engine's action that its bind
+/// would run, if it has one.
 pub(super) fn engine_key(
     key: Keysym,
     text: String,
     mods: &ModifiersState,
     pressed: bool,
+    action: Option<(String, Vec<TilingOption>)>,
 ) -> EngineKey {
     EngineKey {
         name: keysym_get_name(key),
@@ -93,6 +95,7 @@ pub(super) fn engine_key(
         modifiers: [mods.shift, mods.ctrl, mods.alt, mods.logo],
         pressed,
         repeat: false,
+        action,
     }
 }
 
@@ -380,16 +383,16 @@ mod tests {
             logo: false,
             ..Default::default()
         };
-        let key = engine_key(Keysym::A, String::from("A"), &mods, true);
+        let key = engine_key(Keysym::A, String::from("A"), &mods, true, None);
         assert_eq!(key.name, "A");
         assert_eq!(key.modifiers, [true, false, true, false]);
         assert!(key.pressed && !key.repeat);
         assert_eq!(
-            engine_key(Keysym::Return, String::new(), &mods, false).name,
+            engine_key(Keysym::Return, String::new(), &mods, false, None).name,
             "Return"
         );
         assert_eq!(
-            engine_key(Keysym::Left, String::new(), &mods, false).name,
+            engine_key(Keysym::Left, String::new(), &mods, false, None).name,
             "Left"
         );
     }

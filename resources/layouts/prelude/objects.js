@@ -87,6 +87,8 @@ class Recorder {
         this.keyboard = undefined;
         /** Whether a window gets focus when the pointer comes onto it, if the engine said. */
         this.focusFollowsMouse = undefined;
+        /** What the engine asked a screen reader to say, the last of the call. */
+        this.announce = undefined;
     }
 }
 
@@ -408,6 +410,10 @@ export class Window extends EventTarget {
         return this.#d.urgent;
     }
 
+    get lastUsed() {
+        return this.#d.lastUsed ?? null;
+    }
+
     get rules() {
         return this.#d.rules;
     }
@@ -647,6 +653,15 @@ export class Bento extends EventTarget {
     stateChanged() {
         if (!this.#s.querying) {
             this.#s.rec.stateChanged = true;
+        }
+    }
+
+    announce(text) {
+        if (typeof text !== "string") {
+            throw new TypeError("what to announce must be a string");
+        }
+        if (!this.#s.querying && text !== "") {
+            this.#s.rec.announce = text;
         }
     }
 
@@ -967,6 +982,8 @@ export class Session {
         d.borderSize = d.decorations.border ? d.borders : (d.borderSize ?? NO_BORDERS);
         d.mode = info.mode;
         d.urgent = info.urgent;
+        // Not part of what `change` is about: it moves with every focus.
+        d.lastUsed = info.lastUsed ?? null;
         d.rules = Object.freeze({ ...info.rules });
     }
 
@@ -1227,6 +1244,9 @@ export class Session {
         }
         if (rec.focusFollowsMouse !== undefined) {
             out.focusFollowsMouse = rec.focusFollowsMouse;
+        }
+        if (rec.announce !== undefined) {
+            out.announce = rec.announce;
         }
         if (rec.timers.length > 0) {
             out.timers = rec.timers;

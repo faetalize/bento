@@ -72,6 +72,8 @@ export class TestHost {
         this.settings = opts.settings ?? {};
         /** What the engine said about focus following the pointer, `{ on, maxScroll }`. */
         this.focusFollowsMouse = null;
+        /** What the engine asked a screen reader to say, in order. */
+        this.announced = [];
         this.outputSettings = opts.outputSettings ?? {};
         this.workspaceSettings = opts.workspaceSettings ?? {};
         this.config = {
@@ -276,6 +278,7 @@ export class TestHost {
             decorations: win.decorations,
             mode: win.mode,
             urgent: win.urgent,
+            lastUsed: win.lastUsed ?? null,
             rules: win.rules,
             data: win.data,
         };
@@ -454,6 +457,9 @@ export class TestHost {
         if (out.focusFollowsMouse !== undefined) {
             this.focusFollowsMouse = out.focusFollowsMouse;
         }
+        if (out.announce !== undefined) {
+            this.announced.push(out.announce);
+        }
         if ((out.ops ?? []).length > 0) {
             // Like bento, tell the engine about groups again after it changed some.
             this.toldGroups = null;
@@ -599,8 +605,8 @@ export class TestHost {
      * One of bento's own binds on `key`. Like binds that apps can inhibit, it doesn't run while
      * the engine holds the keyboard, unless `allowInhibiting` is false.
      */
-    bind(key, { allowInhibiting = true } = {}) {
-        this.binds.set(key, { allowInhibiting });
+    bind(key, { allowInhibiting = true, action = null } = {}) {
+        this.binds.set(key, { allowInhibiting, action });
     }
 
     /**
@@ -619,6 +625,9 @@ export class TestHost {
         if (bind !== undefined && !(inhibiting && bind.allowInhibiting)) {
             this.ranBinds.push(key);
             went = "bind";
+            if (changes) this.sendModifiers();
+            if (bind.action !== null) this.action(bind.action.name, ...(bind.action.args ?? []));
+            return went;
         } else if (this.search !== null) {
             went = "search";
             this.searchKey(key, opts);
@@ -626,12 +635,15 @@ export class TestHost {
             went = "engine";
             const text = opts.text ?? (key.length === 1 ? key : "");
             this.engineKeys.set(key, text);
+            // Like bento, the engine hears which of its actions the key's bind would run.
+            const action = bind?.action ?? null;
             const verdict = this.send({
                 type: "keydown",
                 key,
                 text,
                 modifiers: { ...this.modifiers },
                 repeat: opts.repeat ?? false,
+                action: action === null ? null : { name: action.name, args: action.args ?? [] },
             });
             if (key === "Escape" && !verdict.prevented) {
                 this.releaseKeyboard("escape");
@@ -1231,6 +1243,24 @@ export class TestHost {
         }
         this.send({ type: "dragend", id, dropped: drop });
         return from;
+    }
+
+    /** Marks a window used at `at`, as bento does once it kept the focus for a moment. */
+    use(id, at = this.now) {
+        this.windows.get(id).lastUsed = at;
+        this.flush();
+    }
+
+    /**
+     * An app drags something over `workspace`, with the pointer at each of `positions` on its
+     * canvas in turn, a frame each, and then it's dropped, unless `end` is false.
+     */
+    dnd(workspace, positions, { end = true } = {}) {
+        this.send({ type: "dndstart" });
+        for (const pointer of positions) {
+            this.send({ type: "dndmove", workspace, pointer });
+        }
+        if (end) this.send({ type: "dndend" });
     }
 
     /** Resizes a window with the pointer; returns whether the engine allowed it. */

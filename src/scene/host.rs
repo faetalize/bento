@@ -1412,6 +1412,7 @@ mod tests {
             modifiers: [false, true, false, false],
             pressed: true,
             repeat: false,
+            action: None,
         });
         settle(&mut host, &mut now);
         assert_eq!(
@@ -1728,6 +1729,7 @@ mod tests {
             modifiers: [false; 4],
             pressed: true,
             repeat: false,
+            action: None,
         };
         // Something no app is called: still only the bar, with what's typed in it.
         let before = overlay(&host, "DP-2");
@@ -1814,6 +1816,7 @@ mod tests {
                     modifiers: [false; 4],
                     pressed: true,
                     repeat: false,
+                    action: None,
                 });
             }
             step(&mut host);
@@ -1903,6 +1906,7 @@ mod tests {
             modifiers: [false; 4],
             pressed: true,
             repeat: false,
+            action: None,
         });
         settle(&mut host, &mut now);
         assert_eq!(drawn(&host, "DP-1"), 0, "closed, they go");
@@ -1976,6 +1980,7 @@ mod tests {
                 modifiers: [false; 4],
                 pressed: true,
                 repeat: false,
+                action: None,
             });
         }
     }
@@ -6717,6 +6722,7 @@ mod tests {
                 modifiers: [false; 4],
                 pressed: true,
                 repeat: false,
+                action: None,
             });
             now += std::time::Duration::from_millis(16);
             host.advance(now, Some(1.));
@@ -6823,6 +6829,7 @@ mod tests {
             modifiers: [false; 4],
             pressed: true,
             repeat: false,
+            action: None,
         });
         assert!(!host.wants_keyboard(), "Escape closes it");
 

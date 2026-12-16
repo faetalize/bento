@@ -18,6 +18,7 @@ use anyhow::Context as _;
 use niri_config::{OutputName, TilingOption, WorkspaceReference};
 use niri_ipc::{LayoutEngineActionArg, LayoutEngineActionArgType, LayoutEngineOptionValue};
 use serde_json::{json, Value};
+use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle};
 
 use super::engine;
@@ -221,7 +222,7 @@ impl KeyboardRelease {
 }
 
 /// A key that the layout gets while it holds the keyboard.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EngineKey {
     /// The key's xkb name with the modifiers applied, like `A` or `Return`.
     pub name: String,
@@ -231,6 +232,9 @@ pub struct EngineKey {
     pub modifiers: [bool; 4],
     pub pressed: bool,
     pub repeat: bool,
+    /// The layout's action that the key's bind would run if the layout didn't hold the keyboard,
+    /// with its arguments as the bind writes them.
+    pub action: Option<(String, Vec<TilingOption>)>,
 }
 
 fn modifiers_json([shift, ctrl, alt, logo]: [bool; 4]) -> Value {
@@ -273,6 +277,8 @@ pub struct Host {
     /// Whether the layout's exposed state changed since it was last asked for.
     state_changed: bool,
     drag: Option<Drag>,
+    /// Something an app drags, like a file, as the layout last heard.
+    dnd: Option<Drag>,
     /// What the layout asked to start with the pointer, until the input code takes it.
     grab: Option<Grab>,
     /// Windows the layout asked to close, until bento takes them, see [`Layout::take_closes`].
@@ -297,6 +303,8 @@ pub struct Host {
     /// The modifiers held (shift, ctrl, alt, super), and as the layout was last told.
     modifiers: [bool; 4],
     modifiers_told: [bool; 4],
+    /// What the layout asked a screen reader to say, until the accessibility code takes it.
+    announcement: Option<String>,
 }
 
 impl Host {
@@ -313,6 +321,8 @@ impl Host {
         self.resend_workspaces.clear();
         self.resend_windows.clear();
         self.drag = None;
+        // A new instance doesn't hear about what was being dragged when it started.
+        self.dnd = None;
         self.grab = None;
         self.closes.clear();
         self.instance += 1;
@@ -962,6 +972,9 @@ impl<W: LayoutElement> Layout<W> {
                 max_scroll: request.max_scroll.filter(|scroll| scroll.is_finite()),
             });
         }
+        if let Some(text) = out.announce {
+            self.host.announcement = Some(text);
+        }
 
         for (ws_id, window) in out.focus {
             self.host.resend_workspaces.insert(ws_id);
@@ -1120,6 +1133,24 @@ impl<W: LayoutElement> Layout<W> {
     fn engine_id_of(&self, window: &W::Id) -> Option<u64> {
         self.workspaces()
             .find_map(|(_, _, ws)| ws.scrolling().engine_id_of(window))
+    }
+
+    /// The outputs whose workspaces show a copy of `window` that the layout draws, which redraw
+    /// when the window does, wherever it is.
+    pub fn outputs_with_copies_of(&self, window: &W::Id) -> Vec<Output> {
+        let Some(id) = self.engine_id_of(window) else {
+            return Vec::new();
+        };
+        self.outputs()
+            .filter(|output| {
+                self.monitor_for_output(output).is_some_and(|mon| {
+                    mon.workspaces
+                        .iter()
+                        .any(|ws| ws.scrolling().tree().has_copy_of(id))
+                })
+            })
+            .cloned()
+            .collect()
     }
 
     /// The workspace that a node is in the tree of. Windows take what's drawn on them along when
@@ -1344,12 +1375,17 @@ impl<W: LayoutElement> Layout<W> {
             return;
         }
         let kind = if key.pressed { "keydown" } else { "keyup" };
+        let action = key.action.as_ref().and_then(|(name, args)| {
+            let declared = engine::action_args(name)?;
+            Some(json!({ "name": name, "args": self.action_args(&declared, args) }))
+        });
         let event = json!({
             "type": kind,
             "key": key.name,
             "text": key.text,
             "modifiers": modifiers_json(key.modifiers),
             "repeat": key.repeat,
+            "action": action,
         });
         let verdict = self.engine_verdict(event).unwrap_or_default();
         if key.pressed && key.name == "Escape" && !verdict.prevented {
@@ -1366,6 +1402,11 @@ impl<W: LayoutElement> Layout<W> {
         self.host.modifiers_told = modifiers;
         queue(json!({ "type": "modifierschange", "modifiers": modifiers_json(modifiers) }));
         self.flush_engine();
+    }
+
+    /// What the layout last asked a screen reader to say, if it hasn't been said.
+    pub fn take_engine_announcement(&mut self) -> Option<String> {
+        self.host.announcement.take()
     }
 
     /// Whether the layout's exposed state changed since this was last called.
@@ -1668,15 +1709,54 @@ impl<W: LayoutElement> Layout<W> {
         }
     }
 
-    /// Tells the layout where a dragged window moved to since the last frame, if it did. The
-    /// pointer can move many times a frame, and only where it is when the frame is drawn shows,
-    /// so the layout hears about it once a frame rather than with every motion.
+    /// Tells the layout where a dragged window, or what an app drags, moved to since the last
+    /// frame, if it did. The pointer can move many times a frame, and only where it is when the
+    /// frame is drawn shows, so the layout hears about it once a frame rather than with every
+    /// motion.
     pub fn send_drag_move(&mut self) {
-        let Some(event) = self.host.drag.as_mut().and_then(|drag| drag.pending.take()) else {
+        let drag = self.host.drag.as_mut().and_then(|drag| drag.pending.take());
+        let dnd = self.host.dnd.as_mut().and_then(|dnd| dnd.pending.take());
+        if drag.is_none() && dnd.is_none() {
+            return;
+        }
+        drag.into_iter().chain(dnd).for_each(queue);
+        self.flush_engine();
+    }
+
+    /// Tells the layout that an app started dragging something, like a file.
+    pub(in crate::layout) fn begin_dnd(&mut self) {
+        queue(json!({ "type": "dndstart" }));
+        self.host.dnd = Some(Drag {
+            last: Value::Null,
+            pending: None,
+        });
+    }
+
+    /// Notes where the pointer dragging what an app drags is now, for the layout to hear with
+    /// the next frame.
+    pub(in crate::layout) fn update_dnd(&mut self) {
+        let Some(event) = self.dnd_move() else {
             return;
         };
-        queue(event);
-        self.flush_engine();
+        if let Some(dnd) = &mut self.host.dnd {
+            if dnd.last != event {
+                // It waits for the next frame, see `send_drag_move`.
+                dnd.last = event.clone();
+                dnd.pending = Some(event);
+            }
+        }
+    }
+
+    /// Tells the layout that what an app dragged was dropped or the drag was cancelled, after the
+    /// move it hasn't heard yet.
+    pub(in crate::layout) fn end_dnd(&mut self) {
+        let Some(dnd) = self.host.dnd.take() else {
+            return;
+        };
+        if let Some(event) = dnd.pending {
+            queue(event);
+        }
+        queue(json!({ "type": "dndend" }));
     }
 
     /// Notes where the pointer dragging one of the layout's windows is now, for the layout to
@@ -1730,21 +1810,38 @@ impl<W: LayoutElement> Layout<W> {
             return None;
         };
         let id = self.engine_id_of(window_id)?;
-        let over = self.monitor_for_output(output).and_then(|mon| {
-            let (InsertWorkspace::Existing(ws_id), geo) =
-                mon.insert_position(*pointer_pos_within_output)
-            else {
-                return None;
-            };
-            let ws = mon.workspaces.iter().find(|ws| ws.id() == ws_id)?;
-            let pos = (*pointer_pos_within_output - geo.loc).downscale(mon.overview_zoom());
-            Some((ws_id.get(), ws.scrolling().canvas_pos(pos)))
-        });
+        let over = self.workspace_point(output, *pointer_pos_within_output);
         Some(json!({
             "type": "dragmove",
             "id": id,
             "workspace": over.map(|(ws, _)| ws),
             "pointer": over.map(|(_, pos)| Xy::from_point(pos)),
         }))
+    }
+
+    /// Where the pointer dragging what an app drags is, as the layout hears it.
+    fn dnd_move(&self) -> Option<Value> {
+        let dnd = self.dnd.as_ref()?;
+        let over = self.workspace_point(&dnd.output, dnd.pointer_pos_within_output);
+        Some(json!({
+            "type": "dndmove",
+            "workspace": over.map(|(ws, _)| ws),
+            "pointer": over.map(|(_, pos)| Xy::from_point(pos)),
+        }))
+    }
+
+    /// The workspace under a point on `output`, and where the point is on its canvas.
+    fn workspace_point(
+        &self,
+        output: &Output,
+        pos_within_output: Point<f64, Logical>,
+    ) -> Option<(u64, Point<f64, Logical>)> {
+        let mon = self.monitor_for_output(output)?;
+        let (InsertWorkspace::Existing(ws_id), geo) = mon.insert_position(pos_within_output) else {
+            return None;
+        };
+        let ws = mon.workspaces.iter().find(|ws| ws.id() == ws_id)?;
+        let pos = (pos_within_output - geo.loc).downscale(mon.overview_zoom());
+        Some((ws_id.get(), ws.scrolling().canvas_pos(pos)))
     }
 }

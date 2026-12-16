@@ -379,6 +379,13 @@ export interface KeyEvent extends BentoEvent {
     readonly modifiers: Modifiers;
     /** Whether the key is held down and repeating. */
     readonly repeat: boolean;
+    /**
+     * The engine's own action that the key runs as a bind when the engine doesn't hold the
+     * keyboard, with its arguments as `ActionEvent.args` has them, or null. With it, what an action
+     * opened can tell the keys that opened it, like Alt+Tab pressed again in a switcher, whatever
+     * they're bound to. Only for `keydown`.
+     */
+    readonly action: { readonly name: string; readonly args: readonly unknown[] } | null;
 }
 
 export interface BentoEvents {
@@ -407,6 +414,19 @@ export interface BentoEvents {
     };
     /** The modifiers held changed, whether or not the engine holds the keyboard. */
     modifierschange: BentoEvent & { readonly modifiers: Modifiers };
+    /**
+     * An app started dragging something, like a file or text, which bento carries with the
+     * pointer until it's dropped or the drag is cancelled. Scrolling the view while it's held
+     * near an edge is the engine's, as for its own windows' drags, see `Window`'s `dragmove`.
+     */
+    dndstart: BentoEvent;
+    /**
+     * Where the pointer carrying what an app drags is, once a frame while it moves: the workspace
+     * it's over and where on its canvas, or null for both away from the workspaces.
+     */
+    dndmove: BentoEvent & { readonly workspace: Workspace | null; readonly pointer: Point | null };
+    /** What an app dragged was dropped, or the drag was cancelled. */
+    dndend: BentoEvent;
 }
 
 export interface MonitorEvents {
@@ -420,8 +440,8 @@ export interface WorkspaceEvents {
     change: BentoEvent;
     remove: BentoEvent;
     /**
-     * bento moved the camera itself, while something an app drags, like a file, is near the
-     * view's edge.
+     * @deprecated bento no longer moves the camera itself, so this never comes: an engine scrolls
+     * its view while an app drags something, from `Bento`'s `dndmove`.
      */
     camerachange: BentoEvent;
     swipebegin: SwipeEvent;
@@ -581,6 +601,12 @@ export interface Bento extends EventTarget<BentoEvents> {
     /** The running search, or null. */
     readonly searching: Search | null;
 
+    /**
+     * Has a screen reader say `text`, like the title of the window a switcher selects. What the
+     * engine draws is pictures, so what a person needs to hear of it is said this way.
+     */
+    announce(text: string): void;
+
     log(...args: unknown[]): void;
 }
 
@@ -665,6 +691,13 @@ export interface Window extends EventTarget<WindowEvents> {
     readonly mode: SizingMode;
     readonly visible: boolean;
     readonly urgent: boolean;
+    /**
+     * When it was last used, in milliseconds on a clock that only goes forward, or null if it
+     * never had focus: when it got focus and kept it for a moment, or got a key while it had it.
+     * Windows sorted by it, the latest first, are in the order a window switcher lists them, the
+     * order bento's `focus-window-previous` goes by.
+     */
+    readonly lastUsed: number | null;
     /** The engine's window rules that match it, resolved, by property name. */
     readonly rules: Readonly<Record<string, unknown>>;
     readonly group: Group | null;
@@ -876,7 +909,7 @@ export interface NodeProps {
      * `"copy"`: the window it shows, live, fitted into its rect and centred, without bento's
      * border, focus ring and shadow, with its `cornerRadius` on the window. The window stays where
      * it is too, and the copy takes the pointer as the node's events, never for the app. It can be
-     * a window on another of the monitor's workspaces. A copy draws its `background` around the
+     * a window on any workspace, of any monitor. A copy draws its `background` around the
      * window, and no border. It reads as `Node.props.window`, the window's id.
      */
     window?: Window;

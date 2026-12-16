@@ -875,7 +875,8 @@ impl XdgShellHandler for State {
         let active_window = self.niri.layout.focus().map(|m| &m.window);
         let was_active = active_window == Some(&window);
 
-        self.niri.window_mru_ui.remove_window(id);
+        // Copies of it elsewhere go with it.
+        let copies = self.niri.layout.outputs_with_copies_of(&window);
         self.niri.layout.remove_window(&window, transaction.clone());
 
         let surface = surface.wl_surface();
@@ -899,7 +900,9 @@ impl XdgShellHandler for State {
 
         if let Some(output) = output {
             self.niri.queue_redraw(&output);
-            self.niri.queue_redraw_mru_output();
+        }
+        for output in copies {
+            self.niri.queue_redraw(&output);
         }
     }
 
