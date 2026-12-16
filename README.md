@@ -683,6 +683,19 @@ window-rule {
 Where several rules match a window, later ones win, as in the main config.
 `bento validate` reports properties the engine doesn't declare and values of the wrong type.
 
+Floating windows are bento's, and so are the rules for them, in the main config: `default-floating-position` says where a window that opens floating goes, and `default-floating-size` the size it's asked to open at.
+Each side is logical pixels, like `800`, or a share of the working area, borders and all, like `"50%"`, and a side left out is the window's own choice, as is a size the window doesn't take.
+Where several rules set it, each side is the last one's that sets it.
+Under an engine that keeps every window, like `windows11`, there's no floating layer, and the engine sizes windows itself.
+
+```kdl
+window-rule {
+    match app-id="pavucontrol"
+    open-floating true
+    default-floating-size width=800 height="60%"
+}
+```
+
 ### Actions
 
 Moving around and resizing tiled windows is the engine's: each engine has its own actions, named for what they do in it.

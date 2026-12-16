@@ -4,7 +4,7 @@ use niri_config::utils::MergeWith as _;
 use niri_config::window_rule::{Match, OnXdgActivate, VrrRule, WindowRule};
 use niri_config::{
     BackgroundEffect, BlockOutFrom, BorderRule, CornerRadius, EngineRules, EngineWindowRule,
-    FloatingPosition, ResolvedPopupsRules, ShadowRule,
+    FloatingPosition, FloatingSize, ResolvedPopupsRules, ShadowRule,
 };
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::utils::{Logical, Size};
@@ -33,6 +33,9 @@ pub enum WindowRef<'a> {
 pub struct ResolvedWindowRules {
     /// Default floating position for this window.
     pub default_floating_position: Option<FloatingPosition>,
+
+    /// Size for this window to open at when it opens floating.
+    pub default_floating_size: FloatingSize,
 
     /// Output to open this window on.
     pub open_on_output: Option<String>,
@@ -200,6 +203,16 @@ impl ResolvedWindowRules {
 
                 if let Some(x) = rule.default_floating_position {
                     resolved.default_floating_position = Some(x);
+                }
+
+                // Each side on its own, so one rule can set the width and a later one the height.
+                if let Some(size) = rule.default_floating_size {
+                    if let Some(x) = size.width {
+                        resolved.default_floating_size.width = Some(x);
+                    }
+                    if let Some(x) = size.height {
+                        resolved.default_floating_size.height = Some(x);
+                    }
                 }
 
                 if let Some(x) = rule.open_on_output.as_deref() {
