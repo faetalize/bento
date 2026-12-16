@@ -243,6 +243,12 @@ pub trait LayoutElement {
 
     fn is_urgent(&self) -> bool;
 
+    /// When the window was last used, for ordering windows from the most recently used: when it
+    /// got focus and kept it for a moment, or got a key while focused.
+    fn last_used(&self) -> Option<Duration> {
+        None
+    }
+
     fn configure_intent(&self) -> ConfigureIntent;
     fn send_pending_configure(&mut self);
 
@@ -2428,52 +2434,34 @@ impl<W: LayoutElement> Layout<W> {
         let mut dnd_scroll = None;
         let mut is_dnd = false;
         if let Some(dnd) = &self.dnd {
-            dnd_scroll = Some((dnd.output.clone(), dnd.pointer_pos_within_output, true));
+            dnd_scroll = Some((dnd.output.clone(), dnd.pointer_pos_within_output));
             is_dnd = true;
         }
 
-        // A window being dragged only scrolls bento's overview: the engine's camera is the
-        // engine's to move.
+        // Something dragged only scrolls bento's overview: the engine's camera is the engine's
+        // to move, which it hears the drag for.
         match &mut self.interactive_move {
             Some(InteractiveMoveState::Moving(move_)) => {
                 move_.tile.advance_animations();
-                dnd_scroll.get_or_insert((
-                    move_.output.clone(),
-                    move_.pointer_pos_within_output,
-                    false,
-                ));
+                dnd_scroll.get_or_insert((move_.output.clone(), move_.pointer_pos_within_output));
             }
             Some(InteractiveMoveState::Engine {
                 output,
                 pointer_pos_within_output,
                 ..
             }) => {
-                dnd_scroll.get_or_insert((output.clone(), *pointer_pos_within_output, false));
+                dnd_scroll.get_or_insert((output.clone(), *pointer_pos_within_output));
             }
             _ => (),
         }
 
         let is_overview_open = self.overview_open;
 
-        // Scroll the view if needed.
-        if let Some((output, pos_within_output, is_scrolling)) = dnd_scroll {
+        // Scroll the overview if needed.
+        if let Some((output, pos_within_output)) = dnd_scroll {
             if let Some(mon) = self.monitor_for_output_mut(&output) {
-                let mut scrolled = false;
-
                 let zoom = mon.overview_zoom();
-                scrolled |= mon.dnd_scroll_gesture_scroll(pos_within_output, 1. / zoom);
-
-                if is_scrolling {
-                    if let Some((ws, geo)) = mon.workspace_under(pos_within_output) {
-                        let idx = mon.idx_of_ws(ws.id()).unwrap();
-                        let ws = &mut mon.workspaces[idx];
-                        // As far as the DnD scroll gesture is concerned, the workspace spans across
-                        // the whole monitor horizontally.
-                        let ws_pos = Point::from((0., geo.loc.y));
-                        scrolled |=
-                            ws.dnd_scroll_gesture_scroll(pos_within_output - ws_pos, 1. / zoom);
-                    }
-                }
+                let scrolled = mon.dnd_scroll_gesture_scroll(pos_within_output, 1. / zoom);
 
                 if scrolled {
                     // Don't trigger DnD hold while scrolling.
@@ -4137,8 +4125,13 @@ impl<W: LayoutElement> Layout<W> {
             }
 
             for ws in self.workspaces_mut() {
-                ws.dnd_scroll_gesture_begin();
+                ws.dnd_begin();
             }
+            self.begin_dnd();
+        }
+        self.update_dnd();
+        if begin_gesture {
+            self.flush_engine();
         }
     }
 
@@ -4157,10 +4150,7 @@ impl<W: LayoutElement> Layout<W> {
         for mon in self.monitors_mut() {
             mon.dnd_scroll_gesture_end();
         }
-
-        for ws in self.workspaces_mut() {
-            ws.dnd_scroll_gesture_end();
-        }
+        self.end_dnd();
     }
 
     pub fn interactive_resize_begin(&mut self, window: W::Id, edges: ResizeEdge) -> bool {
@@ -4706,18 +4696,13 @@ impl<W: LayoutElement> Layout<W> {
                         let is_focused = is_active && ws_idx == mon.active_workspace_idx;
                         ws.refresh(is_active, is_focused);
 
-                        if let Some(is_scrolling) = ongoing_scrolling_dnd {
-                            // Lock or unlock the view for scrolling interactive move.
-                            if is_scrolling {
-                                ws.dnd_scroll_gesture_begin();
-                            } else {
-                                ws.dnd_scroll_gesture_end();
-                            }
-                        } else {
-                            // Cancel the view offset gesture after workspace switches, moves, etc.
-                            if !self.overview_open && ws_idx != mon.active_workspace_idx {
-                                ws.view_offset_gesture_end(None);
-                            }
+                        // Cancel the view offset gesture after workspace switches, moves, etc.,
+                        // but not while something is dragged.
+                        if ongoing_scrolling_dnd.is_none()
+                            && !self.overview_open
+                            && ws_idx != mon.active_workspace_idx
+                        {
+                            ws.view_offset_gesture_end(None);
                         }
                     }
                 }
@@ -4794,6 +4779,13 @@ impl<W: LayoutElement> Layout<W> {
             .flat_map(|(mon, _, ws)| ws.windows().map(move |win| (mon, win)));
 
         moving_window.chain(rest)
+    }
+
+    /// The tiled window with this layout id, on any workspace: what an engine's copy of a window
+    /// shows.
+    pub fn tiled_window_by_layout_id(&self, id: u64) -> Option<&W> {
+        self.workspaces()
+            .find_map(|(_, _, ws)| ws.scrolling().window_by_layout_id(id))
     }
 
     pub fn has_window(&self, window: &W::Id) -> bool {

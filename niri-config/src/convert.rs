@@ -12,6 +12,9 @@
 //!   blocks of the engine's file with the same matchers. That includes the colors and gradients of
 //!   a `tab-indicator` rule.
 //! - Binds to the engine's actions move to the engine's `binds {}`; the rest stay.
+//! - niri's window switcher, `recent-windows`, becomes the niri engine's, whose settings and binds
+//!   go to the engine's file. So does scrolling the view while an app drags something, from
+//!   `gestures { dnd-edge-view-scroll }`.
 //!
 //! Whatever can't be converted is dropped, and said in [`Conversion::notes`].
 
@@ -203,6 +206,8 @@ impl<'a> Converter<'a> {
                 "input" => self.input(node),
                 "window-rule" => self.window_rule(node),
                 "binds" => self.binds(node),
+                "recent-windows" => self.recent_windows(node),
+                "gestures" => self.gestures(node),
                 "tiling" => self.has_tiling = true,
                 "include" => includes.extend(string_arg(node)),
                 _ => (),
@@ -600,6 +605,172 @@ impl<'a> Converter<'a> {
                 ));
             }
             self.remove(bind);
+        }
+    }
+
+    /// Moves niri's window switcher to the niri engine's: its settings under the engine's names,
+    /// and its binds to the engine's switcher actions. niri's default binds are the engine's, so
+    /// the actions that its own binds replaced, or all of them for a switcher that's off, are
+    /// unbound.
+    fn recent_windows(&mut self, node: &Node) {
+        let mut settings = Vec::new();
+        let mut binds = Vec::new();
+        let mut bound = HashSet::new();
+        let mut custom = false;
+        let mut off = false;
+        for child in node.children() {
+            match &**child.node_name {
+                "off" => off = true,
+                "on" => off = false,
+                "open-delay-ms" => settings.extend(
+                    self.number(child)
+                        .map(|ms| option("switcher-open-delay", &[ms])),
+                ),
+                "previews" => {
+                    for preview in child.children() {
+                        match &**preview.node_name {
+                            "max-height" => settings.extend(
+                                self.number(preview)
+                                    .map(|h| option("switcher-preview-height", &[h])),
+                            ),
+                            name => self.notes.push(format!(
+                                "recent-windows' previews {name} was dropped: the niri engine's \
+                                 switcher sizes its previews by their height."
+                            )),
+                        }
+                    }
+                }
+                "binds" => {
+                    custom = true;
+                    for bind in child.children() {
+                        if let Some((text, action)) = self.switcher_bind(bind) {
+                            bound.insert(action);
+                            binds.push(text);
+                        }
+                    }
+                }
+                name => self.notes.push(format!(
+                    "recent-windows' {name} was dropped: the niri engine draws its own switcher, \
+                     and counts a window as used once it keeps the focus for a moment."
+                )),
+            }
+        }
+
+        let actions = [
+            "switch-windows",
+            "switch-windows-back",
+            "switch-app-windows",
+            "switch-app-windows-back",
+        ];
+        if off {
+            binds.clear();
+        }
+        let mut lines = binds;
+        for action in actions {
+            if off || (custom && !bound.contains(action)) {
+                lines.push(format!("unbind {{ {action}; }}"));
+            }
+        }
+
+        let comments = self.comments(node);
+        self.remove(node);
+        if !settings.is_empty() {
+            self.settings.push(Moved {
+                comments: comments.clone(),
+                lines: settings,
+            });
+        }
+        if !lines.is_empty() {
+            self.binds.push(Moved { comments, lines });
+        }
+    }
+
+    /// A bind of niri's switcher, as a bind to the niri engine's switcher action, and the action.
+    /// niri's `scope` and `filter` pick the action and its argument.
+    fn switcher_bind(&mut self, bind: &Node) -> Option<(String, &'static str)> {
+        let key = &**bind.node_name;
+        let action = bind.children().next()?;
+        let back = match &**action.node_name {
+            "next-window" => false,
+            "previous-window" => true,
+            name => {
+                self.notes.push(format!(
+                    "The niri engine's switcher has no {name}, so the recent-windows bind {key} \
+                     was dropped."
+                ));
+                return None;
+            }
+        };
+        let mut app = false;
+        let mut scope = None;
+        for (name, value) in &action.properties {
+            let value = match &*value.literal {
+                Literal::String(value) => value.to_string(),
+                _ => String::new(),
+            };
+            match (name_of(name), value.as_str()) {
+                ("filter", "app-id") => app = true,
+                ("filter", "all") => app = false,
+                ("scope", "output") => scope = Some("monitor"),
+                ("scope", "workspace") => scope = Some("workspace"),
+                ("scope", "all") => scope = Some("all"),
+                (name, value) => self.notes.push(format!(
+                    "The recent-windows bind {key}'s {name}=\"{value}\" was dropped: the niri \
+                     engine's switcher doesn't have it."
+                )),
+            }
+        }
+        let action = match (app, back) {
+            (false, false) => "switch-windows",
+            (false, true) => "switch-windows-back",
+            (true, false) => "switch-app-windows",
+            (true, true) => "switch-app-windows-back",
+        };
+
+        // The key, with the bind's own properties as written.
+        let start = bind.node_name.span().0;
+        let mut end = bind.node_name.span().1;
+        for value in bind.properties.values() {
+            end = end.max(value.literal.span().1);
+        }
+        let head = &self.text[start..end];
+        let text = match scope {
+            Some(scope) => format!("{head} {{ {action} {}; }}", quote(scope)),
+            None => format!("{head} {{ {action}; }}"),
+        };
+        Some((text, action))
+    }
+
+    /// Moves `dnd-edge-view-scroll` out of `gestures`: scrolling the view while an app drags
+    /// something is the engine's, which does it as niri does by default, or not at all.
+    fn gestures(&mut self, node: &Node) {
+        for child in node.children() {
+            if &**child.node_name != "dnd-edge-view-scroll" {
+                continue;
+            }
+            let mut off = false;
+            for setting in child.children() {
+                let value = setting
+                    .arguments
+                    .first()
+                    .and_then(|arg| number(&arg.literal));
+                match (&**setting.node_name, value) {
+                    ("trigger-width", Some(width)) if width <= 0. => off = true,
+                    (name, _) => self.notes.push(format!(
+                        "dnd-edge-view-scroll's {name} was dropped: the niri engine scrolls the \
+                         view while an app drags something as niri does by default, unless \
+                         scroll-when-dragging is off."
+                    )),
+                }
+            }
+            let comments = self.comments(child);
+            self.remove(child);
+            if off {
+                self.settings.push(Moved {
+                    comments,
+                    lines: vec![option("scroll-when-dragging", &[String::from("false")])],
+                });
+            }
         }
     }
 
@@ -1534,6 +1705,88 @@ workspace "web" {
             .engine
             .contains("    // Focus the column to the left.\n    Mod+Left"));
         assert!(!converted.config.contains("Focus the column to the left"));
+    }
+
+    #[test]
+    fn niris_switcher_and_drag_scrolling_become_the_engines() {
+        let niri = r#"// The switcher.
+recent-windows {
+    open-delay-ms 300
+    debounce-ms 500
+    previews {
+        max-height 320
+    }
+    binds {
+        Alt+Tab { next-window; }
+        Alt+Shift+Tab allow-inhibiting=false { previous-window scope="output"; }
+        Super+grave { next-window filter="app-id" scope="workspace"; }
+    }
+}
+
+gestures {
+    dnd-edge-view-scroll {
+        trigger-width 0
+    }
+    dnd-edge-workspace-switch {
+        trigger-height 30
+    }
+}
+"#;
+        let converted = convert(niri).unwrap();
+        let config = Config::parse_mem_with_engine(&converted.config, &converted.engine).unwrap();
+        // Nothing deprecated is left.
+        assert_eq!(config.deprecated, []);
+        assert!(
+            !converted.config.contains("recent-windows"),
+            "{}",
+            converted.config
+        );
+        assert!(
+            !converted.config.contains("The switcher."),
+            "{}",
+            converted.config
+        );
+        assert!(
+            converted.config.contains("trigger-height 30"),
+            "{}",
+            converted.config
+        );
+
+        let engine = &converted.engine;
+        assert!(
+            engine.contains(
+                "    // The switcher.\n    switcher-open-delay 300\n    switcher-preview-height 320\n"
+            ),
+            "{engine}"
+        );
+        assert!(
+            engine.contains("    scroll-when-dragging false\n"),
+            "{engine}"
+        );
+        for line in [
+            "    Alt+Tab { switch-windows; }\n",
+            "    Alt+Shift+Tab allow-inhibiting=false { switch-windows-back \"monitor\"; }\n",
+            "    Super+grave { switch-app-windows \"workspace\"; }\n",
+            // niri dropped its default binds for its own, so the actions without one are unbound.
+            "    unbind { switch-app-windows-back; }\n",
+        ] {
+            assert!(engine.contains(line), "{line:?} isn't in:\n{engine}");
+        }
+        assert!(!engine.contains("unbind { switch-windows; }"), "{engine}");
+        assert!(
+            converted
+                .notes
+                .iter()
+                .any(|note| note.contains("debounce-ms")),
+            "{:?}",
+            converted.notes
+        );
+
+        // A switcher that's off has every one of the engine's switcher actions unbound.
+        let converted = convert("recent-windows {\n    off\n}\n").unwrap();
+        let config = Config::parse_mem_with_engine(&converted.config, &converted.engine).unwrap();
+        assert_eq!(config.unbound.len(), 4, "{}", converted.engine);
+        assert_eq!(config.deprecated, []);
     }
 
     #[test]

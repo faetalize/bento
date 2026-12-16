@@ -40,10 +40,3 @@ pub fn window_rules() -> Category {
         .icon("ph-app-window-symbolic")
         .keywords(&["apps", "floating", "opacity", "match"])
 }
-
-/// A subpage of Multitasking.
-pub fn named_workspaces() -> Category {
-    Category::planned("workspaces", "Named Workspaces")
-        .icon("ph-browsers-symbolic")
-        .keywords(&["virtual desktops", "spaces", "open on output"])
-}

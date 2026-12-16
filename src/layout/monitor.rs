@@ -1374,10 +1374,13 @@ impl<W: LayoutElement> Monitor<W> {
         self.fullscreen_window_above_top_layer().is_some()
     }
 
-    pub fn render_workspaces<R: NiriRenderer>(
-        &self,
+    /// Draws the monitor's workspaces. `elsewhere` finds a window on another monitor by its
+    /// layout id, for the copies of it that an engine draws here.
+    pub fn render_workspaces<'w, R: NiriRenderer>(
+        &'w self,
         mut ctx: RenderCtx<R>,
         focus_ring: bool,
+        elsewhere: &dyn Fn(u64) -> Option<&'w W>,
         push: &mut dyn FnMut(MonitorRenderElement<R>),
     ) {
         let _span = tracy_client::span!("Monitor::render_workspaces");
@@ -1400,11 +1403,13 @@ impl<W: LayoutElement> Monitor<W> {
             )
         };
 
-        // A copy that an engine draws can be of a window on another of the monitor's workspaces.
+        // A copy that an engine draws can be of a window on another of the monitor's workspaces,
+        // or on another monitor.
         let elsewhere = &|id| {
             self.workspaces
                 .iter()
                 .find_map(|ws| ws.scrolling().window_by_layout_id(id))
+                .or_else(|| elsewhere(id))
         };
 
         // Draw in passes for correct Z ordering during window movement between workspaces:

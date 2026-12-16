@@ -303,8 +303,8 @@ bento draws the tree with its own renderer, on smithay's, and borrows little els
 browser. Nodes come in a few kinds: boxes (a fill, a border and a corner radius, where fills and
 borders are colours or gradients), text, images, windows, and copies of windows. A copy draws a
 window's live contents again, fitted into the node, while the window stays where it is, like a
-thumbnail in a window switcher; it can show a window from another of the monitor's workspaces,
-and takes the pointer as the engine's. Any node can have a transform,
+thumbnail in a window switcher; it can show a window from any workspace, on any monitor, and
+takes the pointer as the engine's. Any node can have a transform,
 opacity, clipping and transitions. Pointer events hit the topmost node under the pointer and
 bubble up to its parents, like the DOM's. There's no layout system, since engines do their own
 layout, and no browser engine underneath.
@@ -355,6 +355,11 @@ An engine whose windows move freely, like `windows11.js`, says so, and bento the
 drags the way it starts floating windows': from the first pixel, and by the title bar in any
 direction.
 
+What an app drags, like a file or text, bento carries with the pointer and drops for the app,
+and tells the engine where the pointer is, once a frame, like a window's drag. Scrolling the view
+while it's held near an edge is the engine's, since the camera is. Switching workspaces at the
+top and bottom edges of the overview is bento's, like the overview.
+
 An engine can turn off, per window, the border, focus ring and shadow that bento draws around
 it, to draw its own decorations instead. An engine that draws title bars sees which buttons the
 desktop's settings put on each side, like GNOME's button layout, and hears when they change. It
@@ -397,8 +402,22 @@ working throughout.
 The keyboard has one owner at a time. A search has the keys while it runs, so starting one ends
 the engine's hold on the keyboard, and the engine can't take it during one.
 
+A key the engine holds says which of the engine's own actions its bind would run, so that what an
+action opened goes on with the keys bound to it, whatever they are, like Alt+Tab pressed again in
+a switcher.
+
 Outside of that, engines are only told when the held modifiers change, like for showing hints
 while Super is held. They never see keys they don't hold.
+
+### Engines own window switching
+
+Switching between windows, like with Alt+Tab, goes fully to the engine, which draws its own
+switcher with copies of windows. bento has none. A switcher lists the windows the engine places:
+floating windows are bento's, reached with its floating actions. bento keeps when each window was
+last used, the order switchers and bento's `focus-window-previous` go by, so they agree.
+
+What engines draw is pictures, so an engine has a screen reader say what a person needs to hear of
+it, like the window a switcher selects.
 
 ### Grouping is bento's, its presentation is the engine's
 

@@ -2013,6 +2013,7 @@ export const meta = {
         },
         "stop-timer": { args: [{ name: "label", type: "string" }] },
         "flood-timers": {},
+        say: { args: [{ name: "text", type: "string" }] },
     },
 };
 export default function create(bento) {
@@ -2039,6 +2040,9 @@ export default function create(bento) {
             case "stop-timer":
                 bento.clearTimeout(timers.get(first));
                 break;
+            case "say":
+                bento.announce(first);
+                break;
             case "flood-timers":
                 for (let i = 0; i < 1000; i++) {
                     try {
@@ -2052,11 +2056,15 @@ export default function create(bento) {
     });
     for (const type of ["keydown", "keyup"]) {
         bento.addEventListener(type, (e) => {
-            log.push([type, e.key, e.text, held(e.modifiers), e.repeat]);
+            const action = e.action === null ? [] : [e.action.name, e.action.args];
+            log.push([type, e.key, e.text, held(e.modifiers), e.repeat, ...action]);
             if (prevent && type === "keydown" && e.key === "Escape") e.preventDefault();
         });
     }
     bento.addEventListener("keyboardrelease", (e) => log.push(["keyboardrelease", e.reason]));
+    bento.addEventListener("dndstart", () => log.push(["dndstart"]));
+    bento.addEventListener("dndmove", (e) => log.push(["dndmove", e.workspace?.id ?? null, e.pointer]));
+    bento.addEventListener("dndend", () => log.push(["dndend"]));
     bento.addEventListener("modifierschange", (e) =>
         log.push(["modifierschange", held(e.modifiers), held(bento.modifiers)]),
     );
@@ -2116,6 +2124,7 @@ fn key(name: &str, text: &str, pressed: bool) -> EngineKey {
         modifiers: [false; 4],
         pressed,
         repeat: false,
+        action: None,
     }
 }
 
@@ -2222,6 +2231,7 @@ fn the_engine_gets_the_keys_it_holds_the_keyboard_for() {
     layout.engine_key(key("A", "A", true));
     layout.engine_key(EngineKey {
         repeat: true,
+        action: None,
         modifiers: [true, false, false, true],
         ..key("Left", "", true)
     });
@@ -2243,6 +2253,107 @@ fn the_engine_gets_the_keys_it_holds_the_keyboard_for() {
         heard().as_array().unwrap().last().unwrap(),
         &serde_json::json!(["keyboardrelease", "engine"])
     );
+}
+
+#[test]
+fn a_held_key_says_which_of_the_engines_actions_its_bind_runs() {
+    let ops = [Op::AddOutput(1)];
+    let mut layout = check_ops_with_options(options_for_source("key-actions", KEYBOARD), ops);
+    check_ops_on_layout(&mut layout, [take_keys()]);
+
+    let label = niri_config::TilingOption::String(String::from("x"));
+    layout.engine_key(EngineKey {
+        action: Some((String::from("stop-timer"), vec![label])),
+        ..key("Tab", "", true)
+    });
+    // An action that the engine doesn't declare isn't its own.
+    layout.engine_key(EngineKey {
+        action: Some((String::from("no-such-action"), Vec::new())),
+        ..key("j", "j", true)
+    });
+    assert_eq!(
+        heard(),
+        serde_json::json!([
+            ["take", true],
+            ["keydown", "Tab", "", "", false, "stop-timer", ["x"]],
+            ["keydown", "j", "j", "", false],
+        ])
+    );
+}
+
+#[test]
+fn what_the_engine_announces_is_said_once() {
+    let say = engine_action(
+        "say",
+        vec![niri_config::TilingOption::String(String::from("Firefox"))],
+    );
+    let ops = [Op::AddOutput(1), say];
+    let mut layout = check_ops_with_options(options_for_source("announce", KEYBOARD), ops);
+    assert_eq!(
+        layout.take_engine_announcement().as_deref(),
+        Some("Firefox")
+    );
+    assert_eq!(layout.take_engine_announcement(), None);
+}
+
+#[test]
+fn the_engine_hears_what_an_app_drags_once_a_frame() {
+    let ops = [Op::AddOutput(1)];
+    let mut layout = check_ops_with_options(options_for_source("dnd", KEYBOARD), ops);
+    let output = layout.outputs().next().unwrap().clone();
+    let ws = layout.active_workspace().unwrap().id().get();
+
+    layout.dnd_update(output.clone(), Point::from((10., 20.)));
+    layout.dnd_update(output.clone(), Point::from((30., 40.)));
+    // Only where it is when the frame is drawn.
+    layout.send_drag_move();
+    layout.send_drag_move();
+    layout.dnd_end();
+    assert_eq!(
+        heard(),
+        serde_json::json!([
+            ["dndstart"],
+            ["dndmove", ws, { "x": 30, "y": 40 }],
+            ["dndend"],
+        ])
+    );
+}
+
+/// An engine that places windows in a corner, and draws a copy of the first one on the other
+/// monitor's workspace with `copy-there`.
+const COPIER: &str = r#"
+export const meta = { api: 2, name: "copier", floating: false, actions: { "copy-there": {} } };
+export default function create(bento) {
+    bento.addEventListener("windowadd", (e) => {
+        e.window.place({ x: 0, y: 0, w: 100, h: 100 });
+        e.window.focus();
+    });
+    bento.addEventListener("action", () => {
+        const win = bento.windows[0];
+        const other = bento.monitors.find((monitor) => monitor !== win.workspace.monitor);
+        const rect = { x: 0, y: 0, w: 50, h: 50 };
+        other.activeWorkspace.tree.append(bento.createNode("copy", { window: win, rect }));
+    });
+}
+"#;
+
+#[test]
+fn a_copy_on_another_monitor_redraws_with_its_window() {
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddOutput(2),
+        add_window(1),
+        engine_action("copy-there", vec![]),
+    ];
+    let layout = check_ops_with_options(options_for_source("copier", COPIER), ops);
+    let (here, _) = layout
+        .windows()
+        .find(|(_, win)| *win.id() == 1)
+        .map(|(mon, win)| (mon.unwrap().output.clone(), win))
+        .unwrap();
+    let copies = layout.outputs_with_copies_of(&1);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_ne!(copies[0], here);
 }
 
 #[test]

@@ -361,7 +361,13 @@ pub struct Setting {
     /// Paths a change to this setting makes wrong, removed whenever it's written, like a place's
     /// name when its coordinates are typed in.
     pub clears: Vec<&'static str>,
+    /// How it's written, for a setting the config doesn't spell as its control would, like a hot
+    /// corner, where naming none means the top-left one.
+    pub writer: Option<Writer>,
 }
+
+/// Writes a setting's value at its path.
+pub type Writer = fn(&mut Document, &[&'static str], Input);
 
 impl Setting {
     /// Whether it, or one of the settings it holds, isn't in the app yet.
@@ -379,6 +385,7 @@ impl Setting {
             children: Vec::new(),
             along: Vec::new(),
             clears: Vec::new(),
+            writer: None,
         }
     }
 
@@ -476,6 +483,12 @@ impl Setting {
         self
     }
 
+    /// Writes it with `writer` instead of as its control would.
+    pub fn writes_with(mut self, writer: Writer) -> Self {
+        self.writer = Some(writer);
+        self
+    }
+
     /// Removes `path` whenever this setting is written.
     pub fn clears(mut self, path: &'static str) -> Self {
         self.clears.push(path);
@@ -564,6 +577,10 @@ impl Setting {
             doc.remove(&kdl::split(cleared));
         }
         let path = self.path_parts();
+        if let Some(writer) = self.writer {
+            writer(doc, &path, input);
+            return;
+        }
         match (&self.control, input) {
             (
                 Control::Switch {

@@ -191,7 +191,6 @@ use crate::screencasting::Screencasting;
 use crate::ui::config_error_notification::ConfigErrorNotification;
 use crate::ui::exit_confirm_dialog::{ExitConfirmDialog, ExitConfirmDialogRenderElement};
 use crate::ui::hotkey_overlay::{ActionDescriptions, HotkeyOverlay};
-use crate::ui::mru::{MruCloseRequest, WindowMruUi, WindowMruUiRenderElement};
 use crate::ui::screen_transition::{self, ScreenTransition};
 use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
 use crate::utils::icon_theme::IconTheme;
@@ -516,8 +515,8 @@ pub struct Niri {
     pub hotkey_overlay: HotkeyOverlay,
     pub exit_confirm_dialog: ExitConfirmDialog,
 
-    pub window_mru_ui: WindowMruUi,
-    pub pending_mru_commit: Option<PendingMruCommit>,
+    /// The focus timestamp a window gets once it keeps the focus for a moment.
+    pub pending_focus_stamp: Option<PendingFocusStamp>,
 
     pub pick_window: Option<async_channel::Sender<Option<MappedId>>>,
     pub pick_color: Option<async_channel::Sender<Option<niri_ipc::PickedColor>>>,
@@ -651,7 +650,6 @@ pub enum KeyboardFocus {
     ScreenshotUi,
     ExitConfirmDialog,
     Overview,
-    Mru,
 }
 
 /// Frames that took longer than their output has for one.
@@ -785,9 +783,13 @@ impl CastTarget {
     }
 }
 
+/// How long a window keeps the focus before its focus timestamp changes, so that windows the focus
+/// only passes through, like on the way to another, don't count as used. niri's default.
+const FOCUS_STAMP_DELAY: Duration = Duration::from_millis(750);
+
 /// Pending update to a window's focus timestamp.
 #[derive(Debug)]
-pub struct PendingMruCommit {
+pub struct PendingFocusStamp {
     id: MappedId,
     token: RegistrationToken,
     stamp: Duration,
@@ -831,7 +833,6 @@ impl KeyboardFocus {
             KeyboardFocus::ScreenshotUi => None,
             KeyboardFocus::ExitConfirmDialog => None,
             KeyboardFocus::Overview => None,
-            KeyboardFocus::Mru => None,
         }
     }
 
@@ -843,7 +844,6 @@ impl KeyboardFocus {
             KeyboardFocus::ScreenshotUi => None,
             KeyboardFocus::ExitConfirmDialog => None,
             KeyboardFocus::Overview => None,
-            KeyboardFocus::Mru => None,
         }
     }
 
@@ -1286,18 +1286,6 @@ impl State {
         self.niri.queue_redraw_all();
     }
 
-    pub fn confirm_mru(&mut self) {
-        if let Some(window) = self.niri.close_mru(MruCloseRequest::Confirm) {
-            // focus_window() will warp the cursor to the window only when the keyboard focus is on
-            // the layout. However, right now the keyboard focus is still on the MRU (that we had
-            // just closed) since it's only updated at the end of the event loop cycle. Force-update
-            // the keyboard focus here to make cursor warping work.
-            self.update_keyboard_focus();
-
-            self.focus_window(&window);
-        }
-    }
-
     pub fn maybe_warp_cursor_to_focus(&mut self) -> bool {
         let focused = match self.niri.config.borrow().input.warp_mouse_to_focus {
             None => return false,
@@ -1470,8 +1458,6 @@ impl State {
             }
         } else if self.niri.screenshot_ui.is_open() {
             KeyboardFocus::ScreenshotUi
-        } else if self.niri.window_mru_ui.is_open() {
-            KeyboardFocus::Mru
         } else if let Some(output) = self.niri.layout.active_output() {
             let mon = self.niri.layout.monitor_for_output(output).unwrap();
             let layers = layer_map_for_output(output);
@@ -1616,24 +1602,21 @@ impl State {
                     // period has gone by without the focus having elsewhere.
                     let stamp = get_monotonic_time();
 
-                    let debounce = self.niri.config.borrow().recent_windows.debounce_ms;
-                    let debounce = Duration::from_millis(u64::from(debounce));
-
-                    if mapped.get_focus_timestamp().is_none() || debounce.is_zero() {
+                    if mapped.get_focus_timestamp().is_none() {
                         mapped.set_focus_timestamp(stamp);
                     } else {
-                        let timer = Timer::from_duration(debounce);
+                        let timer = Timer::from_duration(FOCUS_STAMP_DELAY);
 
                         let focus_token = self
                             .niri
                             .event_loop
                             .insert_source(timer, move |_, _, state| {
-                                state.niri.mru_apply_keyboard_commit();
+                                state.niri.apply_focus_stamp();
                                 TimeoutAction::Drop
                             })
                             .unwrap();
-                        if let Some(PendingMruCommit { token, .. }) =
-                            self.niri.pending_mru_commit.replace(PendingMruCommit {
+                        if let Some(PendingFocusStamp { token, .. }) =
+                            self.niri.pending_focus_stamp.replace(PendingFocusStamp {
                                 id: mapped.id(),
                                 token: focus_token,
                                 stamp,
@@ -1921,7 +1904,6 @@ impl State {
         let mut layer_rules_changed = false;
         let mut shaders_changed = false;
         let mut cursor_inactivity_timeout_changed = false;
-        let mut recent_windows_changed = false;
         let mut xwls_changed = false;
         let mut old_config = self.niri.config.borrow_mut();
 
@@ -2055,10 +2037,6 @@ impl State {
             output_config_changed = true;
         }
 
-        if config.recent_windows != old_config.recent_windows {
-            recent_windows_changed = true;
-        }
-
         if config.xwayland_satellite != old_config.xwayland_satellite {
             xwls_changed = true;
         }
@@ -2120,10 +2098,6 @@ impl State {
             self.niri.binds_made_from = None;
         }
         self.niri.refresh_binds(new_mod_key);
-
-        if recent_windows_changed {
-            self.niri.window_mru_ui.update_config();
-        }
 
         self.niri.update_shell();
 
@@ -2970,7 +2944,6 @@ impl Niri {
         let mod_key = backend.mod_key(&config.borrow());
 
         let screenshot_ui = ScreenshotUi::new(animation_clock.clone(), config.clone());
-        let window_mru_ui = WindowMruUi::new(config.clone());
         let config_error_notification =
             ConfigErrorNotification::new(animation_clock.clone(), config.clone());
         let mut wallpapers = Wallpapers::new(&event_loop);
@@ -3221,8 +3194,7 @@ impl Niri {
             hotkey_overlay,
             exit_confirm_dialog,
 
-            window_mru_ui,
-            pending_mru_commit: None,
+            pending_focus_stamp: None,
 
             pick_window: None,
             pick_color: None,
@@ -3601,10 +3573,6 @@ impl Niri {
                 .set_cursor_image(CursorImageStatus::default_named());
             self.queue_redraw_all();
         }
-
-        if self.window_mru_ui.output() == Some(output) {
-            self.cancel_mru();
-        }
     }
 
     pub fn output_resized(&mut self, output: &Output) {
@@ -3872,11 +3840,7 @@ impl Niri {
     /// The cursor may be inside the window's activation region, but not within the window's input
     /// region.
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<&Mapped> {
-        if self.exit_confirm_dialog.is_open()
-            || self.is_locked()
-            || self.screenshot_ui.is_open()
-            || self.window_mru_ui.is_open()
-        {
+        if self.exit_confirm_dialog.is_open() || self.is_locked() || self.screenshot_ui.is_open() {
             return None;
         }
 
@@ -3962,7 +3926,7 @@ impl Niri {
             return rv;
         }
 
-        if self.screenshot_ui.is_open() || self.window_mru_ui.is_open() {
+        if self.screenshot_ui.is_open() {
             rv.above_shell = true;
             return rv;
         }
@@ -4244,7 +4208,6 @@ impl Niri {
         self.mods_with_vertical_wheel_binds = mods_with_vertical_wheel_binds(mod_key, in_use);
         self.mods_with_tablet_stylus_binds = mods_with_tablet_stylus_binds(mod_key, in_use);
         self.mods_with_finger_scroll_binds = mods_with_finger_scroll_binds(mod_key, in_use);
-        self.window_mru_ui.update_binds(in_use);
 
         let mut descriptions = ActionDescriptions::new();
         let engine = crate::layout::tiling::engine::meta();
@@ -4306,8 +4269,7 @@ impl Niri {
             }),
             KeyboardFocus::LockScreen { .. }
             | KeyboardFocus::ScreenshotUi
-            | KeyboardFocus::ExitConfirmDialog
-            | KeyboardFocus::Mru => true,
+            | KeyboardFocus::ExitConfirmDialog => true,
         }
     }
 
@@ -5070,7 +5032,6 @@ impl Niri {
             KeyboardFocus::ScreenshotUi => true,
             KeyboardFocus::ExitConfirmDialog => true,
             KeyboardFocus::Overview => true,
-            KeyboardFocus::Mru => true,
         };
 
         self.layout.refresh(layout_is_active);
@@ -5147,7 +5108,6 @@ impl Niri {
         self.config_error_notification.advance_animations();
         self.exit_confirm_dialog.advance_animations();
         self.screenshot_ui.advance_animations();
-        self.window_mru_ui.advance_animations();
 
         for state in self.output_state.values_mut() {
             if let Some(transition) = &mut state.screen_transition {
@@ -5613,10 +5573,6 @@ impl Niri {
             push(element.into());
         }
 
-        // Then, the Alt-Tab switcher.
-        self.window_mru_ui
-            .render_output(self, output, ctx.r(), &mut |elem| push(elem.into()));
-
         // Don't draw the focus ring on the workspaces while interactively moving above those
         // workspaces, since the interactively-moved window already has a focus ring.
         let focus_ring = !self.layout.interactive_move_is_moving_above_output(output);
@@ -5780,7 +5736,12 @@ impl Niri {
             self.layout
                 .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
 
-            mon.render_workspaces(ctx.r(), focus_ring, &mut |elem| push(elem.into()));
+            mon.render_workspaces(
+                ctx.r(),
+                focus_ring,
+                &|id| self.layout.tiled_window_by_layout_id(id),
+                &mut |elem| push(elem.into()),
+            );
 
             push_shell!(Band::TopAbove);
             push_popups_from_layer!(Layer::Top);
@@ -5833,7 +5794,12 @@ impl Niri {
                 push_popups_from_layer!(Layer::Background, ns, xray_pos, process!(geo));
             }
 
-            mon.render_workspaces(ctx.r(), focus_ring, &mut |elem| push(elem.into()));
+            mon.render_workspaces(
+                ctx.r(),
+                focus_ring,
+                &|id| self.layout.tiled_window_by_layout_id(id),
+                &mut |elem| push(elem.into()),
+            );
 
             for (ws, geo) in mon.workspaces_with_render_geo() {
                 // The render element namespace. This will be set to the workspace index for
@@ -6076,7 +6042,6 @@ impl Niri {
                 self.config_error_notification.are_animations_ongoing();
             state.unfinished_animations_remain |= self.exit_confirm_dialog.are_animations_ongoing();
             state.unfinished_animations_remain |= self.screenshot_ui.are_animations_ongoing();
-            state.unfinished_animations_remain |= self.window_mru_ui.are_animations_ongoing();
             state.unfinished_animations_remain |= state.screen_transition.is_some();
 
             // Also keep redrawing if the current cursor is animated.
@@ -7954,7 +7919,6 @@ impl Niri {
                 self.screenshot_ui.close();
                 self.cursor_manager
                     .set_cursor_image(CursorImageStatus::default_named());
-                self.cancel_mru();
 
                 // I don't like this being asynchronous, but it would be a bit involved to move
                 // this whole function to State. This should do for now.
@@ -8259,10 +8223,6 @@ impl Niri {
             return;
         }
 
-        if self.window_mru_ui.is_open() {
-            return;
-        }
-
         // Recompute the current pointer focus because we don't update it during animations.
         let current_focus = self.contents_under(pointer.current_location());
 
@@ -8489,26 +8449,10 @@ impl Niri {
         self.notified_activity_this_iteration = true;
     }
 
-    pub fn close_mru(&mut self, close_request: MruCloseRequest) -> Option<Window> {
-        if !self.window_mru_ui.is_open() {
-            return None;
-        }
-        self.queue_redraw_all();
-
-        let id = self.window_mru_ui.close(close_request)?;
-        self.find_window_by_id(id)
-    }
-
-    pub fn cancel_mru(&mut self) {
-        self.close_mru(MruCloseRequest::Cancel);
-    }
-
-    /// Apply a pending MRU commit immediately.
-    ///
-    /// Called for example on keyboard events that reach the active window, which immediately adds
-    /// it to the MRU.
-    pub fn mru_apply_keyboard_commit(&mut self) {
-        let Some(pending) = self.pending_mru_commit.take() else {
+    /// Gives the window that has the focus its pending focus timestamp at once, as if it had kept
+    /// the focus for long enough: a key it gets is using it.
+    pub fn apply_focus_stamp(&mut self) {
+        let Some(pending) = self.pending_focus_stamp.take() else {
             return;
         };
         self.event_loop.remove(pending.token);
@@ -8523,8 +8467,9 @@ impl Niri {
         }
     }
 
-    pub fn queue_redraw_mru_output(&mut self) {
-        if let Some(output) = self.window_mru_ui.output().cloned() {
+    /// Redraws the outputs that show a copy of `window` that the layout engine draws.
+    pub fn queue_redraw_copies(&mut self, window: &Window) {
+        for output in self.layout.outputs_with_copies_of(window) {
             self.queue_redraw(&output);
         }
     }
@@ -8601,7 +8546,6 @@ niri_render_elements! {
         Wayland = WaylandSurfaceRenderElement<R>,
         SolidColor = SolidColorRenderElement,
         ScreenshotUi = ScreenshotUiRenderElement,
-        WindowMruUi = WindowMruUiRenderElement<R>,
         ExitConfirmDialog = ExitConfirmDialogRenderElement,
         Texture = PrimaryGpuTextureRenderElement,
         Scene = crate::scene::host::SceneElement,

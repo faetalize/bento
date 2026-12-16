@@ -1276,7 +1276,16 @@ describe("layout API", () => {
         assert.equal(host.meta.name, "bento");
         const names = host.meta.actions.map((action) => action.name);
         assert.equal(names[0], "focus-left");
-        assert.deepEqual(names.slice(-4), ["split-h", "split-v", "swap", "stuff"]);
+        assert.deepEqual(names.slice(-8), [
+            "split-h",
+            "split-v",
+            "swap",
+            "stuff",
+            "switch-windows",
+            "switch-windows-back",
+            "switch-app-windows",
+            "switch-app-windows-back",
+        ]);
         // None of niri's names.
         assert.ok(!names.some((name) => name.includes("column")));
         const width = host.meta.actions.find((action) => action.name === "set-width");
@@ -1301,6 +1310,9 @@ describe("layout API", () => {
                 ["preset-heights", ["33.333%", "50%", "66.667%"]],
                 ["hint-color", "#7fc8ff80"],
                 ["focus-follows-mouse", "never"],
+                ["switcher-open-delay", 150],
+                ["switcher-preview-height", 240],
+                ["scroll-when-dragging", true],
             ],
         );
         assert.deepEqual(

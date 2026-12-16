@@ -985,6 +985,10 @@ impl LayoutElement for Mapped {
         self.is_urgent
     }
 
+    fn last_used(&self) -> Option<Duration> {
+        self.focus_timestamp
+    }
+
     fn set_activated(&mut self, active: bool) {
         let changed = self.toplevel().with_pending_state(|state| {
             if active {

@@ -38,6 +38,15 @@ const SIZE = [
         description: 'A size like "50%" or "800", or a change like "+10%" or "-100".',
     },
 ];
+// The window switcher's argument: which windows it lists, in the order S goes through them.
+const SWITCH_SCOPES = ["all", "workspace", "monitor"];
+const SWITCH_SCOPE_ARG = {
+    name: "scope",
+    type: "choice",
+    choices: SWITCH_SCOPES,
+    default: "all",
+    description: "Which windows: every one, the focused workspace's, or the focused monitor's.",
+};
 
 export const meta = {
     api: 2,
@@ -259,6 +268,27 @@ export const meta = {
         // Also two presses: the first highlights where the window would go, the direction keys
         // move the highlight between seams, and the second press puts it there.
         stuff: { description: "Squeeze the focused window between two others.", bind: "Mod+G" },
+        "switch-windows": {
+            description:
+                "Switch windows, the most recently used first. Letting go of the keys held switches to the one selected.",
+            args: [SWITCH_SCOPE_ARG],
+            bind: ["Alt+Tab", "Mod+Tab"],
+        },
+        "switch-windows-back": {
+            description: "Switch windows, from the least recently used.",
+            args: [SWITCH_SCOPE_ARG],
+            bind: ["Alt+Shift+Tab", "Mod+Shift+Tab"],
+        },
+        "switch-app-windows": {
+            description: "Switch between the windows of the focused window's app, the most recently used first.",
+            args: [SWITCH_SCOPE_ARG],
+            bind: ["Alt+grave", "Mod+grave"],
+        },
+        "switch-app-windows-back": {
+            description: "Switch between the windows of the focused window's app, from the least recently used.",
+            args: [SWITCH_SCOPE_ARG],
+            bind: ["Alt+Shift+grave", "Mod+Shift+grave"],
+        },
     },
     settings: {
         gravity: {
@@ -319,6 +349,28 @@ export const meta = {
             default: "never",
             description:
                 "Focus a window when the pointer comes onto it: never, only a window already in view, or always.",
+        },
+        "switcher-open-delay": {
+            type: "number",
+            page: "multitasking",
+            group: "Window Switcher",
+            default: 150,
+            description:
+                "Milliseconds the window switcher's keys are held before it shows. A quicker press switches to the window used before.",
+        },
+        "switcher-preview-height": {
+            type: "number",
+            page: "multitasking",
+            group: "Window Switcher",
+            default: 240,
+            description: "How tall the window switcher's previews are at most, in pixels. Many windows make them smaller.",
+        },
+        "scroll-when-dragging": {
+            type: "boolean",
+            page: "multitasking",
+            group: "Dragging",
+            default: true,
+            description: "Scroll the view while something dragged from an app, like a file, is held near its left or right edge.",
         },
     },
     windowRules: {
@@ -5052,6 +5104,487 @@ function createSpace(bento, ws) {
 
 // The engine: one space for each workspace, and what crosses from one to another.
 
+// =================================================================================================
+// The window switcher
+// =================================================================================================
+//
+// Alt+Tab: the windows the engine places, the most recently used first, as live copies in rows
+// over the focused monitor, with a highlight on the one selected. It lists every window, those of
+// the focused monitor, or those of its workspace, and all of them or only those of the focused
+// window's app. While the keys that opened it are held, each press of them selects the next
+// window, and letting go of them switches to the one selected. A quick press switches to the
+// window used before without showing anything, after `switcher-open-delay`.
+//
+// While it shows, it has the keyboard: Tab and the arrows move the selection, Home and End go to
+// the first and last, Return or Space switches, Escape closes it, Delete closes the selected
+// window, and A, W and M (or O) list every window, the workspace's or the monitor's, S going
+// through them in turn. A screen reader hears the selected window's title.
+//
+// It's drawn on the focused monitor's active workspace, in canvas coordinates fixed to the camera,
+// which this engine never zooms. bento's floating windows are above every workspace's drawing,
+// so they can cover it.
+
+/** The switcher's actions: whether each goes back, and whether it's for the focused app only. */
+const SWITCH_ACTIONS = {
+    "switch-windows": { back: false, app: false },
+    "switch-windows-back": { back: true, app: false },
+    "switch-app-windows": { back: false, app: true },
+    "switch-app-windows-back": { back: true, app: true },
+};
+
+/** What the switcher says it lists, by scope. */
+const SWITCH_SCOPE_NAMES = { all: "All windows", workspace: "This workspace", monitor: "This monitor" };
+
+// The switcher's looks.
+const SWITCHER_BACKDROP = "#00000099";
+const SWITCHER_HIGHLIGHT = "#ffffff26";
+const SWITCHER_HIGHLIGHT_EDGE = "#ffffff66";
+const SWITCHER_TEXT = "#ffffffe6";
+const SWITCHER_DIM_TEXT = "#ffffff99";
+const SWITCHER_FONT = "sans 12";
+const SWITCHER_HEADER_FONT = "sans bold 13";
+const SWITCHER_PAD = 10;
+const SWITCHER_GAP = 16;
+const SWITCHER_TITLE = 20;
+const SWITCHER_HEADER = 24;
+const SWITCHER_RADIUS = 12;
+const SWITCHER_THUMB_RADIUS = 8;
+/** How it fades in and out, and how the highlight moves: quick, and without overshoot. */
+const SWITCHER_MOTION = { duration: 150, curve: "ease-out-cubic" };
+
+/**
+ * Makes the window switcher. `activate(win)` switches to a window, wherever it is: shows its
+ * workspace, focuses its monitor and brings it into view. The engine passes it each action first,
+ * with `action`, which says whether it was the switcher's.
+ */
+function createSwitcher(bento, activate) {
+    /**
+     * The switcher going on, or null: `{ scope, appId, held, monitor, windows, selected, timer,
+     * root, highlight, cards, titles, watched }`. `held` is the modifiers that opened it, and
+     * letting go of all of them switches; `root` is what's drawn, once it shows.
+     */
+    let open = null;
+
+    const clampSetting = (value, min, max, fallback) =>
+        Number.isFinite(value) ? Math.min(Math.max(value, min), max) : fallback;
+    const openDelay = () => clampSetting(bento.settings["switcher-open-delay"], 0, 2000, 150);
+    const previewHeight = () => clampSetting(bento.settings["switcher-preview-height"], 48, 960, 240);
+
+    /**
+     * The windows in `scope`, of the app `appId` if it's given, the most recently used first:
+     * the focused window, even before bento counts it as used, then by `lastUsed`. Windows never
+     * used come after, in the order bento lists them.
+     */
+    function windowsIn(scope, appId, monitor) {
+        const ws = monitor?.activeWorkspace ?? null;
+        const listed = bento.windows.filter((win) => {
+            if (appId !== null && win.appId !== appId) return false;
+            if (scope === "workspace") return win.workspace === ws;
+            if (scope === "monitor") return win.workspace.monitor === monitor;
+            return true;
+        });
+        const order = new Map(listed.map((win, i) => [win, i]));
+        const focused = bento.focused;
+        return listed.sort((a, b) => {
+            if (a === focused || b === focused) return a === focused ? -1 : 1;
+            if (a.lastUsed !== b.lastUsed) {
+                if (a.lastUsed === null) return 1;
+                if (b.lastUsed === null) return -1;
+                return b.lastUsed - a.lastUsed;
+            }
+            return order.get(a) - order.get(b);
+        });
+    }
+
+    /** Handles one of the switcher's actions. Returns whether `name` is one of them. */
+    function action(name, args) {
+        const spec = SWITCH_ACTIONS[name];
+        if (spec === undefined) return false;
+        const step = spec.back ? -1 : 1;
+        if (open !== null) {
+            move(step);
+            return true;
+        }
+        const scope = SWITCH_SCOPES.includes(args[0]) ? args[0] : "all";
+        const monitor = bento.focusedMonitor;
+        const focused = bento.focused;
+        const appId = spec.app ? (focused?.appId ?? null) : null;
+        const windows = windowsIn(scope, appId, monitor);
+        if (windows.length === 0) return true;
+        // Going forward from the focused window, which is listed first, selects the one used
+        // before it.
+        let selected = step > 0 ? 0 : windows.length - 1;
+        if (step > 0 && windows[0] === focused && windows.length > 1) selected = 1;
+        // The keys that opened it, which it stays open for. Shift goes back, so it doesn't count.
+        const mods = bento.modifiers;
+        const held = ["alt", "super", "ctrl"].filter((key) => mods[key]);
+        if (held.length === 0) {
+            // From the command line, or a bind without modifiers: switch at once.
+            activate(windows[selected]);
+            return true;
+        }
+        open = {
+            scope,
+            appId,
+            held,
+            monitor,
+            windows,
+            selected,
+            timer: null,
+            root: null,
+            highlight: null,
+            cards: [],
+            titles: new Map(),
+            watched: [],
+        };
+        watch();
+        bento.grabKeyboard();
+        const delay = openDelay();
+        if (delay > 0) {
+            open.timer = bento.setTimeout(show, delay);
+        } else {
+            show();
+        }
+        announce();
+        bento.stateChanged();
+        return true;
+    }
+
+    /** Follows the listed windows: a title changing, or a window going away. */
+    function watch() {
+        const state = open;
+        for (const win of state.windows) {
+            const changed = () => {
+                const text = state.titles.get(win.id);
+                if (open === state && text !== undefined) text.set({ text: titleOf(win) });
+            };
+            const removed = () => {
+                if (open === state) forget(win);
+            };
+            win.addEventListener("change", changed);
+            win.addEventListener("remove", removed);
+            state.watched.push([win, changed, removed]);
+        }
+    }
+
+    function unwatch(state) {
+        for (const [win, changed, removed] of state.watched) {
+            win.removeEventListener("change", changed);
+            win.removeEventListener("remove", removed);
+        }
+        state.watched = [];
+    }
+
+    const titleOf = (win) => win.title ?? win.appId ?? "";
+
+    /** Takes a window that went away out of the list, keeping the selection where it was. */
+    function forget(win) {
+        const at = open.windows.indexOf(win);
+        if (at === -1) return;
+        open.windows.splice(at, 1);
+        if (at < open.selected || open.selected === open.windows.length) {
+            open.selected = Math.max(0, open.selected - 1);
+        }
+        redraw();
+        bento.stateChanged();
+    }
+
+    /** Lists other windows, keeping the selected one selected if it's still listed. */
+    function setScope(scope) {
+        if (scope === open.scope) return;
+        const selected = open.windows[open.selected];
+        unwatch(open);
+        open.scope = scope;
+        open.windows = windowsIn(scope, open.appId, open.monitor);
+        open.selected = Math.max(0, open.windows.indexOf(selected));
+        watch();
+        redraw();
+        announce(true);
+        bento.stateChanged();
+    }
+
+    function move(step) {
+        const count = open.windows.length;
+        if (count > 0) select((open.selected + step + count) % count);
+    }
+
+    function select(i) {
+        if (i === open.selected || i < 0 || i >= open.windows.length) return;
+        open.selected = i;
+        const card = open.cards[i];
+        if (open.highlight !== null && card !== undefined) {
+            open.highlight.set({ rect: grow(card.card, 3) });
+        }
+        announce();
+        bento.stateChanged();
+    }
+
+    /** Has a screen reader say the selected window, after what's listed if `scope`. */
+    function announce(scope = false) {
+        const win = open.windows[open.selected];
+        const what = win === undefined ? "No windows" : titleOf(win);
+        bento.announce(scope ? `${SWITCH_SCOPE_NAMES[open.scope]}, ${what}` : what);
+    }
+
+    /** Closes the switcher, switching to the selected window if `pick`. */
+    function close(pick, { release = true } = {}) {
+        const state = open;
+        if (state === null) return;
+        open = null;
+        if (state.timer !== null) bento.clearTimeout(state.timer);
+        unwatch(state);
+        if (state.root !== null) {
+            const root = state.root;
+            root.set({ opacity: 0 });
+            bento.setTimeout(() => root.remove(), SWITCHER_MOTION.duration);
+        }
+        if (release && bento.keyboardGrabbed) bento.releaseKeyboard();
+        const win = state.windows[state.selected];
+        if (pick && win !== undefined && bento.window(win.id) !== null) activate(win);
+        bento.stateChanged();
+    }
+
+    function show() {
+        open.timer = null;
+        redraw();
+    }
+
+    /** Draws what's listed, if it shows: after the open delay. */
+    function redraw() {
+        if (open.timer !== null) return;
+        const monitor = bento.monitors.includes(open.monitor) ? open.monitor : bento.focusedMonitor;
+        if (monitor === null) {
+            close(false);
+            return;
+        }
+        const ws = monitor.activeWorkspace;
+        const fresh = open.root === null;
+        open.root?.remove();
+        // The view's top left on the canvas: the camera, which is never zoomed.
+        const origin = { x: ws.camera.x, y: ws.camera.y };
+        const at = (r) => ({ x: r.x + origin.x, y: r.y + origin.y, w: r.w, h: r.h });
+        const root = bento.createNode("box", {
+            rect: at({ x: 0, y: 0, ...monitor.size }),
+            opacity: 1,
+            transitions: { opacity: SWITCHER_MOTION },
+            // Only fading in when it first shows: a redraw replaces it in place.
+            ...(fresh ? { enter: { opacity: 0 } } : {}),
+        });
+        const backdrop = bento.createNode("box", {
+            rect: at({ x: 0, y: 0, ...monitor.size }),
+            background: SWITCHER_BACKDROP,
+            interactive: true,
+        });
+        backdrop.addEventListener("click", () => close(false));
+        root.append(backdrop);
+
+        const { header, cards } = layoutCards(monitor, open.windows, previewHeight());
+        let label = SWITCH_SCOPE_NAMES[open.scope];
+        if (open.appId !== null) label += ` · ${open.appId}`;
+        root.append(
+            bento.createNode("text", {
+                rect: at(header),
+                text: label,
+                font: SWITCHER_HEADER_FONT,
+                color: SWITCHER_DIM_TEXT,
+            }),
+        );
+        if (open.windows.length === 0) {
+            const area = monitor.workingArea;
+            root.append(
+                bento.createNode("text", {
+                    rect: at({ x: area.x, y: header.y + header.h, w: area.w, h: SWITCHER_HEADER * 2 }),
+                    text: "No windows",
+                    font: SWITCHER_FONT,
+                    color: SWITCHER_TEXT,
+                }),
+            );
+        }
+
+        open.cards = cards.map((c) => ({ card: at(c.card), thumb: at(c.thumb), title: at(c.title) }));
+        open.highlight = null;
+        if (open.cards.length > 0) {
+            open.highlight = bento.createNode("box", {
+                rect: grow(open.cards[open.selected].card, 3),
+                cornerRadius: SWITCHER_RADIUS,
+                background: SWITCHER_HIGHLIGHT,
+                border: { width: 2, color: SWITCHER_HIGHLIGHT_EDGE },
+                transitions: { rect: SWITCHER_MOTION },
+            });
+            root.append(open.highlight);
+        }
+        open.titles = new Map();
+        open.windows.forEach((win, i) => {
+            const c = open.cards[i];
+            const card = bento.createNode("box", { rect: c.card, cornerRadius: SWITCHER_RADIUS, interactive: true });
+            card.addEventListener("click", () => {
+                if (open === null) return;
+                open.selected = i;
+                close(true);
+            });
+            // Only moving onto a card selects it, so that one opening under a still pointer
+            // doesn't take the selection from the keyboard.
+            card.addEventListener("pointermove", () => {
+                if (open !== null) select(i);
+            });
+            card.append(
+                bento.createNode("copy", { window: win, rect: c.thumb, cornerRadius: SWITCHER_THUMB_RADIUS }),
+            );
+            const title = bento.createNode("text", {
+                rect: c.title,
+                text: titleOf(win),
+                font: SWITCHER_FONT,
+                color: SWITCHER_TEXT,
+            });
+            card.append(title);
+            open.titles.set(win.id, title);
+            root.append(card);
+        });
+        ws.tree.append(root);
+        open.root = root;
+    }
+
+    /**
+     * Where the header and each card go, in view coordinates: cards in rows centred on the
+     * monitor's working area, as tall as `maxHeight` allows, smaller until they all fit. A card
+     * has the window's copy, as wide as its window is for its height within limits, and its title
+     * under it.
+     */
+    function layoutCards(monitor, windows, maxHeight) {
+        const view = monitor.workingArea;
+        const round = (value) => monitor.round(value);
+        let height = Math.min(maxHeight, Math.round(view.h * 0.35));
+        for (let attempt = 0; ; attempt++) {
+            const widths = windows.map((win) => {
+                const { w, h } = win.size.w > 0 && win.size.h > 0 ? win.size : { w: 16, h: 10 };
+                return Math.round(Math.min(Math.max((height * w) / h, height * 0.6), height * 1.8));
+            });
+            const cardH = SWITCHER_PAD + height + SWITCHER_PAD / 2 + SWITCHER_TITLE + SWITCHER_PAD;
+            const maxRow = view.w * 0.9;
+            const rows = [[]];
+            let rowW = 0;
+            widths.forEach((w, i) => {
+                const cardW = w + 2 * SWITCHER_PAD;
+                if (rows.at(-1).length > 0 && rowW + SWITCHER_GAP + cardW > maxRow) {
+                    rows.push([]);
+                    rowW = 0;
+                }
+                rowW += (rows.at(-1).length > 0 ? SWITCHER_GAP : 0) + cardW;
+                rows.at(-1).push(i);
+            });
+            const rowWidth = (row) =>
+                row.reduce((sum, i) => sum + widths[i] + 2 * SWITCHER_PAD, 0) + (row.length - 1) * SWITCHER_GAP;
+            const cardsH = windows.length === 0 ? 0 : rows.length * cardH + (rows.length - 1) * SWITCHER_GAP;
+            const totalH = SWITCHER_HEADER + SWITCHER_GAP + cardsH;
+            if (totalH > view.h * 0.9 && attempt < 8 && height > 24) {
+                height = Math.round(height * 0.8);
+                continue;
+            }
+            const top = view.y + (view.h - totalH) / 2;
+            const header = { x: view.x, y: round(top), w: view.w, h: SWITCHER_HEADER };
+            const cards = [];
+            rows.forEach((row, r) => {
+                let x = view.x + (view.w - rowWidth(row)) / 2;
+                const y = top + SWITCHER_HEADER + SWITCHER_GAP + r * (cardH + SWITCHER_GAP);
+                for (const i of row) {
+                    const w = widths[i];
+                    const cx = round(x);
+                    const cy = round(y);
+                    cards[i] = {
+                        card: { x: cx, y: cy, w: w + 2 * SWITCHER_PAD, h: cardH },
+                        thumb: { x: cx + SWITCHER_PAD, y: cy + SWITCHER_PAD, w, h: height },
+                        title: {
+                            x: cx + SWITCHER_PAD,
+                            y: cy + SWITCHER_PAD + height + SWITCHER_PAD / 2,
+                            w,
+                            h: SWITCHER_TITLE,
+                        },
+                    };
+                    x += w + 2 * SWITCHER_PAD + SWITCHER_GAP;
+                }
+            });
+            return { header, cards };
+        }
+    }
+
+    const grow = (r, by) => ({ x: r.x - by, y: r.y - by, w: r.w + 2 * by, h: r.h + 2 * by });
+
+    bento.addEventListener("keydown", (e) => {
+        if (open === null) return;
+        // The switcher's own keys, whatever they're bound to.
+        const spec = e.action === null ? undefined : SWITCH_ACTIONS[e.action.name];
+        if (spec !== undefined) {
+            move(spec.back ? -1 : 1);
+            return;
+        }
+        switch (e.key) {
+            case "Tab":
+            case "Right":
+            case "Down":
+                return move(1);
+            case "ISO_Left_Tab":
+            case "Left":
+            case "Up":
+                return move(-1);
+            case "Home":
+                return select(0);
+            case "End":
+                return select(open.windows.length - 1);
+            case "Return":
+            case "KP_Enter":
+            case "space":
+                return close(true);
+            case "Escape":
+                e.preventDefault();
+                return close(false);
+            case "Delete": {
+                const win = open.windows[open.selected];
+                if (win !== undefined) win.close();
+                return;
+            }
+            case "a":
+                return setScope("all");
+            case "w":
+                return setScope("workspace");
+            case "m":
+            case "o":
+                return setScope("monitor");
+            case "s":
+                return setScope(SWITCH_SCOPES[(SWITCH_SCOPES.indexOf(open.scope) + 1) % SWITCH_SCOPES.length]);
+        }
+    });
+
+    // Letting go of the keys that opened it switches.
+    bento.addEventListener("modifierschange", (e) => {
+        if (open !== null && !open.held.some((key) => e.modifiers[key])) close(true);
+    });
+
+    // The keyboard taken from it, like by a click elsewhere or the lock screen, closes it.
+    bento.addEventListener("keyboardrelease", (e) => {
+        if (open !== null && e.reason !== "engine") close(false, { release: false });
+    });
+
+    // A window opening while it shows goes under it.
+    bento.addEventListener("windowadd", () => {
+        if (open !== null && open.root !== null) open.root.parent?.append(open.root);
+    });
+
+    return {
+        action,
+        /** What the switcher shows, for the engine's exposed state, or null. */
+        exposed() {
+            if (open === null) return null;
+            return {
+                scope: open.scope,
+                appId: open.appId,
+                windows: open.windows.map((win) => win.id),
+                selected: open.selected,
+                shown: open.root !== null,
+            };
+        },
+    };
+}
+
 export default function create(bento) {
     // Focus follows the pointer as the settings say; bento does the focusing. "in-view" is only
     // windows that focusing doesn't scroll the view to.
@@ -5483,6 +6016,64 @@ export default function create(bento) {
             moveTo(space, target, args[0]?.activeWorkspace),
     };
 
+    // The window switcher: switching to a window shows its workspace, focuses its monitor, and
+    // brings it into view in its space.
+    const switcher = createSwitcher(bento, (win) => {
+        const ws = win.workspace;
+        ws.show();
+        ws.monitor.focus();
+        spaceWith(win)?.activate(win);
+    });
+
+    // What an app drags, like a file: the view under it scrolls while it rests near the left or
+    // right edge, the same as for a dragged window, unless `scroll-when-dragging` is off.
+    const dnd = { dragging: false, workspace: null, pointer: null, timer: null };
+
+    function stopDndScroll() {
+        if (dnd.timer !== null) bento.clearTimeout(dnd.timer);
+        dnd.timer = null;
+    }
+
+    /** How fast the view under what an app drags scrolls, or 0. */
+    function dndSpeed() {
+        const ws = dnd.workspace;
+        if (ws === null || dnd.pointer === null || ws.settings["scroll-when-dragging"] === false) {
+            return 0;
+        }
+        const x = (dnd.pointer.x - ws.camera.x) * ws.camera.zoom;
+        return edgeScrollSpeed(x, ws.monitor.workingArea);
+    }
+
+    function dndScroll() {
+        dnd.timer = null;
+        const speed = dndSpeed();
+        const space = dnd.workspace === null ? undefined : spaces.get(dnd.workspace.id);
+        if (speed === 0 || space === undefined) return;
+        const dx = space.scrollBy((speed * EDGE_SCROLL_TICK) / 1000);
+        if (dx === 0) return;
+        // The pointer stays still on screen, so it goes along the canvas with the view.
+        dnd.pointer = { x: dnd.pointer.x + dx, y: dnd.pointer.y };
+        dnd.timer = bento.setTimeout(dndScroll, EDGE_SCROLL_TICK);
+    }
+
+    bento.addEventListener("dndstart", () => {
+        dnd.dragging = true;
+    });
+    bento.addEventListener("dndmove", (e) => {
+        if (!dnd.dragging) return;
+        dnd.workspace = e.workspace;
+        dnd.pointer = e.pointer;
+        if (dndSpeed() === 0) {
+            stopDndScroll();
+        } else if (dnd.timer === null) {
+            dnd.timer = bento.setTimeout(dndScroll, EDGE_SCROLL_DELAY);
+        }
+    });
+    bento.addEventListener("dndend", () => {
+        stopDndScroll();
+        Object.assign(dnd, { dragging: false, workspace: null, pointer: null });
+    });
+
     // Listening.
 
     bento.addEventListener("monitoradd", (e) => watchMonitor(e.monitor));
@@ -5520,6 +6111,7 @@ export default function create(bento) {
     });
 
     bento.addEventListener("action", (e) => {
+        if (switcher.action(e.name, e.args)) return;
         const ws = e.window?.workspace ?? bento.focusedMonitor?.activeWorkspace;
         if (ws === null || ws === undefined) return;
         const space = spaceOf(ws);
@@ -5541,6 +6133,7 @@ export default function create(bento) {
 
     bento.exposeState(() => ({
         workspaces: [...spaces].map(([id, space]) => ({ id, ...space.exposed() })),
+        switcher: switcher.exposed(),
     }));
 
     // What's there already.

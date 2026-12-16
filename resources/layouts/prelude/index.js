@@ -378,6 +378,21 @@ function deliver(event) {
             dispatch(win, new BentoEvent("dragend", win, { dropped: event.dropped }));
             return null;
         }
+        case "dndstart":
+        case "dndend":
+            dispatch(bento, new BentoEvent(event.type, bento));
+            return null;
+        case "dndmove": {
+            const over = event.workspace === null ? null : mustWorkspace(event.workspace);
+            dispatch(
+                bento,
+                new BentoEvent("dndmove", bento, {
+                    workspace: over,
+                    pointer: event.pointer === null ? null : { ...event.pointer },
+                }),
+            );
+            return null;
+        }
         case "swipebegin":
         case "swipeupdate":
         case "swipeend": {
@@ -444,6 +459,13 @@ function deliver(event) {
                     text: event.text,
                     modifiers: heldModifiers(event.modifiers),
                     repeat: event.repeat,
+                    action:
+                        event.action === null || event.action === undefined
+                            ? null
+                            : Object.freeze({
+                                  name: event.action.name,
+                                  args: Object.freeze(actionArgs(event.action.name, event.action.args)),
+                              }),
                 }),
             );
             return { prevented: e.defaultPrevented };

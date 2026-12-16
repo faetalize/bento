@@ -159,7 +159,7 @@ bento migrate-from-niri
 It reads `~/.config/niri/config.kdl`, or the path you give it, and writes `~/.config/bento/config.kdl` and `engines/niri.kdl`, with `tiling { layout "niri" }` set.
 Files that already exist are kept next to the new ones, with `.before-migration` added to their names.
 Everything else in your config stays as you wrote it, comments included.
-The `layout {}` of an `output` or a `workspace` moves too, to an `output` or `workspace` block of the engine's file, and so do gradients and a window rule's `tab-indicator`.
+The `layout {}` of an `output` or a `workspace` moves too, to an `output` or `workspace` block of the engine's file, and so do gradients and a window rule's `tab-indicator`, niri's window switcher, `recent-windows`, and `gestures { dnd-edge-view-scroll }`.
 A window rule's `default-column-width` and `default-window-height` also set the size a window opens at when it opens floating, as they did in niri, so they stay in the main config as that rule's `default-floating-size`.
 What can't be converted is dropped and listed when it finishes: window rules with `is-active-in-column` (no engine has it), binds to actions bento doesn't have, and floating sizes bigger than the working area.
 It doesn't follow `include`s, so move those by hand.
@@ -831,12 +831,13 @@ The full API, with every event an engine can handle, is in [`bento-layout.d.ts`]
 In short:
 
 - **Objects** are what the engine reads and changes: monitors, their workspaces, windows, each workspace's camera, and groups. Properties are read-only, and every change is a method call that says whether it worked, like `win.place(rect)`, `win.focus()`, `win.moveTo(workspace)` or `workspace.camera.move({ x })`.
-- **Events** tell the engine what happened, on the object they concern: `windowadd` on `bento`, `remove` or `moderequest` on a window, `change` on a monitor or workspace, swipes over a workspace, drags of a window, which stays the engine's and is placed by it as it goes, resizes and double clicks on a window's edges, and `action` when a bind runs one of the engine's actions.
+- **Events** tell the engine what happened, on the object they concern: `windowadd` on `bento`, `remove` or `moderequest` on a window, `change` on a monitor or workspace, swipes over a workspace, drags of a window, which stays the engine's and is placed by it as it goes, what an app drags, like a file, with `dndstart`, `dndmove` and `dndend` on `bento`, for scrolling the view under it, resizes and double clicks on a window's edges, and `action` when a bind runs one of the engine's actions.
 - **Groups** are bento's own: a set of windows that engines can address together, and which one is active. Its windows stay ordinary windows. Any engine can use them, `bento.createGroup` makes one, and native group binds work under every engine. How a group looks is the engine's.
 - **Search** is bento's own: `bento.search(scope)` starts it, and the engine gets a `Search` with the query, the matching windows best first, and the field to place in a tree, and hears `change` and `end`.
 - **Nodes** are what the engine draws: boxes, text and images in a tree for each workspace, which also holds the windows. Tab bars, hints and drop targets are nodes. bento renders the tree and runs the transitions the engine describes, so no engine code runs per frame.
 - **State** can be exposed with `bento.exposeState`, so that the shell, bento Settings and scripts can read it through bento's socket, and `unload` can keep state for the next instance of the engine when it reloads.
-- **Timers and the keyboard**: `bento.setTimeout` calls back after a delay, between events, and ends with the engine. `bento.grabKeyboard()` takes the keyboard for a short interaction the person started, like picking a window by the letter it shows: keys come as `keydown` and `keyup` with their name, the text they type and the modifiers held, and apps get none until `releaseKeyboard()`, Escape (unless the engine prevents it), a click outside what the engine draws, the lock screen or keyboard focus moving elsewhere ends it, which `keyboardrelease` says. Outside a grab, an engine only hears `modifierschange`.
+- **Timers and the keyboard**: `bento.setTimeout` calls back after a delay, between events, and ends with the engine. `bento.grabKeyboard()` takes the keyboard for a short interaction the person started, like picking a window by the letter it shows: keys come as `keydown` and `keyup` with their name, the text they type and the modifiers held, and apps get none until `releaseKeyboard()`, Escape (unless the engine prevents it), a click outside what the engine draws, the lock screen or keyboard focus moving elsewhere ends it, which `keyboardrelease` says. A `keydown` also says which of the engine's actions its key runs as a bind, so that what an action opened, like a window switcher, goes on with the same keys. Outside a grab, an engine only hears `modifierschange`.
+- **Screen readers** hear what the engine draws through `bento.announce(text)`, like the window a switcher selects.
 - **Queries** ask the engine without changing anything, like `newwindowsize`, what size a new window should start at.
 
 bento animates everything an engine changes, so engines only say where things go.
@@ -957,6 +958,8 @@ Where the grid ends, actions go on to the monitor or workspace beside it:
 
 Focus goes along with what moves.
 bento's own `move-window-to-workspace` actions move one window and leave its group.
+
+Alt+Tab is the engine's too, with the same window switcher, actions and settings as [the niri engine](#the-niri-engine).
 The moves are on `Mod+Ctrl+Shift` by default, which bento's own binds leave free.
 
 ## The niri engine
@@ -986,6 +989,8 @@ It differs in these ways:
   Stacked columns stay the engine's own.
 - **Gestures and edges.**
   Swiping sideways scrolls the view and snaps to a column with the swipe's speed, and double-clicking the left or right edge of a window toggles its column's full width, and the top or bottom edge the window's full height.
+- **Alt+Tab is the engine's.**
+  Its window switcher, `switch-windows` on Alt+Tab and Mod+Tab and `switch-app-windows` on the key above Tab, each with Shift going back, works like niri's, and its `switcher-open-delay` and `switcher-preview-height` are on Multitasking in bento Settings, with `scroll-when-dragging`, which scrolls the view while an app drags something near its edge.
 - **Switching engines starts from where the windows are.**
   The engine keeps its columns when bento reloads it, but when you switch to it from another engine, it builds columns from the windows' positions.
 - **Its state is readable.**

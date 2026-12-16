@@ -651,6 +651,8 @@ fn update_banner(ui: &Ui) {
         "Couldn't save the last change"
     } else if status.config_error.is_some() {
         "The config has an error"
+    } else if !ui.ctx.store.config().deprecated.is_empty() {
+        "The config has settings bento no longer reads"
     } else {
         ""
     };
@@ -661,6 +663,10 @@ fn update_banner(ui: &Ui) {
 
 fn banner_action(ui: &Ui, banner: &adw::Banner) {
     let status = ui.ctx.store.status();
+    if status.write_error.is_none() && status.config_error.is_none() {
+        deprecated_dialog(ui, banner);
+        return;
+    }
     // A change that couldn't be saved says so; the config file's own error is in the file.
     let saving = status.write_error.is_some();
     let details = status
@@ -691,6 +697,36 @@ fn banner_action(ui: &Ui, banner: &adw::Banner) {
     if !saving {
         dialog.add_response("open", "Open config.kdl");
     }
+    dialog.add_response("close", "Close");
+    dialog.set_default_response(Some("close"));
+    let path = ui.ctx.store.config_path().to_owned();
+    dialog.connect_response(Some("open"), move |dialog, _| {
+        page::open_file(dialog, &path)
+    });
+    dialog.present(Some(banner));
+}
+
+/// Lists the settings the config has that bento no longer reads, each with where it is now. bento
+/// leaves them alone, and so does the app: they're for the person to take out.
+fn deprecated_dialog(ui: &Ui, banner: &adw::Banner) {
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    for deprecated in &ui.ctx.store.config().deprecated {
+        let row = adw::ActionRow::builder()
+            .use_markup(false)
+            .title(deprecated.setting())
+            .subtitle(deprecated.instead())
+            .build();
+        list.append(&row);
+    }
+    let dialog = adw::AlertDialog::builder()
+        .heading("Settings bento No Longer Reads")
+        .body("bento leaves these alone. Taking them out of the config makes this go away.")
+        .extra_child(&list)
+        .build();
+    dialog.add_response("open", "Open config.kdl");
     dialog.add_response("close", "Close");
     dialog.set_default_response(Some("close"));
     let path = ui.ctx.store.config_path().to_owned();

@@ -11,7 +11,6 @@ use smithay::input::keyboard::Keysym;
 use tracing::warn;
 
 use crate::input::ModKey;
-use crate::recent_windows::{MruDirection, MruFilter, MruScope};
 use crate::tiling::{EngineFile, ShellFile, TilingOption};
 use crate::utils::{expect_only_children, MergeWith};
 
@@ -448,26 +447,6 @@ pub enum Action {
     UnsetWindowUrgent(u64),
     #[knuffel(skip)]
     LoadConfigFile(#[knuffel(argument)] Option<String>),
-    #[knuffel(skip)]
-    MruAdvance {
-        direction: MruDirection,
-        scope: Option<MruScope>,
-        filter: Option<MruFilter>,
-    },
-    #[knuffel(skip)]
-    MruConfirm,
-    #[knuffel(skip)]
-    MruCancel,
-    #[knuffel(skip)]
-    MruCloseCurrentWindow,
-    #[knuffel(skip)]
-    MruFirst,
-    #[knuffel(skip)]
-    MruLast,
-    #[knuffel(skip)]
-    MruSetScope(MruScope),
-    #[knuffel(skip)]
-    MruCycleScope,
 
     // Doesn't look like knuffel allows gating on #[cfg(test)]...
     #[knuffel(skip)]

@@ -1435,7 +1435,16 @@ export default function create(bento) {
     bento.addEventListener("keydown", (e) => {
         if (ui === null) return;
         const steps = { Right: 1, Down: 1, Left: -1, Up: -1, ISO_Left_Tab: -1 };
-        const step = e.key === "Tab" ? (e.modifiers.shift ? -1 : 1) : steps[e.key];
+        // The switcher's own keys go on through it, whatever they're bound to.
+        const switching = { "switch-windows": 1, "switch-windows-back": -1 };
+        const step =
+            ui.kind === "switcher" && e.action?.name in switching
+                ? switching[e.action.name]
+                : e.key === "Tab"
+                  ? e.modifiers.shift
+                      ? -1
+                      : 1
+                  : steps[e.key];
         if (step !== undefined) {
             ui.select((ui.selected + step + ui.count) % ui.count);
         } else if (e.key === "Return" || e.key === "KP_Enter" || e.key === "space") {

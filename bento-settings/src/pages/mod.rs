@@ -32,6 +32,7 @@ mod system;
 mod theme;
 mod title_buttons;
 mod wallpaper;
+mod workspaces;
 
 pub use declared::{placed, search_index};
 
@@ -119,7 +120,6 @@ mod tests {
             .collect();
         // A planned setting on it, a planned page it opens, an unfinished tab, or its own say.
         for id in [
-            "multitasking",
             "binds",
             "layout",
             "displays",

@@ -919,6 +919,21 @@ impl Tree {
         }
     }
 
+    /// Whether the tree shows a copy of the window `id`.
+    pub fn has_copy_of(&self, id: u64) -> bool {
+        let mut pending = vec![self.root.as_str()];
+        while let Some(node_id) = pending.pop() {
+            let Some(node) = self.nodes.get(node_id) else {
+                continue;
+            };
+            if node.kind == NodeKind::Copy && node.copy_of == Some(id) {
+                return true;
+            }
+            pending.extend(node.children.iter().map(String::as_str));
+        }
+        false
+    }
+
     /// Ids of the windows in the tree, from the bottom to the top.
     pub fn window_order(&self) -> Vec<u64> {
         let mut windows = Vec::new();
