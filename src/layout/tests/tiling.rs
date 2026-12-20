@@ -2299,6 +2299,101 @@ fn what_the_engine_announces_is_said_once() {
     assert_eq!(layout.take_engine_announcement(), None);
 }
 
+const WRITES_SETTINGS: &str = r#"
+export const meta = {
+    api: 2,
+    name: "writes-settings",
+    floating: false,
+    actions: {
+        write: { args: [{ name: "setting", type: "string" }, { name: "value", type: "string" }] },
+    },
+    settings: {
+        remember: { type: "boolean", default: false },
+        scope: { type: "choice", choices: ["all", "workspace"], default: "all" },
+    },
+};
+export default function create(bento) {
+    bento.addEventListener("action", (e) => bento.setSetting(e.args[0], JSON.parse(e.args[1])));
+}
+"#;
+
+#[test]
+fn the_engine_writes_its_own_settings_to_its_file() {
+    use serde_json::json;
+
+    use crate::layout::tiling::engine::write_setting;
+
+    let write = |name: &str, value: &str| {
+        engine_action(
+            "write",
+            vec![
+                niri_config::TilingOption::String(name.into()),
+                niri_config::TilingOption::String(value.into()),
+            ],
+        )
+    };
+    let ops = [
+        Op::AddOutput(1),
+        write("remember", "true"),
+        write("scope", "\"workspace\""),
+    ];
+    let options = options_for_source("writes-settings", WRITES_SETTINGS);
+    let mut layout = check_ops_with_options(options, ops);
+    let writes = layout.take_engine_setting_writes();
+    assert_eq!(
+        writes,
+        [
+            (String::from("remember"), json!(true)),
+            (String::from("scope"), json!("workspace")),
+        ]
+    );
+    assert_eq!(layout.take_engine_setting_writes(), []);
+
+    let dir = std::env::temp_dir().join(format!("bento-engine-writes-{}", std::process::id()));
+    let path = dir.join("engines/mine.kdl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // What the user wrote stays as it is.
+    std::fs::write(
+        &path,
+        "// Mine.\nsettings {\n    remember false // Off.\n}\n",
+    )
+    .unwrap();
+    for (name, value) in writes {
+        write_setting(&path, &name, value).unwrap();
+    }
+    let read = || std::fs::read_to_string(&path).unwrap();
+    assert_snapshot!(read(), @r#"
+    // Mine.
+    settings {
+        remember true // Off.
+        scope "workspace"
+    }
+    "#);
+
+    // The default takes it out.
+    write_setting(&path, "scope", json!("all")).unwrap();
+    write_setting(&path, "remember", serde_json::Value::Null).unwrap();
+    assert_snapshot!(read(), @r"
+    // Mine.
+    settings {
+    }
+    ");
+
+    // What doesn't fit, or isn't declared, leaves the file as it is.
+    let before = read();
+    assert!(write_setting(&path, "scope", json!("monitor")).is_err());
+    assert!(write_setting(&path, "remember", json!("yes")).is_err());
+    assert!(write_setting(&path, "nothing", json!(1)).is_err());
+    assert_eq!(read(), before);
+
+    // So does a file with an error.
+    std::fs::write(&path, "settings {\n").unwrap();
+    assert!(write_setting(&path, "remember", json!(true)).is_err());
+    assert_eq!(read(), "settings {\n");
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn the_engine_hears_what_an_app_drags_once_a_frame() {
     let ops = [Op::AddOutput(1)];

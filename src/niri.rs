@@ -1020,6 +1020,7 @@ impl State {
         #[cfg(feature = "dbus")]
         self.niri.refresh_a11y();
 
+        self.niri.write_engine_settings();
         // Last, so that it sees the timers that everything above asked for.
         self.niri.update_engine_timers();
     }
@@ -4254,6 +4255,24 @@ impl Niri {
     /// `shell.kdl` there for bento's own shells, and the one the config names for a shell file.
     pub fn shell_settings_file(&self) -> Option<std::path::PathBuf> {
         self.config.borrow().shell_settings_file.clone()
+    }
+
+    /// Writes the settings the layout engine wrote to its file, which bento then reads again, as
+    /// for an edit by hand.
+    pub fn write_engine_settings(&mut self) {
+        let writes = self.layout.take_engine_setting_writes();
+        if writes.is_empty() {
+            return;
+        }
+        let Some(path) = self.config.borrow().engine_settings_file.clone() else {
+            warn!("the layout engine wrote its settings, but it has no settings file to keep them");
+            return;
+        };
+        for (name, value) in writes {
+            if let Err(err) = crate::layout::tiling::engine::write_setting(&path, &name, value) {
+                warn!("the layout engine's setting {name:?} isn't written: {err:#}");
+            }
+        }
     }
 
     /// Whether bento's own shell holds the keyboard, which then doesn't go to the apps. It holds

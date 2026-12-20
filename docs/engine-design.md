@@ -523,7 +523,10 @@ The main config picks the engine with `tiling { layout "…" }`. A built-in engi
 file, is a step out of bento's defaults, and its file comes with that choice: the config names it
 next to the engine, `tiling { layout "~/layouts/mine.js" settings="~/.config/bento/engines/mine.kdl" }`.
 The engine's file holds its `settings {}`, its window rules and its `binds {}`; it's the user's,
-and an engine's author never writes to it.
+and an engine's author never writes to it. The running engine can write its own settings there,
+for a choice the person makes in what it draws, like which windows its switcher lists, as a
+shell module writes its own: bento writes them into the file's top-level `settings {}`, checked
+against what the engine declares, and reads the file again as after an edit by hand.
 
 Config files never use `layout-action`: the engine's file names its actions directly, and the
 main config can't bind them at all. `layout-action "name" args...` is only for running an action

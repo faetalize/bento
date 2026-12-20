@@ -151,6 +151,69 @@ for (const engine of ["niri.js", "bento.js"]) {
             host.key("Escape");
         });
 
+        test("its header shows every scope and the save switch, with their keys", async () => {
+            const { host } = await setUp();
+            host.setModifiers({ alt: true });
+            host.key("Tab");
+            host.advanceTime(150);
+            const tree = host.tree(host.activeWorkspace().id);
+            const texts = tree
+                .order()
+                .map((id) => tree.node(id))
+                .filter((node) => node.kind === "text")
+                .map((node) => node.props.text);
+            for (const text of ["All windows", "A", "This workspace", "W", "This monitor", "M"]) {
+                assert.ok(texts.includes(text), text);
+            }
+            assert.ok(texts.includes("Save preference") && texts.includes("P"));
+            host.key("Escape");
+        });
+
+        test("P saves which windows it lists, which it opens on until P turns it off", async () => {
+            const { host, a, b, c } = await setUp();
+            const other = host.workspace(1).id;
+            const d = host.open({ title: "d", workspace: other, activate: false, size: { w: 800, h: 600 } });
+            host.use(d, 4);
+            host.activate(c);
+            host.setModifiers({ alt: true });
+            host.key("Tab");
+            host.key("w");
+            host.key("p");
+            assert.equal(switcher(host).savePreference, true);
+            assert.deepEqual(host.writtenSettings, [
+                ["switcher-save-preference", true],
+                ["switcher-saved-scope", "workspace"],
+            ]);
+            host.key("Escape");
+            host.setModifiers({});
+
+            // The bind lists every window, but the saved preference wins.
+            host.setModifiers({ alt: true });
+            host.key("Tab");
+            assert.equal(switcher(host).scope, "workspace");
+            assert.deepEqual(switcher(host).windows, [c, b, a]);
+            // Another scope is saved as it's picked.
+            host.key("m");
+            assert.deepEqual(host.writtenSettings.at(-1), ["switcher-saved-scope", "monitor"]);
+            host.key("Escape");
+            host.setModifiers({});
+
+            host.setModifiers({ alt: true });
+            host.key("Tab");
+            assert.equal(switcher(host).scope, "monitor");
+            host.key("p");
+            assert.equal(switcher(host).savePreference, false);
+            assert.deepEqual(host.writtenSettings.at(-1), ["switcher-save-preference", false]);
+            host.key("Escape");
+            host.setModifiers({});
+
+            host.setModifiers({ alt: true });
+            host.key("Tab");
+            assert.equal(switcher(host).scope, "all");
+            assert.deepEqual(switcher(host).windows, [c, d, b, a]);
+            host.key("Escape");
+        });
+
         test("switching to a window on another workspace shows that workspace", async () => {
             const { host } = await setUp();
             const other = host.workspace(1).id;

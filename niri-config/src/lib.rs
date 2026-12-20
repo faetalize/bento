@@ -105,6 +105,10 @@ pub struct Config {
     /// The file of the shell's settings and binds, as [`shell_settings_path_in`] finds it for the
     /// folder the config was read from. None for a config that isn't on disk.
     pub shell_settings_file: Option<PathBuf>,
+    /// The running engine's file of settings, window rules and binds, as
+    /// [`engine_config_path_in`] finds it for the folder the config was read from. None for a
+    /// config that isn't on disk, and for an engine file the config names no file for.
+    pub engine_settings_file: Option<PathBuf>,
     pub location: Location,
     pub layout: Layout,
     pub tiling: Tiling,
@@ -628,6 +632,7 @@ impl Config {
         // It isn't read from the user's folder, so it has no shell's file there.
         Self {
             shell_settings_file: None,
+            engine_settings_file: None,
             ..res.config.unwrap()
         }
     }
@@ -729,6 +734,7 @@ impl Config {
 
         // The engine's file goes last, once the main config has said which engine runs.
         let engine_path = engine_config_path_in(dir, &config.borrow().tiling);
+        let engine_file = engine_path.clone();
         if let (Ok(_), Some(read_engine), Some(engine_path)) = (&part, read_engine, engine_path) {
             // Watched even while it doesn't exist, so creating it applies it.
             includes.push(engine_path.clone());
@@ -763,6 +769,7 @@ impl Config {
         let config = part.map(|_| {
             let mut config = config.take();
             config.shell_settings_file = shell_settings_path_in(dir, config.shell.as_ref());
+            config.engine_settings_file = engine_file;
             config
         });
         ConfigParseResult { config, includes }
@@ -773,13 +780,20 @@ impl Config {
         let config = Self::parse_inner(Path::new("config.kdl"), Path::new(""), text, None).config;
         config.map(|config| Self {
             shell_settings_file: None,
+            engine_settings_file: None,
             ..config
         })
     }
 
     /// Parses a config that isn't on disk, with `engine` as the running engine's file.
     pub fn parse_mem_with_engine(text: &str, engine: &str) -> Result<Self, ConfigIncludeError> {
-        Self::parse_with_engine(Path::new("config.kdl"), text, |_| Ok(engine.to_owned())).config
+        let config =
+            Self::parse_with_engine(Path::new("config.kdl"), text, |_| Ok(engine.to_owned()))
+                .config;
+        config.map(|config| Self {
+            engine_settings_file: None,
+            ..config
+        })
     }
 }
 
@@ -1951,6 +1965,7 @@ mod tests {
             ],
             shell: None,
             shell_settings_file: None,
+            engine_settings_file: None,
             location: Location {
                 name: None,
                 latitude: None,

@@ -365,6 +365,23 @@ export const meta = {
             default: 240,
             description: "How tall the window switcher's previews are at most, in pixels. Many windows make them smaller.",
         },
+        "switcher-save-preference": {
+            type: "boolean",
+            page: "multitasking",
+            group: "Window Switcher",
+            default: false,
+            description:
+                "The window switcher lists the windows it listed last, whatever its bind says. P in the switcher turns it on or off.",
+        },
+        "switcher-saved-scope": {
+            type: "choice",
+            page: "multitasking",
+            group: "Window Switcher",
+            choices: SWITCH_SCOPES,
+            default: "all",
+            description:
+                "Which windows the window switcher lists while it saves its preference: every one, the focused workspace's, or the focused monitor's.",
+        },
         "scroll-when-dragging": {
             type: "boolean",
             page: "multitasking",
@@ -5118,7 +5135,10 @@ function createSpace(bento, ws) {
 // While it shows, it has the keyboard: Tab and the arrows move the selection, Home and End go to
 // the first and last, Return or Space switches, Escape closes it, Delete closes the selected
 // window, and A, W and M (or O) list every window, the workspace's or the monitor's, S going
-// through them in turn. A screen reader hears the selected window's title.
+// through them in turn. Its header shows those choices as buttons with their keys, the one listed
+// highlighted, and the "Save preference" switch, which P turns on or off: while it's on, the
+// switcher opens on what it listed last, kept in the engine's settings, rather than on what its
+// bind says. A screen reader hears the selected window's title.
 //
 // It's drawn on the focused monitor's active workspace, in canvas coordinates fixed to the camera,
 // which this engine never zooms. bento's floating windows are above every workspace's drawing,
@@ -5134,21 +5154,47 @@ const SWITCH_ACTIONS = {
 
 /** What the switcher says it lists, by scope. */
 const SWITCH_SCOPE_NAMES = { all: "All windows", workspace: "This workspace", monitor: "This monitor" };
+/** The key that lists each scope, as its button shows it. */
+const SWITCH_SCOPE_KEYS = { all: "A", workspace: "W", monitor: "M" };
 
-// The switcher's looks.
-const SWITCHER_BACKDROP = "#00000099";
-const SWITCHER_HIGHLIGHT = "#ffffff26";
-const SWITCHER_HIGHLIGHT_EDGE = "#ffffff66";
+// The switcher's looks: a panel over the dimmed view, its header above the cards.
+const SWITCHER_BACKDROP = "#00000066";
+const SWITCHER_PANEL = "#242424f2";
+const SWITCHER_PANEL_EDGE = "#ffffff14";
+const SWITCHER_CARD = "#ffffff0a";
+const SWITCHER_HIGHLIGHT = "#ffffff1f";
+const SWITCHER_HIGHLIGHT_EDGE = "#ffffff59";
+const SWITCHER_SEGMENTS = "#ffffff0f";
+const SWITCHER_SEGMENT_ON = "#ffffff24";
 const SWITCHER_TEXT = "#ffffffe6";
 const SWITCHER_DIM_TEXT = "#ffffff99";
+const SWITCHER_KEY_TEXT = "#ffffff59";
+const SWITCHER_TRACK_ON = "#ffffffd9";
+const SWITCHER_TRACK_OFF = "#ffffff26";
+const SWITCHER_KNOB_ON = "#242424";
+const SWITCHER_KNOB_OFF = "#ffffffd9";
 const SWITCHER_FONT = "sans 12";
-const SWITCHER_HEADER_FONT = "sans bold 13";
+const SWITCHER_HEADER_FONT = "sans bold 12";
+const SWITCHER_KEY_FONT = "sans 11";
+/** Inside a card, and around a segment's text. */
 const SWITCHER_PAD = 10;
-const SWITCHER_GAP = 16;
+/** Inside the panel, around the header and the cards. */
+const SWITCHER_PANEL_PAD = 16;
+const SWITCHER_GAP = 12;
 const SWITCHER_TITLE = 20;
-const SWITCHER_HEADER = 24;
-const SWITCHER_RADIUS = 12;
-const SWITCHER_THUMB_RADIUS = 8;
+const SWITCHER_HEADER = 32;
+/** How far the segments sit inside the scopes' control. */
+const SWITCHER_INSET = 3;
+/** About how wide a character of `SWITCHER_FONT` is, since text can't be measured. */
+const SWITCHER_CHAR = 7.4;
+/** The room for a key's letter, after its label. */
+const SWITCHER_KEY_W = 12;
+const SWITCHER_KEY_GAP = 6;
+const SWITCHER_TRACK = { w: 32, h: 18 };
+const SWITCHER_SAVE_LABEL = "Save preference";
+const SWITCHER_PANEL_RADIUS = 16;
+const SWITCHER_RADIUS = 10;
+const SWITCHER_THUMB_RADIUS = 6;
 /** How it fades in and out, and how the highlight moves: quick, and without overshoot. */
 const SWITCHER_MOTION = { duration: 150, curve: "ease-out-cubic" };
 
@@ -5160,8 +5206,9 @@ const SWITCHER_MOTION = { duration: 150, curve: "ease-out-cubic" };
 function createSwitcher(bento, activate) {
     /**
      * The switcher going on, or null: `{ scope, appId, held, monitor, windows, selected, timer,
-     * root, highlight, cards, titles, watched }`. `held` is the modifiers that opened it, and
-     * letting go of all of them switches; `root` is what's drawn, once it shows.
+     * root, faded, highlight, cards, titles, watched }`. `held` is the modifiers that opened it,
+     * and letting go of all of them switches; `root` is what's drawn, once it shows, and `faded`
+     * the nodes in it that fade in and out.
      */
     let open = null;
 
@@ -5169,6 +5216,31 @@ function createSwitcher(bento, activate) {
         Number.isFinite(value) ? Math.min(Math.max(value, min), max) : fallback;
     const openDelay = () => clampSetting(bento.settings["switcher-open-delay"], 0, 2000, 150);
     const previewHeight = () => clampSetting(bento.settings["switcher-preview-height"], 48, 960, 240);
+
+    /**
+     * Whether it saves which windows it lists, and the ones saved, as last written: bento writes
+     * them to the settings file after the call, and until it's read again they're kept here.
+     */
+    let written = null;
+    function preference() {
+        if (written !== null) return written;
+        const scope = bento.settings["switcher-saved-scope"];
+        return {
+            on: bento.settings["switcher-save-preference"] === true,
+            scope: SWITCH_SCOPES.includes(scope) ? scope : "all",
+        };
+    }
+    bento.addEventListener("configchange", () => {
+        written = null;
+    });
+
+    /** Saves whether it saves its preference, and with it on, that it lists `scope`. */
+    function save(on, scope) {
+        const saved = preference();
+        written = { on, scope: on ? scope : saved.scope };
+        if (on !== saved.on) bento.setSetting("switcher-save-preference", on);
+        if (on && scope !== saved.scope) bento.setSetting("switcher-saved-scope", scope);
+    }
 
     /**
      * The windows in `scope`, of the app `appId` if it's given, the most recently used first:
@@ -5205,7 +5277,8 @@ function createSwitcher(bento, activate) {
             move(step);
             return true;
         }
-        const scope = SWITCH_SCOPES.includes(args[0]) ? args[0] : "all";
+        const saved = preference();
+        const scope = saved.on ? saved.scope : SWITCH_SCOPES.includes(args[0]) ? args[0] : "all";
         const monitor = bento.focusedMonitor;
         const focused = bento.focused;
         const appId = spec.app ? (focused?.appId ?? null) : null;
@@ -5232,6 +5305,7 @@ function createSwitcher(bento, activate) {
             selected,
             timer: null,
             root: null,
+            faded: [],
             highlight: null,
             cards: [],
             titles: new Map(),
@@ -5298,8 +5372,18 @@ function createSwitcher(bento, activate) {
         open.windows = windowsIn(scope, open.appId, open.monitor);
         open.selected = Math.max(0, open.windows.indexOf(selected));
         watch();
+        if (preference().on) save(true, scope);
         redraw();
         announce(true);
+        bento.stateChanged();
+    }
+
+    /** Turns saving which windows it lists on or off, saving what it lists now if on. */
+    function togglePreference() {
+        const on = !preference().on;
+        save(on, open.scope);
+        redraw();
+        bento.announce(on ? "Save preference on" : "Save preference off");
         bento.stateChanged();
     }
 
@@ -5313,7 +5397,7 @@ function createSwitcher(bento, activate) {
         open.selected = i;
         const card = open.cards[i];
         if (open.highlight !== null && card !== undefined) {
-            open.highlight.set({ rect: grow(card.card, 3) });
+            open.highlight.set({ rect: card.card });
         }
         announce();
         bento.stateChanged();
@@ -5335,7 +5419,7 @@ function createSwitcher(bento, activate) {
         unwatch(state);
         if (state.root !== null) {
             const root = state.root;
-            root.set({ opacity: 0 });
+            for (const node of state.faded) node.set({ opacity: 0 });
             bento.setTimeout(() => root.remove(), SWITCHER_MOTION.duration);
         }
         if (release && bento.keyboardGrabbed) bento.releaseKeyboard();
@@ -5349,7 +5433,14 @@ function createSwitcher(bento, activate) {
         redraw();
     }
 
-    /** Draws what's listed, if it shows: after the open delay. */
+    /**
+     * Draws what's listed, if it shows: after the open delay.
+     *
+     * It fades in and out piece by piece: each box, text and copy has its own opacity, and what
+     * holds others, like a card that takes clicks, has none and never fades. A node that fades
+     * with what's under it is drawn offscreen as one each frame, which for something as big as
+     * the monitor costs frames at the start of the fade.
+     */
     function redraw() {
         if (open.timer !== null) return;
         const monitor = bento.monitors.includes(open.monitor) ? open.monitor : bento.focusedMonitor;
@@ -5363,14 +5454,21 @@ function createSwitcher(bento, activate) {
         // The view's top left on the canvas: the camera, which is never zoomed.
         const origin = { x: ws.camera.x, y: ws.camera.y };
         const at = (r) => ({ x: r.x + origin.x, y: r.y + origin.y, w: r.w, h: r.h });
-        const root = bento.createNode("box", {
-            rect: at({ x: 0, y: 0, ...monitor.size }),
-            opacity: 1,
-            transitions: { opacity: SWITCHER_MOTION },
-            // Only fading in when it first shows: a redraw replaces it in place.
-            ...(fresh ? { enter: { opacity: 0 } } : {}),
-        });
-        const backdrop = bento.createNode("box", {
+        const root = bento.createNode("box", { rect: at({ x: 0, y: 0, ...monitor.size }) });
+        open.faded = [];
+        /** A node that fades on its own: in, when the switcher first shows, and out with it. */
+        const piece = (kind, props) => {
+            const node = bento.createNode(kind, {
+                ...props,
+                opacity: 1,
+                transitions: { ...props.transitions, opacity: SWITCHER_MOTION },
+                // Only fading in when it first shows: a redraw replaces it in place.
+                ...(fresh ? { enter: { opacity: 0 } } : {}),
+            });
+            open.faded.push(node);
+            return node;
+        };
+        const backdrop = piece("box", {
             rect: at({ x: 0, y: 0, ...monitor.size }),
             background: SWITCHER_BACKDROP,
             interactive: true,
@@ -5378,37 +5476,43 @@ function createSwitcher(bento, activate) {
         backdrop.addEventListener("click", () => close(false));
         root.append(backdrop);
 
-        const { header, cards } = layoutCards(monitor, open.windows, previewHeight());
-        let label = SWITCH_SCOPE_NAMES[open.scope];
-        if (open.appId !== null) label += ` · ${open.appId}`;
+        const parts = headerParts();
+        const { panel, header, body, cards } = layoutCards(monitor, open.windows, previewHeight(), parts.w);
+        // Interactive, so that a click between what's on it doesn't close it as the backdrop does.
         root.append(
-            bento.createNode("text", {
-                rect: at(header),
-                text: label,
-                font: SWITCHER_HEADER_FONT,
-                color: SWITCHER_DIM_TEXT,
+            piece("box", {
+                rect: at(panel),
+                cornerRadius: SWITCHER_PANEL_RADIUS,
+                background: SWITCHER_PANEL,
+                border: { width: 1, color: SWITCHER_PANEL_EDGE },
+                interactive: true,
             }),
         );
+        drawHeader(root, monitor, at, header, parts, piece);
         if (open.windows.length === 0) {
-            const area = monitor.workingArea;
             root.append(
-                bento.createNode("text", {
-                    rect: at({ x: area.x, y: header.y + header.h, w: area.w, h: SWITCHER_HEADER * 2 }),
+                piece("text", {
+                    rect: at(body),
                     text: "No windows",
                     font: SWITCHER_FONT,
-                    color: SWITCHER_TEXT,
+                    color: SWITCHER_DIM_TEXT,
                 }),
             );
         }
 
         open.cards = cards.map((c) => ({ card: at(c.card), thumb: at(c.thumb), title: at(c.title) }));
+        // Every card shows its frame, so that a window that's dark or see-through still has one,
+        // under the highlight, which is under what the cards show.
+        for (const c of open.cards) {
+            root.append(piece("box", { rect: c.card, cornerRadius: SWITCHER_RADIUS, background: SWITCHER_CARD }));
+        }
         open.highlight = null;
         if (open.cards.length > 0) {
-            open.highlight = bento.createNode("box", {
-                rect: grow(open.cards[open.selected].card, 3),
+            open.highlight = piece("box", {
+                rect: open.cards[open.selected].card,
                 cornerRadius: SWITCHER_RADIUS,
                 background: SWITCHER_HIGHLIGHT,
-                border: { width: 2, color: SWITCHER_HIGHLIGHT_EDGE },
+                border: { width: 1, color: SWITCHER_HIGHLIGHT_EDGE },
                 transitions: { rect: SWITCHER_MOTION },
             });
             root.append(open.highlight);
@@ -5416,7 +5520,7 @@ function createSwitcher(bento, activate) {
         open.titles = new Map();
         open.windows.forEach((win, i) => {
             const c = open.cards[i];
-            const card = bento.createNode("box", { rect: c.card, cornerRadius: SWITCHER_RADIUS, interactive: true });
+            const card = bento.createNode("box", { rect: c.card, interactive: true });
             card.addEventListener("click", () => {
                 if (open === null) return;
                 open.selected = i;
@@ -5427,10 +5531,8 @@ function createSwitcher(bento, activate) {
             card.addEventListener("pointermove", () => {
                 if (open !== null) select(i);
             });
-            card.append(
-                bento.createNode("copy", { window: win, rect: c.thumb, cornerRadius: SWITCHER_THUMB_RADIUS }),
-            );
-            const title = bento.createNode("text", {
+            card.append(piece("copy", { window: win, rect: c.thumb, cornerRadius: SWITCHER_THUMB_RADIUS }));
+            const title = piece("text", {
                 rect: c.title,
                 text: titleOf(win),
                 font: SWITCHER_FONT,
@@ -5444,15 +5546,128 @@ function createSwitcher(bento, activate) {
         open.root = root;
     }
 
+    const textWidth = (text) => Math.ceil(text.length * SWITCHER_CHAR);
+
     /**
-     * Where the header and each card go, in view coordinates: cards in rows centred on the
-     * monitor's working area, as tall as `maxHeight` allows, smaller until they all fit. A card
-     * has the window's copy, as wide as its window is for its height within limits, and its title
-     * under it.
+     * The header's parts and the room each takes: the focused app's id, if it lists only that
+     * app's windows, the scopes' control with a segment for each, and the "Save preference"
+     * switch. `w` is the least the header takes, with room between the scopes and the switch.
      */
-    function layoutCards(monitor, windows, maxHeight) {
+    function headerParts() {
+        const segments = SWITCH_SCOPES.map((scope) => {
+            const label = SWITCH_SCOPE_NAMES[scope];
+            const w = SWITCHER_PAD + textWidth(label) + SWITCHER_KEY_GAP + SWITCHER_KEY_W + SWITCHER_PAD;
+            return { scope, label, w };
+        });
+        const app = open.appId === null ? 0 : textWidth(open.appId) + SWITCHER_GAP;
+        const scopes = segments.reduce((sum, s) => sum + s.w, 0) + 2 * SWITCHER_INSET;
+        const save =
+            textWidth(SWITCHER_SAVE_LABEL) + SWITCHER_KEY_GAP + SWITCHER_KEY_W + SWITCHER_GAP + SWITCHER_TRACK.w;
+        return { segments, app, scopes, save, w: app + scopes + 3 * SWITCHER_GAP + save };
+    }
+
+    /**
+     * Draws the header in `header`: on the left the app's id and a segmented control of the
+     * scopes, the one listed lit, each with its key after it; on the right the "Save preference"
+     * switch with its key. Clicking a segment or the switch does what its key does. `piece` makes
+     * what's drawn, which fades on its own.
+     */
+    function drawHeader(root, monitor, at, header, parts, piece) {
+        const round = (value) => monitor.round(value);
+        const middle = (h) => round(header.y + (header.h - h) / 2);
+        const text = (rect, value, font, color) => piece("text", { rect: at(rect), text: value, font, color });
+        /** A label, then its key: in a `h` tall row at `x`, `y`. */
+        const labelled = (x, y, h, label, key, color) => [
+            text({ x, y, w: textWidth(label), h }, label, SWITCHER_FONT, color),
+            text(
+                { x: x + textWidth(label) + SWITCHER_KEY_GAP, y, w: SWITCHER_KEY_W, h },
+                key,
+                SWITCHER_KEY_FONT,
+                SWITCHER_KEY_TEXT,
+            ),
+        ];
+        /** What takes clicks on `rect`: drawing nothing itself, so it never fades. */
+        const clickable = (rect, click) => {
+            const node = bento.createNode("box", { rect: at(rect), interactive: true });
+            node.addEventListener("click", () => {
+                if (open !== null) click();
+            });
+            return node;
+        };
+
+        let x = header.x;
+        if (open.appId !== null) {
+            const rect = { x, y: header.y, w: parts.app - SWITCHER_GAP, h: header.h };
+            root.append(text(rect, open.appId, SWITCHER_HEADER_FONT, SWITCHER_DIM_TEXT));
+            x += parts.app;
+        }
+        root.append(
+            piece("box", {
+                rect: at({ x, y: header.y, w: parts.scopes, h: header.h }),
+                cornerRadius: header.h / 2,
+                background: SWITCHER_SEGMENTS,
+            }),
+        );
+        x += SWITCHER_INSET;
+        const h = header.h - 2 * SWITCHER_INSET;
+        for (const segment of parts.segments) {
+            const current = segment.scope === open.scope;
+            const rect = { x: round(x), y: header.y + SWITCHER_INSET, w: segment.w, h };
+            if (current) {
+                root.append(piece("box", { rect: at(rect), cornerRadius: h / 2, background: SWITCHER_SEGMENT_ON }));
+            }
+            const node = clickable(rect, () => setScope(segment.scope));
+            const color = current ? SWITCHER_TEXT : SWITCHER_DIM_TEXT;
+            const key = SWITCH_SCOPE_KEYS[segment.scope];
+            for (const part of labelled(rect.x + SWITCHER_PAD, rect.y, h, segment.label, key, color)) {
+                node.append(part);
+            }
+            root.append(node);
+            x += segment.w;
+        }
+
+        // The switch, at the right end.
+        const on = preference().on;
+        const save = { x: header.x + header.w - parts.save, y: header.y, w: parts.save, h: header.h };
+        const node = clickable(save, togglePreference);
+        const color = on ? SWITCHER_TEXT : SWITCHER_DIM_TEXT;
+        for (const part of labelled(save.x, save.y, save.h, SWITCHER_SAVE_LABEL, "P", color)) {
+            node.append(part);
+        }
+        const track = {
+            x: save.x + save.w - SWITCHER_TRACK.w,
+            y: middle(SWITCHER_TRACK.h),
+            ...SWITCHER_TRACK,
+        };
+        node.append(
+            piece("box", {
+                rect: at(track),
+                cornerRadius: track.h / 2,
+                background: on ? SWITCHER_TRACK_ON : SWITCHER_TRACK_OFF,
+            }),
+        );
+        const knob = track.h - 4;
+        node.append(
+            piece("box", {
+                rect: at({ x: on ? track.x + track.w - 2 - knob : track.x + 2, y: track.y + 2, w: knob, h: knob }),
+                cornerRadius: knob / 2,
+                background: on ? SWITCHER_KNOB_ON : SWITCHER_KNOB_OFF,
+            }),
+        );
+        root.append(node);
+    }
+
+    /**
+     * Where the panel, its header, the cards' area and each card go, in view coordinates: the
+     * panel centred on the monitor's working area, at least `headerWidth` wide inside, with the
+     * cards in rows centred under the header, as tall as `maxHeight` allows, smaller until they
+     * all fit. A card has the window's copy, as wide as its window is for its height within
+     * limits, and its title under it.
+     */
+    function layoutCards(monitor, windows, maxHeight, headerWidth) {
         const view = monitor.workingArea;
         const round = (value) => monitor.round(value);
+        const pad = SWITCHER_PANEL_PAD;
         let height = Math.min(maxHeight, Math.round(view.h * 0.35));
         for (let attempt = 0; ; attempt++) {
             const widths = windows.map((win) => {
@@ -5460,7 +5675,7 @@ function createSwitcher(bento, activate) {
                 return Math.round(Math.min(Math.max((height * w) / h, height * 0.6), height * 1.8));
             });
             const cardH = SWITCHER_PAD + height + SWITCHER_PAD / 2 + SWITCHER_TITLE + SWITCHER_PAD;
-            const maxRow = view.w * 0.9;
+            const maxRow = Math.max(view.w * 0.9 - 2 * pad, headerWidth);
             const rows = [[]];
             let rowW = 0;
             widths.forEach((w, i) => {
@@ -5474,18 +5689,26 @@ function createSwitcher(bento, activate) {
             });
             const rowWidth = (row) =>
                 row.reduce((sum, i) => sum + widths[i] + 2 * SWITCHER_PAD, 0) + (row.length - 1) * SWITCHER_GAP;
-            const cardsH = windows.length === 0 ? 0 : rows.length * cardH + (rows.length - 1) * SWITCHER_GAP;
-            const totalH = SWITCHER_HEADER + SWITCHER_GAP + cardsH;
+            const cardsH =
+                windows.length === 0 ? SWITCHER_HEADER * 2 : rows.length * cardH + (rows.length - 1) * SWITCHER_GAP;
+            const totalH = pad + SWITCHER_HEADER + pad + cardsH + pad;
             if (totalH > view.h * 0.9 && attempt < 8 && height > 24) {
                 height = Math.round(height * 0.8);
                 continue;
             }
-            const top = view.y + (view.h - totalH) / 2;
-            const header = { x: view.x, y: round(top), w: view.w, h: SWITCHER_HEADER };
+            const innerW = Math.max(headerWidth, ...rows.map(rowWidth));
+            const panel = {
+                x: round(view.x + (view.w - innerW) / 2 - pad),
+                y: round(view.y + (view.h - totalH) / 2),
+                w: innerW + 2 * pad,
+                h: totalH,
+            };
+            const header = { x: panel.x + pad, y: panel.y + pad, w: innerW, h: SWITCHER_HEADER };
+            const body = { x: header.x, y: header.y + header.h + pad, w: innerW, h: cardsH };
             const cards = [];
             rows.forEach((row, r) => {
-                let x = view.x + (view.w - rowWidth(row)) / 2;
-                const y = top + SWITCHER_HEADER + SWITCHER_GAP + r * (cardH + SWITCHER_GAP);
+                let x = body.x + (innerW - rowWidth(row)) / 2;
+                const y = body.y + r * (cardH + SWITCHER_GAP);
                 for (const i of row) {
                     const w = widths[i];
                     const cx = round(x);
@@ -5503,11 +5726,9 @@ function createSwitcher(bento, activate) {
                     x += w + 2 * SWITCHER_PAD + SWITCHER_GAP;
                 }
             });
-            return { header, cards };
+            return { panel, header, body, cards };
         }
     }
-
-    const grow = (r, by) => ({ x: r.x - by, y: r.y - by, w: r.w + 2 * by, h: r.h + 2 * by });
 
     bento.addEventListener("keydown", (e) => {
         if (open === null) return;
@@ -5551,6 +5772,8 @@ function createSwitcher(bento, activate) {
                 return setScope("monitor");
             case "s":
                 return setScope(SWITCH_SCOPES[(SWITCH_SCOPES.indexOf(open.scope) + 1) % SWITCH_SCOPES.length]);
+            case "p":
+                return togglePreference();
         }
     });
 
@@ -5576,6 +5799,7 @@ function createSwitcher(bento, activate) {
             if (open === null) return null;
             return {
                 scope: open.scope,
+                savePreference: preference().on,
                 appId: open.appId,
                 windows: open.windows.map((win) => win.id),
                 selected: open.selected,
