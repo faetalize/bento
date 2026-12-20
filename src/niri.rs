@@ -269,6 +269,8 @@ pub struct Niri {
     ///
     /// This is `None` when creating `Niri` without a Wayland socket.
     pub socket_name: Option<OsString>,
+    /// Records what apps ask, so that a restart can carry them over.
+    pub recorder: Option<&'static crate::handover::recorder::Recorder>,
 
     pub start_time: Instant,
 
@@ -2995,7 +2997,14 @@ impl Niri {
             .unwrap();
 
         let socket_name = create_wayland_socket.then(|| {
-            let socket_source = ListeningSocketSource::new_auto().unwrap();
+            // A restart keeps the name, which apps started later look for.
+            let socket_source = match crate::handover::socket_name() {
+                Some(name) => ListeningSocketSource::with_name(&name).unwrap_or_else(|err| {
+                    warn!("error taking the previous Wayland socket name {name}: {err}");
+                    ListeningSocketSource::new_auto().unwrap()
+                }),
+                None => ListeningSocketSource::new_auto().unwrap(),
+            };
             let socket_name = socket_source.socket_name().to_os_string();
             event_loop
                 .insert_source(socket_source, move |client, _, state| {
@@ -3059,6 +3068,12 @@ impl Niri {
             scheduler,
             stop_signal,
             socket_name,
+            // SAFETY: the display outlives the recorder's use of it: bento's.
+            recorder: unsafe {
+                crate::handover::recorder::Recorder::install(
+                    display_handle.backend_handle().display_ptr().cast(),
+                )
+            },
             display_handle,
             is_session_instance,
             start_time: Instant::now(),
@@ -3239,13 +3254,19 @@ impl Niri {
         niri
     }
 
-    pub fn insert_client(&mut self, client: NewClient) {
+    pub fn insert_client(&mut self, client: NewClient) -> Option<Client> {
         let NewClient {
             client,
             restricted,
             credentials_unknown,
             app_id,
         } = client;
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&client);
+        let info = crate::handover::recorder::ClientInfo {
+            restricted,
+            credentials_unknown,
+            app_id: app_id.clone(),
+        };
 
         let config = self.config.borrow();
         let allowed = |app_id: &String| config.clipboard.allow_control.contains(app_id);
@@ -3259,9 +3280,20 @@ impl Niri {
             shell: None,
         });
 
-        if let Err(err) = self.display_handle.insert_client(client, data) {
-            warn!("error inserting client: {err}");
+        let client = match self.display_handle.insert_client(client, data) {
+            Ok(client) => client,
+            Err(err) => {
+                warn!("error inserting client: {err}");
+                return None;
+            }
+        };
+        if let Some(recorder) = self.recorder {
+            match recorder.client_with_fd(fd) {
+                Some(wl_client) => recorder.track(wl_client, info),
+                None => warn!("can't record a new app: libwayland doesn't know its socket"),
+            }
         }
+        Some(client)
     }
 
     #[cfg(feature = "dbus")]

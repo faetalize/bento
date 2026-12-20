@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use calloop::generic::Generic;
-use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction};
+use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use niri_config::Config;
 use smithay::output::Output;
 
@@ -16,6 +16,8 @@ pub struct Fixture {
     pub event_loop: EventLoop<'static, State>,
     pub handle: LoopHandle<'static, State>,
     pub state: State,
+    /// Where the fixture hears from the server's event loop.
+    server_source: RegistrationToken,
 }
 
 pub struct State {
@@ -33,14 +35,7 @@ impl Fixture {
         let handle = event_loop.handle();
 
         let server = Server::new(config);
-        let fd = server.event_loop.as_fd().try_clone_to_owned().unwrap();
-        let source = Generic::new(fd, Interest::READ, Mode::Level);
-        handle
-            .insert_source(source, |_, _, state: &mut State| {
-                state.server.dispatch();
-                Ok(PostAction::Continue)
-            })
-            .unwrap();
+        let server_source = Self::listen_to(&handle, &server);
 
         let state = State {
             server,
@@ -51,7 +46,42 @@ impl Fixture {
             event_loop,
             handle,
             state,
+            server_source,
         }
+    }
+
+    fn listen_to(handle: &LoopHandle<'static, State>, server: &Server) -> RegistrationToken {
+        let fd = server.event_loop.as_fd().try_clone_to_owned().unwrap();
+        let source = Generic::new(fd, Interest::READ, Mode::Level);
+        handle
+            .insert_source(source, |_, _, state: &mut State| {
+                state.server.dispatch();
+                Ok(PostAction::Continue)
+            })
+            .unwrap()
+    }
+
+    /// Restarts the server the way updating bento does: a new bento, with the default config and
+    /// `outputs`, carries on with the clients of the old one. Returns how many clients it carried
+    /// over.
+    pub fn restart_server(&mut self, outputs: &[(u8, (u16, u16))]) -> usize {
+        let apps = self.state.server.state.hand_over_apps_for_test();
+        self.handle.remove(self.server_source);
+        let old = std::mem::replace(&mut self.state.server, Server::new(Config::default()));
+        drop(old);
+
+        let server = &mut self.state.server;
+        for &(n, size) in outputs {
+            server
+                .state
+                .backend
+                .headless()
+                .add_output(&mut server.state.niri, n, size);
+        }
+        let carried =
+            crate::handover::restore_apps_for_test(&mut server.event_loop, &mut server.state, apps);
+        self.server_source = Self::listen_to(&self.handle, &self.state.server);
+        carried
     }
 
     pub fn dispatch(&mut self) {

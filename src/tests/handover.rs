@@ -1,0 +1,180 @@
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+use wayland_client::protocol::wl_surface::WlSurface;
+
+use super::client::{ClientId, KeyboardEvent, LayerConfigureProps};
+use super::*;
+
+/// Titles of the windows in the server's layout.
+fn titles(f: &mut Fixture) -> Vec<String> {
+    let mut titles: Vec<String> = f
+        .niri()
+        .layout
+        .windows()
+        .filter_map(|(_, mapped)| {
+            crate::utils::with_toplevel_role(mapped.toplevel(), |role| role.title.clone())
+        })
+        .collect();
+    titles.sort();
+    titles
+}
+
+/// Opens a window titled `title` and shows it.
+fn open_window(f: &mut Fixture, id: ClientId, title: &str) -> WlSurface {
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.set_title(title);
+    window.commit();
+    f.roundtrip(id);
+    let window = f.client(id).window(&surface);
+    window.attach_new_buffer();
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+    surface
+}
+
+#[test]
+fn an_app_carries_on_in_a_new_bento() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let surface = open_window(&mut f, id, "carried");
+    assert_eq!(titles(&mut f), ["carried"]);
+
+    assert_eq!(f.restart_server(&[(1, (1920, 1080))]), 1);
+
+    // The app is still connected, without a protocol error, and its window is in the new bento.
+    f.double_roundtrip(id);
+    assert_eq!(titles(&mut f), ["carried"]);
+
+    // It goes on as usual: a new configure, acknowledged, and a new buffer.
+    let window = f.client(id).window(&surface);
+    window.set_title("still here");
+    window.attach_new_buffer();
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+    assert_eq!(titles(&mut f), ["still here"]);
+}
+
+#[test]
+fn an_app_carries_on_through_two_restarts() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    open_window(&mut f, id, "twice");
+
+    assert_eq!(f.restart_server(&[(1, (1920, 1080))]), 1);
+    f.double_roundtrip(id);
+    assert_eq!(f.restart_server(&[(1, (1920, 1080))]), 1);
+    f.double_roundtrip(id);
+    assert_eq!(titles(&mut f), ["twice"]);
+}
+
+/// The app's keyboard focus changes since it last looked.
+fn focus_changes(f: &mut Fixture, id: ClientId, surface: &WlSurface) -> Vec<&'static str> {
+    f.client(id)
+        .state
+        .recent_keyboard_events(surface)
+        .filter_map(|e| match e {
+            KeyboardEvent::Enter { .. } => Some("enter"),
+            KeyboardEvent::Leave => Some("leave"),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_focused_window_gets_the_keyboard_back() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let surface = open_window(&mut f, id, "focused");
+    assert_eq!(focus_changes(&mut f, id, &surface), ["enter"]);
+
+    f.restart_server(&[(1, (1920, 1080))]);
+    f.double_roundtrip(id);
+
+    // The old bento took the keyboard away, and the new one gave it back, which the app heard.
+    assert_eq!(focus_changes(&mut f, id, &surface), ["leave", "enter"]);
+
+    // And it can take it away again.
+    f.restart_server(&[(1, (1920, 1080))]);
+    f.double_roundtrip(id);
+    assert_eq!(focus_changes(&mut f, id, &surface), ["leave", "enter"]);
+}
+
+#[test]
+fn a_configure_from_the_old_bento_can_be_acknowledged_in_the_new_one() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let surface = open_window(&mut f, id, "late");
+
+    // bento configures the window, and the app hasn't acknowledged it when bento restarts.
+    f.client(id).window(&surface).set_fullscreen(None);
+    f.double_roundtrip(id);
+    let old = f
+        .client(id)
+        .window(&surface)
+        .configures_received
+        .last()
+        .unwrap()
+        .0;
+
+    f.restart_server(&[(1, (1920, 1080))]);
+
+    let window = f.client(id).window(&surface);
+    window.xdg_surface.ack_configure(old);
+    window.attach_new_buffer();
+    window.commit();
+    f.double_roundtrip(id);
+    assert_eq!(titles(&mut f), ["late"]);
+}
+
+#[test]
+fn a_panel_carries_on() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let layer = f.client(id).create_layer(None, Layer::Top, "panel");
+    let surface = layer.surface.clone();
+    layer.set_configure_props(LayerConfigureProps {
+        anchor: Some(Anchor::Left | Anchor::Right | Anchor::Top),
+        size: Some((0, 50)),
+        ..Default::default()
+    });
+    layer.commit();
+    f.roundtrip(id);
+    let layer = f.client(id).layer(&surface);
+    layer.attach_new_buffer();
+    layer.set_size(100, 100);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+    assert_eq!(f.niri().mapped_layer_surfaces.len(), 1);
+
+    assert_eq!(f.restart_server(&[(1, (1920, 1080))]), 1);
+    f.double_roundtrip(id);
+    assert_eq!(f.niri().mapped_layer_surfaces.len(), 1);
+
+    let layer = f.client(id).layer(&surface);
+    layer.attach_new_buffer();
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+    assert_eq!(f.niri().mapped_layer_surfaces.len(), 1);
+}
+
+#[test]
+fn several_apps_carry_on() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let first = f.add_client();
+    let second = f.add_client();
+    open_window(&mut f, first, "first");
+    open_window(&mut f, second, "second");
+    open_window(&mut f, second, "third");
+
+    assert_eq!(f.restart_server(&[(1, (1920, 1080))]), 2);
+    f.double_roundtrip(first);
+    f.double_roundtrip(second);
+    assert_eq!(titles(&mut f), ["first", "second", "third"]);
+}

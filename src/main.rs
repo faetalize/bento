@@ -275,6 +275,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .unwrap();
 
+    if let Some(recorder) = state.niri.recorder {
+        niri::handover::set_live_recorder(recorder);
+    }
+    // The apps the previous image handed over carry on here, once the monitors are there.
+    niri::handover::restore_clients(&mut event_loop, &mut state);
+
     // Set WAYLAND_DISPLAY for children.
     let socket_name = state.niri.socket_name.as_deref().unwrap();
     env::set_var("WAYLAND_DISPLAY", socket_name);
