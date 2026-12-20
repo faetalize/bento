@@ -10,12 +10,14 @@ mod blur;
 mod blur_live;
 mod blur_preview;
 mod chord_line;
+mod clipboard;
 mod control_center;
 mod declared;
 mod displays;
 mod engine;
 mod environment;
 mod input;
+mod installed_apps;
 mod layout;
 mod layouts;
 mod location;
@@ -78,7 +80,8 @@ pub fn sections() -> Vec<Section> {
     ]
 }
 
-/// What apps get from bento: what starts at login, and whether X11 apps run.
+/// What apps get from bento: what starts at login, what reaches the clipboard, and whether X11
+/// apps run.
 fn apps() -> Category {
     Category::settings("apps", "Apps")
         .icon("ph-squares-four-symbolic")
@@ -87,11 +90,22 @@ fn apps() -> Category {
             Group::untitled()
                 .setting(Setting::page("Startup Apps", "startup"))
                 .setting(
+                    Setting::page("Clipboard Access", "clipboard-access").keywords(&[
+                        "clipboard",
+                        "copy",
+                        "paste",
+                        "flatpak",
+                        "sandbox",
+                        "password manager",
+                    ]),
+                )
+                .setting(
                     Setting::planned("X11 Apps", "xwayland-satellite")
                         .keywords(&["xwayland", "x11", "legacy"]),
                 ),
         )
         .subpage(startup::category())
+        .subpage(clipboard::category())
 }
 
 /// One page with a tab for each, like GNOME's. Each tab keeps its own id, which settings name.

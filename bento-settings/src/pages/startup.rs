@@ -17,6 +17,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gio, glib};
 
+use super::installed_apps::{
+    app_of, app_with_id, installed_apps, without_field_codes, App, Command,
+};
 use crate::kdl::{Document, Value};
 use crate::model::Category;
 use crate::page::{self, PageContext};
@@ -68,66 +71,12 @@ impl Kind {
     }
 }
 
-/// What starts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Command {
-    /// A program and its arguments, run as they are.
-    Words(Vec<String>),
-    /// A line for `sh`.
-    Line(String),
-}
-
 impl Command {
-    /// A command line read as a person types it: words, unless it needs a shell for pipes,
-    /// variables, `~` and the like, or doesn't split into words.
-    fn from_text(text: &str) -> Option<Self> {
-        let text = text.trim();
-        if text.is_empty() {
-            return None;
-        }
-        let first = text.split_whitespace().next().unwrap_or_default();
-        // `FOO=bar program` sets a variable, which only a shell does.
-        let needs_shell =
-            text.contains(|c| "|&;<>()$`*?~{}[]\n".contains(c)) || first.contains('=');
-        if needs_shell {
-            return Some(Command::Line(text.to_owned()));
-        }
-        match glib::shell_parse_argv(text) {
-            Ok(words) => Some(Command::Words(
-                words
-                    .into_iter()
-                    .map(|w| w.to_string_lossy().into_owned())
-                    .collect(),
-            )),
-            Err(_) => Some(Command::Line(text.to_owned())),
-        }
-    }
-
     /// The Bento kind that runs it.
     fn bento_kind(&self) -> Kind {
         match self {
             Command::Words(_) => Kind::Bento,
             Command::Line(_) => Kind::BentoShell,
-        }
-    }
-
-    /// As a person reads it, quoting words that need it.
-    fn text(&self) -> String {
-        match self {
-            Command::Words(words) => words
-                .iter()
-                .map(|word| {
-                    if !word.is_empty()
-                        && !word.contains(|c: char| c.is_whitespace() || "'\"\\".contains(c))
-                    {
-                        word.clone()
-                    } else {
-                        format!("'{}'", word.replace('\'', r"'\''"))
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
-            Command::Line(line) => line.clone(),
         }
     }
 
@@ -214,75 +163,6 @@ fn read_pasted(text: &str) -> Option<Pasted> {
         kind: None,
         from: None,
     })
-}
-
-/// A command line from a `.desktop` file with its field codes, like `%U`, taken out.
-fn without_field_codes(exec: &str) -> String {
-    let words: Vec<String> = exec
-        .split_whitespace()
-        .filter(|word| !(word.len() == 2 && word.starts_with('%') && word != &"%%"))
-        .map(|word| word.replace("%%", "%"))
-        .collect();
-    words.join(" ")
-}
-
-/// An installed app.
-#[derive(Clone)]
-struct App {
-    name: String,
-    icon: Option<gio::Icon>,
-    /// The program it runs, by its file name.
-    program: Option<String>,
-    command: Option<Command>,
-    /// Its `.desktop` file's name, like `firefox.desktop`.
-    id: Option<String>,
-}
-
-fn installed_apps() -> Vec<App> {
-    let mut apps: Vec<App> = gio::AppInfo::all()
-        .into_iter()
-        .filter(|app| app.should_show())
-        .map(|app| App {
-            name: app.display_name().to_string(),
-            icon: app.icon(),
-            program: app
-                .executable()
-                .and_then(|path| path.file_name().map(|n| n.to_string_lossy().into_owned())),
-            command: app
-                .commandline()
-                .and_then(|line| Command::from_text(&without_field_codes(&line.to_string_lossy()))),
-            id: app.id().map(|id| id.to_string()),
-        })
-        .collect();
-    apps.sort_by_key(|app| app.name.to_lowercase());
-    apps
-}
-
-/// The installed app a command starts: the one with that command, or the Flatpak it runs, or
-/// the one whose program it is.
-fn app_of<'a>(apps: &'a [App], command: &Command) -> Option<&'a App> {
-    let Command::Words(words) = command else {
-        return None;
-    };
-    if let Some(app) = apps
-        .iter()
-        .find(|app| app.command.as_ref() == Some(command))
-    {
-        return Some(app);
-    }
-    let program = Path::new(words.first()?).file_name()?.to_string_lossy();
-    if program == "flatpak" {
-        // `flatpak run --option com.example.App`: the app is its id.
-        let mut rest = words.iter().skip_while(|word| *word != "run").skip(1);
-        let id = rest.find(|word| !word.starts_with('-'))?;
-        return app_with_id(apps, &format!("{id}.desktop"));
-    }
-    apps.iter()
-        .find(|app| app.program.as_deref() == Some(&*program))
-}
-
-fn app_with_id<'a>(apps: &'a [App], id: &str) -> Option<&'a App> {
-    apps.iter().find(|app| app.id.as_deref() == Some(id))
 }
 
 /// `.desktop` files go here.
@@ -955,67 +835,6 @@ mod tests {
             })
         );
         assert_eq!(read_pasted("   \n"), None);
-    }
-
-    #[test]
-    fn a_command_needs_a_shell_only_for_what_only_a_shell_does() {
-        assert_eq!(
-            Command::from_text("firefox 'about:blank'"),
-            Some(words(&["firefox", "about:blank"]))
-        );
-        for line in [
-            "waybar | tee log",
-            "foo && bar",
-            "echo $HOME",
-            "swaybg -i ~/bg.png",
-            "MOZ_ENABLE_WAYLAND=1 firefox",
-        ] {
-            assert_eq!(
-                Command::from_text(line),
-                Some(Command::Line(line.to_owned()))
-            );
-        }
-    }
-
-    #[test]
-    fn a_command_finds_its_app_and_a_flatpak_finds_its_own() {
-        let app = |id: &str, program: &str, command: &[&str]| App {
-            name: id.to_owned(),
-            icon: None,
-            program: Some(program.to_owned()),
-            command: Some(words(command)),
-            id: Some(format!("{id}.desktop")),
-        };
-        let apps = [
-            app(
-                "org.other.App",
-                "flatpak",
-                &["flatpak", "run", "org.other.App"],
-            ),
-            app(
-                "com.github.wwmm.easyeffects",
-                "flatpak",
-                &["flatpak", "run", "com.github.wwmm.easyeffects"],
-            ),
-            app("steam", "steam", &["/usr/bin/steam"]),
-        ];
-        let found =
-            |command: &[&str]| app_of(&apps, &words(command)).and_then(|app| app.id.clone());
-        assert_eq!(
-            found(&[
-                "flatpak",
-                "run",
-                "--command=easyeffects",
-                "com.github.wwmm.easyeffects",
-                "--service-mode"
-            ]),
-            Some(String::from("com.github.wwmm.easyeffects.desktop"))
-        );
-        assert_eq!(
-            found(&["steam", "-silent"]),
-            Some(String::from("steam.desktop"))
-        );
-        assert_eq!(found(&["flatpak", "run", "org.missing.App"]), None);
     }
 
     #[test]

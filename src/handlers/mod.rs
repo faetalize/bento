@@ -494,10 +494,16 @@ impl SecurityContextHandler for State {
             .event_loop
             .insert_source(source, move |client, _, state| {
                 trace!("inserting a new restricted client, context={context:?}");
+                // The app id is safe to trust: only unrestricted clients see security-context, so
+                // it's Flatpak that names the app, never the sandboxed app itself.
+                let app_id = (context.sandbox_engine.as_deref() == Some("org.flatpak"))
+                    .then(|| context.app_id.clone())
+                    .flatten();
                 state.niri.insert_client(NewClient {
                     client,
                     restricted: true,
                     credentials_unknown: false,
+                    app_id,
                 });
             })
             .unwrap();
