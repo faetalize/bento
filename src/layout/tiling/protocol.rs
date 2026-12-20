@@ -303,6 +303,9 @@ pub struct Output {
     /// What the layout asked a screen reader to say.
     #[serde(default)]
     pub announce: Option<String>,
+    /// The layout's own settings that it wrote, by name, in the order it wrote them.
+    #[serde(default)]
+    pub settings: Vec<(String, serde_json::Value)>,
 }
 
 /// What the layout says about focus following the pointer.

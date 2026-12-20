@@ -305,6 +305,8 @@ pub struct Host {
     modifiers_told: [bool; 4],
     /// What the layout asked a screen reader to say, until the accessibility code takes it.
     announcement: Option<String>,
+    /// The layout's settings that it wrote, until bento writes them to its file.
+    setting_writes: Vec<(String, serde_json::Value)>,
 }
 
 impl Host {
@@ -975,6 +977,7 @@ impl<W: LayoutElement> Layout<W> {
         if let Some(text) = out.announce {
             self.host.announcement = Some(text);
         }
+        self.host.setting_writes.extend(out.settings);
 
         for (ws_id, window) in out.focus {
             self.host.resend_workspaces.insert(ws_id);
@@ -1407,6 +1410,11 @@ impl<W: LayoutElement> Layout<W> {
     /// What the layout last asked a screen reader to say, if it hasn't been said.
     pub fn take_engine_announcement(&mut self) -> Option<String> {
         self.host.announcement.take()
+    }
+
+    /// The layout's settings that it wrote, by name, for bento to write to its file.
+    pub fn take_engine_setting_writes(&mut self) -> Vec<(String, serde_json::Value)> {
+        std::mem::take(&mut self.host.setting_writes)
     }
 
     /// Whether the layout's exposed state changed since this was last called.

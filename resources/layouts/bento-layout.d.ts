@@ -607,6 +607,18 @@ export interface Bento extends EventTarget<BentoEvents> {
      */
     announce(text: string): void;
 
+    /**
+     * Writes one of the engine's own settings in the user's file for it, for a choice the person
+     * made in what the engine draws, like a switcher remembering which windows it lists. It goes
+     * in the file's top-level `settings {}`, written as the file has it, like `"50%"` for a size,
+     * and a value of `null` or the default takes it out. bento writes it after the call; once the
+     * file is read again, `settings` has it and `configchange` comes, as for an edit by hand. A
+     * value that doesn't fit the setting, or a file with an error, leaves the file as it is, and
+     * bento says why in its log. An `output` or `workspace` block of the file that sets it still
+     * wins there. Throws for a setting the engine doesn't declare.
+     */
+    setSetting(name: string, value: unknown): void;
+
     log(...args: unknown[]): void;
 }
 

@@ -89,6 +89,8 @@ class Recorder {
         this.focusFollowsMouse = undefined;
         /** What the engine asked a screen reader to say, the last of the call. */
         this.announce = undefined;
+        /** Settings the engine wrote, `[name, value]`, in the order it wrote them. */
+        this.settings = [];
     }
 }
 
@@ -653,6 +655,17 @@ export class Bento extends EventTarget {
     stateChanged() {
         if (!this.#s.querying) {
             this.#s.rec.stateChanged = true;
+        }
+    }
+
+    setSetting(name, value) {
+        if (typeof name !== "string" || !Object.hasOwn(this.#s.meta.settings ?? {}, name)) {
+            throw new TypeError(`the engine declares no setting ${JSON.stringify(name)}`);
+        }
+        // bento checks the value against the setting's type as it writes it.
+        const written = copyJson(value);
+        if (!this.#s.querying) {
+            this.#s.rec.settings.push([name, written]);
         }
     }
 
@@ -1247,6 +1260,9 @@ export class Session {
         }
         if (rec.announce !== undefined) {
             out.announce = rec.announce;
+        }
+        if (rec.settings.length > 0) {
+            out.settings = rec.settings;
         }
         if (rec.timers.length > 0) {
             out.timers = rec.timers;

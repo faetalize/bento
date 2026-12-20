@@ -8,10 +8,12 @@
 //! limit, so a broken layout can't hang the compositor.
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{anyhow, Context as _};
+use niri_config::edit::{option_properties, option_values, pin_children, Document};
 use niri_config::{
     resolve_gradient, Color, EngineSettings, OutputName, Tiling, TilingLayout, TilingOption,
 };
@@ -1040,6 +1042,79 @@ pub fn ipc_settings(settings: &[SettingMeta], values: &EngineSettings) -> Vec<La
         }
     });
     settings.collect()
+}
+
+/// The main config that an engine's file is read with, to check it on its own.
+const CHECK_CONFIG: &str = "tiling {\n    layout \"bento\"\n}\n";
+
+/// Writes `value` for the running layout's setting `name` in the top-level `settings {}` of its
+/// file at `path`, as the layout asked with `setSetting`. A value of `null` or the default takes it
+/// out. A value that doesn't fit, a file with an error, or a list whose value in the file doesn't
+/// read, which reads as its default and would lose the rest, leaves the file as it is.
+pub fn write_setting(path: &Path, name: &str, value: serde_json::Value) -> anyhow::Result<()> {
+    let declared = ENGINE.with_borrow(|engine| {
+        let engine = engine.as_ref()?;
+        engine
+            .meta
+            .settings
+            .iter()
+            .find(|s| s.name == name)
+            .cloned()
+    });
+    let declared = declared.ok_or_else(|| anyhow!("the layout declares no setting {name:?}"))?;
+    let value: Option<LayoutEngineOptionValue> =
+        serde_json::from_value(value).with_context(|| format!("{name:?} isn't a setting value"))?;
+    let is_default = value.is_none() || value == declared.default;
+
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err).with_context(|| format!("error reading {}", path.display())),
+    };
+    // What the file sets for it, read the way bento reads the file.
+    let written = |text: &str| -> anyhow::Result<Option<Vec<TilingOption>>> {
+        let config = niri_config::Config::parse_mem_with_engine(CHECK_CONFIG, text)
+            .map_err(|_| anyhow!("the layout's file has an error, so it's left as it is"))?;
+        let settings = config.tiling.settings;
+        Ok(settings
+            .into_iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v))
+    };
+    let before = written(&text)?;
+    if declared.is_list() {
+        if let Some(Err(problem)) = before.as_deref().map(|values| declared.convert(values)) {
+            anyhow::bail!(
+                "the setting {name:?} in the layout's file {problem}, so it's left as it is until \
+                 that's fixed"
+            );
+        }
+    }
+
+    let mut doc = Document::parse(text.clone())?;
+    let at = ["settings", name];
+    if is_default {
+        doc.remove(&at);
+    } else if declared.r#type == ValueType::Pins {
+        doc.set_with_children(&at, Vec::new(), &pin_children(&value));
+    } else {
+        doc.set_node(&at, option_values(&value), option_properties(&value));
+    }
+    let new = String::from(doc.text());
+    if new == text {
+        return Ok(());
+    }
+    if !is_default {
+        let values = written(&new)?.unwrap_or_default();
+        if let Err(problem) = declared.convert(&values) {
+            anyhow::bail!("the layout's setting {name:?} {problem}");
+        }
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, new).with_context(|| format!("error writing {}", path.display()))
 }
 
 /// The properties that the layout's window rules set for one window, as JSON, converted by the

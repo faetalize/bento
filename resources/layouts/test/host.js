@@ -74,6 +74,8 @@ export class TestHost {
         this.focusFollowsMouse = null;
         /** What the engine asked a screen reader to say, in order. */
         this.announced = [];
+        /** The settings the engine wrote, `[name, value]`, in order. */
+        this.writtenSettings = [];
         this.outputSettings = opts.outputSettings ?? {};
         this.workspaceSettings = opts.workspaceSettings ?? {};
         this.config = {
@@ -459,6 +461,18 @@ export class TestHost {
         }
         if (out.announce !== undefined) {
             this.announced.push(out.announce);
+        }
+        // Like bento, the settings the engine writes go in its file, which is read again: the
+        // engine hears of them with what comes next.
+        for (const [name, value] of out.settings ?? []) {
+            this.writtenSettings.push([name, value]);
+            const settings = { ...this.settings };
+            if (value === null) {
+                delete settings[name];
+            } else {
+                settings[name] = value;
+            }
+            this.settings = settings;
         }
         if ((out.ops ?? []).length > 0) {
             // Like bento, tell the engine about groups again after it changed some.

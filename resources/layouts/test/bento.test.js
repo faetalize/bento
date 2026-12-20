@@ -1312,6 +1312,8 @@ describe("layout API", () => {
                 ["focus-follows-mouse", "never"],
                 ["switcher-open-delay", 150],
                 ["switcher-preview-height", 240],
+                ["switcher-save-preference", false],
+                ["switcher-saved-scope", "all"],
                 ["scroll-when-dragging", true],
             ],
         );

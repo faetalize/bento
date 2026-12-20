@@ -365,6 +365,23 @@ export const meta = {
             default: 240,
             description: "How tall the window switcher's previews are at most, in pixels. Many windows make them smaller.",
         },
+        "switcher-save-preference": {
+            type: "boolean",
+            page: "multitasking",
+            group: "Window Switcher",
+            default: false,
+            description:
+                "The window switcher lists the windows it listed last, whatever its bind says. P in the switcher turns it on or off.",
+        },
+        "switcher-saved-scope": {
+            type: "choice",
+            page: "multitasking",
+            group: "Window Switcher",
+            choices: SWITCH_SCOPES,
+            default: "all",
+            description:
+                "Which windows the window switcher lists while it saves its preference: every one, the focused workspace's, or the focused monitor's.",
+        },
         "scroll-when-dragging": {
             type: "boolean",
             page: "multitasking",
@@ -5118,7 +5135,10 @@ function createSpace(bento, ws) {
 // While it shows, it has the keyboard: Tab and the arrows move the selection, Home and End go to
 // the first and last, Return or Space switches, Escape closes it, Delete closes the selected
 // window, and A, W and M (or O) list every window, the workspace's or the monitor's, S going
-// through them in turn. A screen reader hears the selected window's title.
+// through them in turn. Its header shows those choices as buttons with their keys, the one listed
+// highlighted, and the "Save preference" switch, which P turns on or off: while it's on, the
+// switcher opens on what it listed last, kept in the engine's settings, rather than on what its
+// bind says. A screen reader hears the selected window's title.
 //
 // It's drawn on the focused monitor's active workspace, in canvas coordinates fixed to the camera,
 // which this engine never zooms. bento's floating windows are above every workspace's drawing,
@@ -5134,6 +5154,8 @@ const SWITCH_ACTIONS = {
 
 /** What the switcher says it lists, by scope. */
 const SWITCH_SCOPE_NAMES = { all: "All windows", workspace: "This workspace", monitor: "This monitor" };
+/** The key that lists each scope, as its button shows it. */
+const SWITCH_SCOPE_KEYS = { all: "A", workspace: "W", monitor: "M" };
 
 // The switcher's looks.
 const SWITCHER_BACKDROP = "#00000099";
@@ -5146,7 +5168,16 @@ const SWITCHER_HEADER_FONT = "sans bold 13";
 const SWITCHER_PAD = 10;
 const SWITCHER_GAP = 16;
 const SWITCHER_TITLE = 20;
-const SWITCHER_HEADER = 24;
+const SWITCHER_HEADER = 30;
+/** About how wide a character of `SWITCHER_FONT` is, for sizing the header's buttons. */
+const SWITCHER_CHAR = 7.6;
+const SWITCHER_KEY = 18;
+const SWITCHER_KEY_FONT = "sans bold 10";
+const SWITCHER_KEY_EDGE = "#ffffff4d";
+const SWITCHER_TRACK = { w: 28, h: 16 };
+const SWITCHER_TRACK_ON = "#ffffff99";
+const SWITCHER_TRACK_OFF = "#ffffff26";
+const SWITCHER_KNOB = "#ffffff";
 const SWITCHER_RADIUS = 12;
 const SWITCHER_THUMB_RADIUS = 8;
 /** How it fades in and out, and how the highlight moves: quick, and without overshoot. */
@@ -5169,6 +5200,31 @@ function createSwitcher(bento, activate) {
         Number.isFinite(value) ? Math.min(Math.max(value, min), max) : fallback;
     const openDelay = () => clampSetting(bento.settings["switcher-open-delay"], 0, 2000, 150);
     const previewHeight = () => clampSetting(bento.settings["switcher-preview-height"], 48, 960, 240);
+
+    /**
+     * Whether it saves which windows it lists, and the ones saved, as last written: bento writes
+     * them to the settings file after the call, and until it's read again they're kept here.
+     */
+    let written = null;
+    function preference() {
+        if (written !== null) return written;
+        const scope = bento.settings["switcher-saved-scope"];
+        return {
+            on: bento.settings["switcher-save-preference"] === true,
+            scope: SWITCH_SCOPES.includes(scope) ? scope : "all",
+        };
+    }
+    bento.addEventListener("configchange", () => {
+        written = null;
+    });
+
+    /** Saves whether it saves its preference, and with it on, that it lists `scope`. */
+    function save(on, scope) {
+        const saved = preference();
+        written = { on, scope: on ? scope : saved.scope };
+        if (on !== saved.on) bento.setSetting("switcher-save-preference", on);
+        if (on && scope !== saved.scope) bento.setSetting("switcher-saved-scope", scope);
+    }
 
     /**
      * The windows in `scope`, of the app `appId` if it's given, the most recently used first:
@@ -5205,7 +5261,8 @@ function createSwitcher(bento, activate) {
             move(step);
             return true;
         }
-        const scope = SWITCH_SCOPES.includes(args[0]) ? args[0] : "all";
+        const saved = preference();
+        const scope = saved.on ? saved.scope : SWITCH_SCOPES.includes(args[0]) ? args[0] : "all";
         const monitor = bento.focusedMonitor;
         const focused = bento.focused;
         const appId = spec.app ? (focused?.appId ?? null) : null;
@@ -5298,8 +5355,18 @@ function createSwitcher(bento, activate) {
         open.windows = windowsIn(scope, open.appId, open.monitor);
         open.selected = Math.max(0, open.windows.indexOf(selected));
         watch();
+        if (preference().on) save(true, scope);
         redraw();
         announce(true);
+        bento.stateChanged();
+    }
+
+    /** Turns saving which windows it lists on or off, saving what it lists now if on. */
+    function togglePreference() {
+        const on = !preference().on;
+        save(on, open.scope);
+        redraw();
+        bento.announce(on ? "Save preference on" : "Save preference off");
         bento.stateChanged();
     }
 
@@ -5379,16 +5446,7 @@ function createSwitcher(bento, activate) {
         root.append(backdrop);
 
         const { header, cards } = layoutCards(monitor, open.windows, previewHeight());
-        let label = SWITCH_SCOPE_NAMES[open.scope];
-        if (open.appId !== null) label += ` · ${open.appId}`;
-        root.append(
-            bento.createNode("text", {
-                rect: at(header),
-                text: label,
-                font: SWITCHER_HEADER_FONT,
-                color: SWITCHER_DIM_TEXT,
-            }),
-        );
+        drawHeader(root, monitor, at, header);
         if (open.windows.length === 0) {
             const area = monitor.workingArea;
             root.append(
@@ -5442,6 +5500,127 @@ function createSwitcher(bento, activate) {
         });
         ws.tree.append(root);
         open.root = root;
+    }
+
+    /**
+     * Draws the header in `header`: the focused app's id, if it lists only that app's windows, a
+     * button for each scope with its key, the one listed highlighted, and the "Save preference"
+     * switch with its key. Clicking a button does what its key does.
+     */
+    function drawHeader(root, monitor, at, header) {
+        const round = (value) => monitor.round(value);
+        const textWidth = (text) => Math.ceil(text.length * SWITCHER_CHAR);
+        const keyed = (label) => SWITCHER_PAD + textWidth(label) + SWITCHER_PAD / 2 + SWITCHER_KEY + SWITCHER_PAD / 2;
+        const items = [];
+        if (open.appId !== null) {
+            items.push({ w: textWidth(open.appId) + 2 * SWITCHER_PAD, draw: (r) => app(r) });
+        }
+        for (const scope of SWITCH_SCOPES) {
+            const label = SWITCH_SCOPE_NAMES[scope];
+            items.push({ w: keyed(label), draw: (r) => scopeButton(r, scope, label) });
+        }
+        const saveLabel = "Save preference";
+        items.push({
+            w: SWITCHER_PAD + SWITCHER_TRACK.w + SWITCHER_PAD / 2 + keyed(saveLabel) - SWITCHER_PAD,
+            // Set apart from the scopes, since it isn't one.
+            gap: SWITCHER_GAP * 2,
+            draw: (r) => saveSwitch(r, saveLabel),
+        });
+        const total = items.reduce((sum, item, i) => sum + item.w + (i > 0 ? (item.gap ?? SWITCHER_PAD) : 0), 0);
+        let x = header.x + (header.w - total) / 2;
+        items.forEach((item, i) => {
+            if (i > 0) x += item.gap ?? SWITCHER_PAD;
+            item.draw({ x: round(x), y: header.y, w: item.w, h: header.h });
+            x += item.w;
+        });
+
+        function app(r) {
+            root.append(
+                bento.createNode("text", {
+                    rect: at(r),
+                    text: open.appId,
+                    font: SWITCHER_HEADER_FONT,
+                    color: SWITCHER_DIM_TEXT,
+                }),
+            );
+        }
+
+        function button(r, current, click) {
+            const node = bento.createNode("box", {
+                rect: at(r),
+                cornerRadius: r.h / 2,
+                interactive: true,
+                ...(current
+                    ? { background: SWITCHER_HIGHLIGHT, border: { width: 1, color: SWITCHER_HIGHLIGHT_EDGE } }
+                    : {}),
+            });
+            node.addEventListener("click", () => {
+                if (open !== null) click();
+            });
+            root.append(node);
+            return node;
+        }
+
+        /** The label and its key at the end of `r`, from `left`. */
+        function labelled(node, r, left, label, key, bright) {
+            const keyX = r.x + r.w - SWITCHER_PAD / 2 - SWITCHER_KEY;
+            node.append(
+                bento.createNode("text", {
+                    rect: at({ x: left, y: r.y, w: keyX - SWITCHER_PAD / 2 - left, h: r.h }),
+                    text: label,
+                    font: SWITCHER_FONT,
+                    color: bright ? SWITCHER_TEXT : SWITCHER_DIM_TEXT,
+                }),
+            );
+            const cap = { x: keyX, y: round(r.y + (r.h - SWITCHER_KEY) / 2), w: SWITCHER_KEY, h: SWITCHER_KEY };
+            node.append(
+                bento.createNode("box", {
+                    rect: at(cap),
+                    cornerRadius: 4,
+                    border: { width: 1, color: SWITCHER_KEY_EDGE },
+                }),
+            );
+            node.append(
+                bento.createNode("text", {
+                    rect: at(cap),
+                    text: key,
+                    font: SWITCHER_KEY_FONT,
+                    color: SWITCHER_DIM_TEXT,
+                }),
+            );
+        }
+
+        function scopeButton(r, scope, label) {
+            const current = scope === open.scope;
+            const node = button(r, current, () => setScope(scope));
+            labelled(node, r, r.x + SWITCHER_PAD, label, SWITCH_SCOPE_KEYS[scope], current);
+        }
+
+        function saveSwitch(r, label) {
+            const on = preference().on;
+            const node = button(r, false, togglePreference);
+            const track = {
+                x: r.x + SWITCHER_PAD,
+                y: round(r.y + (r.h - SWITCHER_TRACK.h) / 2),
+                ...SWITCHER_TRACK,
+            };
+            node.append(
+                bento.createNode("box", {
+                    rect: at(track),
+                    cornerRadius: track.h / 2,
+                    background: on ? SWITCHER_TRACK_ON : SWITCHER_TRACK_OFF,
+                }),
+            );
+            const knob = track.h - 4;
+            node.append(
+                bento.createNode("box", {
+                    rect: at({ x: on ? track.x + track.w - 2 - knob : track.x + 2, y: track.y + 2, w: knob, h: knob }),
+                    cornerRadius: knob / 2,
+                    background: SWITCHER_KNOB,
+                }),
+            );
+            labelled(node, r, track.x + track.w + SWITCHER_PAD / 2, label, "P", on);
+        }
     }
 
     /**
@@ -5551,6 +5730,8 @@ function createSwitcher(bento, activate) {
                 return setScope("monitor");
             case "s":
                 return setScope(SWITCH_SCOPES[(SWITCH_SCOPES.indexOf(open.scope) + 1) % SWITCH_SCOPES.length]);
+            case "p":
+                return togglePreference();
         }
     });
 
@@ -5576,6 +5757,7 @@ function createSwitcher(bento, activate) {
             if (open === null) return null;
             return {
                 scope: open.scope,
+                savePreference: preference().on,
                 appId: open.appId,
                 windows: open.windows.map((win) => win.id),
                 selected: open.selected,

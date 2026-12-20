@@ -838,6 +838,7 @@ In short:
 - **State** can be exposed with `bento.exposeState`, so that the shell, bento Settings and scripts can read it through bento's socket, and `unload` can keep state for the next instance of the engine when it reloads.
 - **Timers and the keyboard**: `bento.setTimeout` calls back after a delay, between events, and ends with the engine. `bento.grabKeyboard()` takes the keyboard for a short interaction the person started, like picking a window by the letter it shows: keys come as `keydown` and `keyup` with their name, the text they type and the modifiers held, and apps get none until `releaseKeyboard()`, Escape (unless the engine prevents it), a click outside what the engine draws, the lock screen or keyboard focus moving elsewhere ends it, which `keyboardrelease` says. A `keydown` also says which of the engine's actions its key runs as a bind, so that what an action opened, like a window switcher, goes on with the same keys. Outside a grab, an engine only hears `modifierschange`.
 - **Screen readers** hear what the engine draws through `bento.announce(text)`, like the window a switcher selects.
+- **Its own settings** can be written with `bento.setSetting(name, value)`, for a choice the person makes in what the engine draws, like which windows its switcher lists. bento writes it in the top-level `settings {}` of the engine's file, and a value of `null` or the default takes it out; once the file is read again, the engine hears `configchange`, as after an edit by hand. A value that doesn't fit, or a file with an error, leaves the file as it is, and bento's log says why.
 - **Queries** ask the engine without changing anything, like `newwindowsize`, what size a new window should start at.
 
 bento animates everything an engine changes, so engines only say where things go.
@@ -991,6 +992,7 @@ It differs in these ways:
   Swiping sideways scrolls the view and snaps to a column with the swipe's speed, and double-clicking the left or right edge of a window toggles its column's full width, and the top or bottom edge the window's full height.
 - **Alt+Tab is the engine's.**
   Its window switcher, `switch-windows` on Alt+Tab and Mod+Tab and `switch-app-windows` on the key above Tab, each with Shift going back, works like niri's, and its `switcher-open-delay` and `switcher-preview-height` are on Multitasking in bento Settings, with `scroll-when-dragging`, which scrolls the view while an app drags something near its edge.
+  Its header shows which windows it can list, every one, the workspace's or the monitor's, as buttons with their keys, A, W and M, the one listed highlighted, and the Save preference switch, which P turns on or off: while it's on, the switcher opens on what it listed last, kept as `switcher-saved-scope` with `switcher-save-preference` in the engine's file, rather than on what its bind says.
 - **Switching engines starts from where the windows are.**
   The engine keeps its columns when bento reloads it, but when you switch to it from another engine, it builds columns from the windows' positions.
 - **Its state is readable.**
