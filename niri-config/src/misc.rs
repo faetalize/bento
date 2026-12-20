@@ -315,20 +315,28 @@ impl MergeWith<ConfigNotificationPart> for ConfigNotification {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Clipboard {
     pub disable_primary: bool,
+    /// Flatpak app ids that get the data-control protocols, which sandboxed apps don't get
+    /// otherwise. Password managers need them to copy while another window has focus.
+    pub allow_control: Vec<String>,
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq, Eq)]
 pub struct ClipboardPart {
     #[knuffel(child)]
     pub disable_primary: Option<Flag>,
+    #[knuffel(children(name = "allow-control"), unwrap(argument))]
+    pub allow_control: Vec<String>,
 }
 
 impl MergeWith<ClipboardPart> for Clipboard {
     fn merge_with(&mut self, part: &ClipboardPart) {
         merge!((self, part), disable_primary);
+
+        self.allow_control
+            .extend(part.allow_control.iter().cloned());
     }
 }
 

@@ -89,11 +89,22 @@ impl Fixture {
     }
 
     pub fn add_client(&mut self) -> ClientId {
+        self.add_client_as(false, None)
+    }
+
+    /// Adds a client the way security-context connects a sandboxed app, with the app id its
+    /// sandbox engine named.
+    pub fn add_sandboxed_client(&mut self, app_id: Option<&str>) -> ClientId {
+        self.add_client_as(true, app_id.map(String::from))
+    }
+
+    fn add_client_as(&mut self, restricted: bool, app_id: Option<String>) -> ClientId {
         let (sock1, sock2) = UnixStream::pair().unwrap();
         self.niri().insert_client(NewClient {
             client: sock1,
-            restricted: false,
+            restricted,
             credentials_unknown: false,
+            app_id,
         });
 
         let client = Client::new(sock2);
