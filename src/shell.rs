@@ -122,6 +122,7 @@ impl Shell {
             can_view_decoration_globals: false,
             primary_selection_disabled: false,
             restricted: false,
+            clipboard_control: true,
             credentials_unknown: false,
             shell: Some(self.exited.clone()),
         });

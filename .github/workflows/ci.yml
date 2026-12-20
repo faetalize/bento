@@ -131,7 +131,9 @@ jobs:
 
   # Job that runs randomized tests for a longer period of time.
   # Also runs normal slow tests.
+  # Too slow for pull requests: it runs after a merge to main, monthly, and by hand.
   randomized-tests:
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
 

@@ -1517,6 +1517,7 @@ mod tests {
 
             clipboard {
                 disable-primary
+                allow-control "me.proton.Pass"
             }
 
             hotkey-overlay {
@@ -2125,6 +2126,9 @@ mod tests {
             ),
             clipboard: Clipboard {
                 disable_primary: true,
+                allow_control: [
+                    "me.proton.Pass",
+                ],
             },
             hotkey_overlay: HotkeyOverlay {
                 skip_at_startup: true,

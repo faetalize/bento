@@ -2837,15 +2837,18 @@ impl Niri {
                     .unwrap()
                     .primary_selection_disabled
             });
+        fn client_has_clipboard_control(client: &Client) -> bool {
+            client.get_data::<ClientState>().unwrap().clipboard_control
+        }
         let wlr_data_control_state = WlrDataControlState::new::<State, _>(
             &display_handle,
             Some(&primary_selection_state),
-            client_is_unrestricted,
+            client_has_clipboard_control,
         );
         let ext_data_control_state = ExtDataControlState::new::<State, _>(
             &display_handle,
             Some(&primary_selection_state),
-            client_is_unrestricted,
+            client_has_clipboard_control,
         );
         let presentation_state =
             PresentationState::new::<State>(&display_handle, Monotonic::ID as u32);
@@ -3000,6 +3003,7 @@ impl Niri {
                         client,
                         restricted: false,
                         credentials_unknown: false,
+                        app_id: None,
                     });
                 })
                 .unwrap();
@@ -3240,14 +3244,17 @@ impl Niri {
             client,
             restricted,
             credentials_unknown,
+            app_id,
         } = client;
 
         let config = self.config.borrow();
+        let allowed = |app_id: &String| config.clipboard.allow_control.contains(app_id);
         let data = Arc::new(ClientState {
             compositor_state: Default::default(),
             can_view_decoration_globals: config.prefer_no_csd,
             primary_selection_disabled: config.clipboard.disable_primary,
             restricted,
+            clipboard_control: !restricted || app_id.as_ref().is_some_and(allowed),
             credentials_unknown,
             shell: None,
         });
@@ -8498,6 +8505,8 @@ pub struct NewClient {
     pub client: UnixStream,
     pub restricted: bool,
     pub credentials_unknown: bool,
+    /// The Flatpak app id of a client that Flatpak connected through security-context.
+    pub app_id: Option<String>,
 }
 
 pub struct ClientState {
@@ -8506,6 +8515,9 @@ pub struct ClientState {
     pub primary_selection_disabled: bool,
     /// Whether this client is denied from the restricted protocols such as security-context.
     pub restricted: bool,
+    /// Whether this client gets the data-control protocols: unrestricted clients, and Flatpak
+    /// apps in `clipboard { allow-control }`.
+    pub clipboard_control: bool,
     /// We cannot retrieve this client's socket credentials.
     pub credentials_unknown: bool,
     /// Set for the shell's private connection: told when it disconnects.
