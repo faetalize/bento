@@ -217,7 +217,7 @@ impl Niri {
         }
     }
 
-    fn stop_data_program(&mut self) {
+    pub(crate) fn stop_data_program(&mut self) {
         if let Some(mut running) = self.data_program.running.take() {
             self.event_loop.remove(running.reader);
             let _ = running.child.kill();

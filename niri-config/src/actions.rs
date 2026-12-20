@@ -26,6 +26,16 @@ pub fn native_actions() -> Vec<Declaration> {
                 "Exit without asking first.",
             )],
         ),
+        action(
+            "restart",
+            "Restart bento as another build of it, which carries on with the session, so the \
+             screen and input stay with bento. Apps don't survive it yet.",
+            vec![required(
+                "binary",
+                Type::String,
+                "The bento binary to run, by absolute path.",
+            )],
+        ),
         action("suspend", "Suspend the computer.", vec![]),
         action(
             "power-off-monitors",

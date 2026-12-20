@@ -40,6 +40,9 @@ static GLOBAL: tracy_client::ProfiledAllocator<std::alloc::System> =
     tracy_client::ProfiledAllocator::new(std::alloc::System, 100);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Before anything changes the environment, so that a restart starts the same way.
+    niri::handover::remember_startup();
+
     // Set backtrace defaults if not set.
     if env::var_os("RUST_BACKTRACE").is_none() {
         env::set_var("RUST_BACKTRACE", "1");
@@ -145,6 +148,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 handle_msg(msg, json, print_request)?;
                 return Ok(());
             }
+            Sub::HandoverVersion => {
+                println!("{}", niri::handover::VERSION);
+                return Ok(());
+            }
             Sub::Panic => cause_panic(),
             Sub::Completions { shell } => {
                 match shell {
@@ -170,6 +177,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+
+    // Carry on from the previous image, when this one was started by a restart.
+    niri::handover::receive();
+    niri::handover::install_fallback_hook();
 
     // Needs to be done before starting Tracy, so that it applies to Tracy's threads.
     niri::utils::signals::block_early().unwrap();
@@ -326,14 +337,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     watcher::setup(&mut state, &config_path, config_includes);
 
-    // Spawn commands from cli and auto-start.
-    spawn(cli.command, None);
+    // Spawn commands from cli and auto-start. A restart carries on the session, which already ran
+    // them.
+    if !niri::handover::is_resumed() {
+        spawn(cli.command, None);
 
-    for elem in spawn_at_startup {
-        spawn(elem.command, None);
-    }
-    for elem in spawn_sh_at_startup {
-        spawn_sh(elem.command, None);
+        for elem in spawn_at_startup {
+            spawn(elem.command, None);
+        }
+        for elem in spawn_sh_at_startup {
+            spawn_sh(elem.command, None);
+        }
     }
     state.niri.update_shell();
 

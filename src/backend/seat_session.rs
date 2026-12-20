@@ -12,7 +12,7 @@ use smithay::backend::session::libseat::{self, LibSeatSession, LibSeatSessionNot
 use smithay::backend::session::{AsErrno, Event as SessionEvent, Session};
 use smithay::reexports::rustix::fs::OFlags;
 
-use super::logind::{self, LogindSession, LogindSessionNotifier};
+use super::logind::{self, LogindSession, LogindSessionNotifier, SessionHandover};
 
 #[derive(Debug, Clone)]
 pub enum SeatSession {
@@ -66,6 +66,32 @@ impl SeatSession {
                     SeatSession::LibSeat(session),
                     SeatSessionNotifier::LibSeat(notifier),
                 ))
+            }
+        }
+    }
+
+    /// Carries on with a session that the previous image handed over.
+    pub fn resume(handover: SessionHandover) -> Result<(Self, SeatSessionNotifier), logind::Error> {
+        let (session, notifier) = LogindSession::resume(handover)?;
+        Ok((
+            SeatSession::Logind(session),
+            SeatSessionNotifier::Logind(notifier),
+        ))
+    }
+
+    /// bento's own logind session, the only kind that can be handed over.
+    pub fn as_logind(&self) -> Option<&LogindSession> {
+        match self {
+            SeatSession::Logind(session) => Some(session),
+            SeatSession::LibSeat(_) => None,
+        }
+    }
+
+    /// Gives back the devices the previous image handed over that this one didn't open again.
+    pub fn release_unclaimed_devices(&self) {
+        if let Some(session) = self.as_logind() {
+            if let Err(err) = session.release_unclaimed_devices() {
+                warn!("error releasing unclaimed devices: {err}");
             }
         }
     }

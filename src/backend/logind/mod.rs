@@ -54,6 +54,8 @@ pub enum Error {
     InvalidVt(i32),
     /// The notifier, which owns the session, is gone, or the session was handed over.
     SessionLost,
+    /// The session is in the middle of something, like a call, and can't be handed over.
+    Busy,
 }
 
 impl fmt::Display for Error {
@@ -65,6 +67,7 @@ impl fmt::Display for Error {
             Error::NoSession => write!(f, "not in a logind session"),
             Error::InvalidVt(vt) => write!(f, "invalid VT {vt}"),
             Error::SessionLost => write!(f, "the session is closed or was handed over"),
+            Error::Busy => write!(f, "the session is busy"),
         }
     }
 }
@@ -101,6 +104,7 @@ impl AsErrno for Error {
             Error::Bus(BusError::TimedOut) => Some(libc::ETIMEDOUT),
             Error::InvalidVt(_) => Some(libc::EINVAL),
             Error::SessionLost => None,
+            Error::Busy => Some(libc::EBUSY),
             _ => Some(libc::EIO),
         }
     }
@@ -448,9 +452,11 @@ impl LogindSession {
     /// The session stops working here: its connection now belongs to the handover, and logind
     /// knows that connection as the controller. Devices stay usable through the descriptors this
     /// image holds, which share their open files with the handed-over ones.
+    ///
+    /// It never panics, so that it can run while bento is panicking.
     pub fn hand_over(&self) -> Result<SessionHandover, Error> {
         let rc = self.inner()?;
-        let mut inner = rc.borrow_mut();
+        let mut inner = rc.try_borrow_mut().map_err(|_| Error::Busy)?;
         inner.conn()?;
 
         let mut devices = Vec::new();

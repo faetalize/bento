@@ -439,11 +439,18 @@ impl Tty {
     ) -> anyhow::Result<Self> {
         let _span = tracy_client::span!("Tty::new");
 
-        let (session, notifier) = SeatSession::new().context(
-            "Error creating a session. This might mean that you're trying to run niri on a TTY \
-             that is already busy, for example if you're running this inside tmux that had been \
-             originally started on a different TTY",
-        )?;
+        let (session, notifier) = match crate::handover::take_session() {
+            Some(handover) => SeatSession::resume(handover)
+                .context("error carrying on with the session the previous bento handed over")?,
+            None => SeatSession::new().context(
+                "Error creating a session. This might mean that you're trying to run niri on a \
+                 TTY that is already busy, for example if you're running this inside tmux that \
+                 had been originally started on a different TTY",
+            )?,
+        };
+        if let Some(session) = session.as_logind() {
+            crate::handover::set_live_session(session.clone());
+        }
         let seat_name = session.seat();
 
         let udev_backend =
@@ -535,6 +542,13 @@ impl Tty {
     }
 
     pub fn init(&mut self, niri: &mut Niri) {
+        self.init_devices(niri);
+        // Everything is open now: devices handed over by the previous bento that weren't opened
+        // again are gone.
+        self.session.release_unclaimed_devices();
+    }
+
+    fn init_devices(&mut self, niri: &mut Niri) {
         // If the session is inactive, skip initialization because we won't be able to do much with
         // the devices anyway. We'll get ActivateSession and add the devices there instead.
         //
@@ -1855,6 +1869,10 @@ impl Tty {
         } else {
             niri.send_frame_callbacks(&output);
         }
+    }
+
+    pub fn seat_session(&self) -> &SeatSession {
+        &self.session
     }
 
     pub fn seat_name(&self) -> String {

@@ -2057,6 +2057,7 @@ impl State {
                     watcher.load_config(path);
                 }
             }
+            Action::Restart(binary) => self.restart(binary),
             Action::TestAction => {
                 #[cfg(test)]
                 {
