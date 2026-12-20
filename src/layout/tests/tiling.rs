@@ -590,7 +590,10 @@ fn layout_engine_ipc_info_has_settings_and_actions() {
 
     let actions: Vec<_> = info.actions.iter().map(|a| a.name.as_str()).collect();
     assert_eq!(actions[0], "focus-left");
-    assert!(actions.ends_with(&["split-h", "split-v", "swap", "stuff"]));
+    // Wherever they are: the engine adds actions after them.
+    for action in ["split-h", "split-v", "swap", "stuff"] {
+        assert!(actions.contains(&action), "{actions:?}");
+    }
 
     let width = info.actions.iter().find(|a| a.name == "set-width").unwrap();
     assert_eq!(width.args.len(), 1);
