@@ -184,15 +184,13 @@ impl State {
             .output()
             .context("error running it")?;
         let theirs = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        // Builds from before restarting existed, and other programs, fail or print nothing.
+        let theirs = Some(theirs).filter(|v| output.status.success() && !v.is_empty());
         ensure!(
-            output.status.success() && theirs == VERSION.to_string(),
+            theirs.as_deref() == Some(VERSION.to_string().as_str()),
             "it can't take over from this build: this build hands over version {VERSION}, and it \
              takes {}",
-            if output.status.success() {
-                theirs.as_str()
-            } else {
-                "none"
-            }
+            theirs.as_deref().unwrap_or("none")
         );
         Ok(())
     }
