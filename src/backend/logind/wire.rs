@@ -504,6 +504,41 @@ impl Message {
         }
     }
 
+    /// The reply to the method call `call`.
+    pub fn method_return(call: &Message, body: Vec<Value>) -> Self {
+        Self {
+            kind: MessageKind::MethodReturn,
+            flags: NO_REPLY_EXPECTED,
+            serial: 0,
+            path: None,
+            interface: None,
+            member: None,
+            error_name: None,
+            reply_serial: Some(call.serial),
+            destination: call.sender.clone(),
+            sender: None,
+            body,
+            fds: Vec::new(),
+        }
+    }
+
+    pub fn signal(path: &str, interface: &str, member: &str, body: Vec<Value>) -> Self {
+        Self {
+            kind: MessageKind::Signal,
+            flags: NO_REPLY_EXPECTED,
+            serial: 0,
+            path: Some(path.to_owned()),
+            interface: Some(interface.to_owned()),
+            member: Some(member.to_owned()),
+            error_name: None,
+            reply_serial: None,
+            destination: None,
+            sender: None,
+            body,
+            fds: Vec::new(),
+        }
+    }
+
     pub fn is_signal(&self, interface: &str, member: &str) -> bool {
         self.kind == MessageKind::Signal
             && self.interface.as_deref() == Some(interface)

@@ -7,11 +7,11 @@
 //! which is why bento has this one.
 
 use std::collections::VecDeque;
-use std::io::{self, IoSliceMut, Read, Write};
+use std::io::{self, IoSlice, IoSliceMut, Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{env, fmt};
 
@@ -19,7 +19,8 @@ use smithay::reexports::rustix;
 use smithay::reexports::rustix::event::{poll, PollFd, PollFlags, Timespec};
 use smithay::reexports::rustix::io::Errno;
 use smithay::reexports::rustix::net::{
-    recvmsg, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
+    recvmsg, sendmsg, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
+    SendAncillaryBuffer, SendAncillaryMessage, SendFlags,
 };
 
 use super::wire::{Message, MessageKind, Value, WireError, NO_REPLY_EXPECTED};
@@ -113,8 +114,12 @@ impl Connection {
                 "no unix socket path in the bus address {address:?}"
             ))
         })?;
-        let socket = UnixStream::connect(path)?;
-        Self::authenticate(socket)
+        Self::connect(&path)
+    }
+
+    /// Connects and authenticates to the bus listening at `path`.
+    pub fn connect(path: &Path) -> Result<Self, BusError> {
+        Self::authenticate(UnixStream::connect(path)?)
     }
 
     fn authenticate(mut socket: UnixStream) -> Result<Self, BusError> {
@@ -209,14 +214,24 @@ impl Connection {
 
     /// Sends a message, giving it the next serial, which it returns.
     pub fn send(&mut self, message: &mut Message) -> Result<u32, BusError> {
-        if !message.fds.is_empty() {
-            return Err(BusError::Io(io::Error::other(
-                "sending file descriptors isn't supported",
-            )));
-        }
         message.serial = self.next_serial;
         self.next_serial = self.next_serial.checked_add(1).unwrap_or(1);
-        self.socket.write_all(&message.encode())?;
+        let bytes = message.encode();
+        let mut sent = 0;
+        if !message.fds.is_empty() {
+            // The descriptors travel with the message's first bytes.
+            let fds: Vec<BorrowedFd> = message.fds.iter().map(AsFd::as_fd).collect();
+            let mut space = vec![MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(fds.len()))];
+            let mut control = SendAncillaryBuffer::new(&mut space);
+            control.push(SendAncillaryMessage::ScmRights(&fds));
+            sent = sendmsg(
+                &self.socket,
+                &[IoSlice::new(&bytes)],
+                &mut control,
+                SendFlags::NOSIGNAL,
+            )?;
+        }
+        self.socket.write_all(&bytes[sent..])?;
         Ok(message.serial)
     }
 
@@ -328,6 +343,8 @@ impl Connection {
                 Err(err) => return Err(err.into()),
             };
             if received.bytes == 0 {
+                // Messages that arrived before the other side closed are still theirs.
+                self.take_whole_messages()?;
                 return Err(BusError::Io(io::ErrorKind::UnexpectedEof.into()));
             }
             if received.flags.contains(ReturnFlags::CTRUNC) {
@@ -419,6 +436,30 @@ mod tests {
             Some(PathBuf::from("/tmp/a b"))
         );
         assert_eq!(unix_path("unix:abstract=/tmp/x"), None);
+    }
+
+    #[test]
+    fn keeps_messages_that_arrive_before_the_close() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let mut conn = Connection::from_parts(ConnectionParts {
+            socket: ours.into(),
+            unique_name: ":1.1".to_owned(),
+            next_serial: 1,
+            unread: Vec::new(),
+            unread_fds: Vec::new(),
+        })
+        .unwrap();
+
+        let mut message = Message::signal("/", "a.b", "C", vec![]);
+        message.serial = 1;
+        (&theirs).write_all(&message.encode()).unwrap();
+        drop(theirs);
+
+        assert!(conn.read_available().is_err());
+        let message = conn
+            .pop_incoming()
+            .expect("the message sent before the close is kept");
+        assert!(message.is_signal("a.b", "C"));
     }
 
     const PARTS_VAR: &str = "BENTO_TEST_BUS_PARTS";

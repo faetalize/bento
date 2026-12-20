@@ -5,25 +5,34 @@
 //! connection is bento's own ([`bus`]), so control of the session can be carried through an exec.
 //! With libseat, the exec closes the connection, and logind then revokes every device and resets
 //! the VT to text mode before the new image can take control again.
+//!
+//! To update bento in place, the old image hands the session over ([`LogindSession::hand_over`]),
+//! its descriptors survive the exec ([`InheritedSession`]), and the new image carries on with it
+//! ([`LogindSession::resume`]) without taking control or any device again. logind never notices:
+//! the connection it knows as the session's controller stays open throughout.
 
 pub mod bus;
 pub mod wire;
 
+#[cfg(test)]
+mod tests;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::{env, fmt, io};
 
 use calloop::ping::{make_ping, Ping, PingSource};
 use calloop::{EventSource, Interest, Mode, Poll, PostAction, Readiness, Token, TokenFactory};
+use serde::{Deserialize, Serialize};
 use smithay::backend::session::{AsErrno, Event as SessionEvent, Session};
 use smithay::reexports::rustix;
 use smithay::reexports::rustix::fs::OFlags;
-use smithay::reexports::rustix::io::Errno;
+use smithay::reexports::rustix::io::{fcntl_dupfd_cloexec, fcntl_setfd, Errno, FdFlags};
 
-use self::bus::{BusError, Connection};
+use self::bus::{BusError, Connection, ConnectionParts};
 use self::wire::{Message, Value};
 
 const LOGIND: &str = "org.freedesktop.login1";
@@ -43,7 +52,7 @@ pub enum Error {
     /// bento isn't in a logind session, and its user has no graphical session either.
     NoSession,
     InvalidVt(i32),
-    /// The notifier, which owns the session, is gone.
+    /// The notifier, which owns the session, is gone, or the session was handed over.
     SessionLost,
 }
 
@@ -55,7 +64,7 @@ impl fmt::Display for Error {
             Error::UnexpectedReply(what) => write!(f, "unexpected reply from logind: {what}"),
             Error::NoSession => write!(f, "not in a logind session"),
             Error::InvalidVt(vt) => write!(f, "invalid VT {vt}"),
-            Error::SessionLost => write!(f, "the session is already closed"),
+            Error::SessionLost => write!(f, "the session is closed or was handed over"),
         }
     }
 }
@@ -97,8 +106,145 @@ impl AsErrno for Error {
     }
 }
 
+/// A device taken from logind, on its way from one image to the next.
+#[derive(Debug)]
+pub struct HandedOverDevice {
+    /// Shares its open file with the descriptor the old image used, and with it DRM master and
+    /// the framebuffers on screen.
+    pub fd: OwnedFd,
+    pub major: u32,
+    pub minor: u32,
+}
+
+/// Everything a logind session is, taken out of the image that ran it.
+#[derive(Debug)]
+pub struct SessionHandover {
+    conn: ConnectionParts,
+    session_path: String,
+    seat_path: String,
+    seat_name: String,
+    logind_name: String,
+    active: bool,
+    devices: Vec<HandedOverDevice>,
+}
+
+/// A [`SessionHandover`] whose descriptors survive an exec, under the numbers recorded here.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct InheritedSession {
+    socket: RawFd,
+    unique_name: String,
+    next_serial: u32,
+    unread: Vec<u8>,
+    unread_fds: Vec<RawFd>,
+    session_path: String,
+    seat_path: String,
+    seat_name: String,
+    logind_name: String,
+    active: bool,
+    /// Descriptor, major and minor of each device.
+    devices: Vec<(RawFd, u32, u32)>,
+}
+
+impl SessionHandover {
+    /// Lets the descriptors survive an exec, and records their numbers.
+    pub fn into_inherited(self) -> Result<InheritedSession, Error> {
+        let SessionHandover {
+            conn,
+            session_path,
+            seat_path,
+            seat_name,
+            logind_name,
+            active,
+            devices,
+        } = self;
+
+        // Clear close-on-exec on all of them before giving up ownership of any, so that a failure
+        // leaves nothing behind.
+        fcntl_setfd(&conn.socket, FdFlags::empty())?;
+        for fd in &conn.unread_fds {
+            fcntl_setfd(fd, FdFlags::empty())?;
+        }
+        for device in &devices {
+            fcntl_setfd(&device.fd, FdFlags::empty())?;
+        }
+
+        Ok(InheritedSession {
+            socket: conn.socket.into_raw_fd(),
+            unique_name: conn.unique_name,
+            next_serial: conn.next_serial,
+            unread: conn.unread,
+            unread_fds: conn
+                .unread_fds
+                .into_iter()
+                .map(IntoRawFd::into_raw_fd)
+                .collect(),
+            session_path,
+            seat_path,
+            seat_name,
+            logind_name,
+            active,
+            devices: devices
+                .into_iter()
+                .map(|d| (d.fd.into_raw_fd(), d.major, d.minor))
+                .collect(),
+        })
+    }
+}
+
+impl InheritedSession {
+    /// Takes ownership of the descriptors again, after the exec.
+    ///
+    /// # Safety
+    ///
+    /// The descriptors must be the ones [`SessionHandover::into_inherited`] recorded, inherited
+    /// by this image, and owned by nothing else in it. Call this once.
+    pub unsafe fn into_handover(self) -> Result<SessionHandover, Error> {
+        let take = |fd: RawFd| -> Result<OwnedFd, Error> {
+            // SAFETY: the caller vouches that this image owns the descriptor and nothing else
+            // does.
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            fcntl_setfd(&fd, FdFlags::CLOEXEC)?;
+            Ok(fd)
+        };
+
+        let conn = ConnectionParts {
+            socket: take(self.socket)?,
+            unique_name: self.unique_name,
+            next_serial: self.next_serial,
+            unread: self.unread,
+            unread_fds: self
+                .unread_fds
+                .into_iter()
+                .map(take)
+                .collect::<Result<_, _>>()?,
+        };
+        let devices = self
+            .devices
+            .into_iter()
+            .map(|(fd, major, minor)| {
+                Ok(HandedOverDevice {
+                    fd: take(fd)?,
+                    major,
+                    minor,
+                })
+            })
+            .collect::<Result<_, Error>>()?;
+
+        Ok(SessionHandover {
+            conn,
+            session_path: self.session_path,
+            seat_path: self.seat_path,
+            seat_name: self.seat_name,
+            logind_name: self.logind_name,
+            active: self.active,
+            devices,
+        })
+    }
+}
+
 struct Inner {
-    conn: Connection,
+    /// The connection logind knows as the session's controller. `None` once handed over.
+    conn: Option<Connection>,
     session_path: String,
     seat_path: String,
     /// logind's unique bus name, which tells its signals from anyone else's.
@@ -106,11 +252,17 @@ struct Inner {
     active: bool,
     /// The device numbers behind each descriptor taken from logind.
     devices: HashMap<RawFd, (u32, u32)>,
+    /// Devices handed over by the previous image that this one hasn't opened again yet.
+    inherited: HashMap<(u32, u32), OwnedFd>,
     /// Wakes the notifier for messages that arrived during a call, since the socket won't.
     wake: Ping,
 }
 
 impl Inner {
+    fn conn(&mut self) -> Result<&mut Connection, Error> {
+        self.conn.as_mut().ok_or(Error::SessionLost)
+    }
+
     fn call(
         &mut self,
         path: &str,
@@ -118,8 +270,9 @@ impl Inner {
         member: &str,
         body: Vec<Value>,
     ) -> Result<Message, Error> {
-        let reply = self.conn.call(LOGIND, path, interface, member, body);
-        if self.conn.has_incoming() {
+        let conn = self.conn()?;
+        let reply = conn.call(LOGIND, path, interface, member, body);
+        if conn.has_incoming() {
             self.wake.ping();
         }
         Ok(reply?)
@@ -133,12 +286,16 @@ impl Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        // A session that was handed over lives on in another image.
+        let Some(conn) = &mut self.conn else { return };
         debug!("releasing control of the logind session");
-        let path = self.session_path.clone();
-        if let Err(err) = self
-            .conn
-            .call_no_reply(LOGIND, &path, SESSION, "ReleaseControl", vec![])
-        {
+        if let Err(err) = conn.call_no_reply(
+            LOGIND,
+            &self.session_path,
+            SESSION,
+            "ReleaseControl",
+            vec![],
+        ) {
             debug!("error releasing control of the logind session: {err}");
         }
     }
@@ -163,6 +320,9 @@ impl fmt::Debug for LogindSession {
 pub struct LogindSessionNotifier {
     inner: Rc<RefCell<Inner>>,
     wake: PingSource,
+    /// The connection's socket, which stays registered after a handover until the notifier is
+    /// removed.
+    socket: RawFd,
 }
 
 impl fmt::Debug for LogindSessionNotifier {
@@ -175,10 +335,13 @@ impl fmt::Debug for LogindSessionNotifier {
 impl LogindSession {
     /// Takes control of the logind session bento runs in.
     pub fn new() -> Result<(LogindSession, LogindSessionNotifier), Error> {
+        Self::take_control(Connection::system()?)
+    }
+
+    fn take_control(mut conn: Connection) -> Result<(LogindSession, LogindSessionNotifier), Error> {
         // Everything that can fail on bento's side comes before TakeControl.
         let (wake, wake_source) = make_ping()?;
 
-        let mut conn = Connection::system()?;
         let session_path = find_session(&mut conn)?;
         let seat = property(&mut conn, &session_path, SESSION, "Seat")?;
         let Some([Value::Str(seat_name), Value::ObjectPath(seat_path)]) = seat.as_struct() else {
@@ -212,18 +375,61 @@ impl LogindSession {
         }
         info!("took control of logind session {session_path} on {seat_name}");
 
-        if conn.has_incoming() {
-            wake.ping();
-        }
-        let inner = Rc::new(RefCell::new(Inner {
-            conn,
+        let inner = Inner {
+            conn: Some(conn),
             session_path,
             seat_path,
             logind_name,
             active,
             devices: HashMap::new(),
+            inherited: HashMap::new(),
             wake,
-        }));
+        };
+        Ok(Self::assemble(inner, seat_name, wake_source))
+    }
+
+    /// Carries on with a session that another image handed over, without taking control or its
+    /// devices again: [`Session::open`] returns the handed-over descriptors.
+    ///
+    /// Signals that logind sent during the exec are waiting on the connection, and are handled
+    /// as usual, including pauses that still need confirming.
+    pub fn resume(
+        handover: SessionHandover,
+    ) -> Result<(LogindSession, LogindSessionNotifier), Error> {
+        let (wake, wake_source) = make_ping()?;
+        let conn = Connection::from_parts(handover.conn)?;
+        info!(
+            "carrying on with logind session {} on {}",
+            handover.session_path, handover.seat_name
+        );
+        let inner = Inner {
+            conn: Some(conn),
+            session_path: handover.session_path,
+            seat_path: handover.seat_path,
+            logind_name: handover.logind_name,
+            active: handover.active,
+            devices: HashMap::new(),
+            inherited: handover
+                .devices
+                .into_iter()
+                .map(|device| ((device.major, device.minor), device.fd))
+                .collect(),
+            wake,
+        };
+        Ok(Self::assemble(inner, handover.seat_name, wake_source))
+    }
+
+    fn assemble(
+        inner: Inner,
+        seat_name: String,
+        wake_source: PingSource,
+    ) -> (LogindSession, LogindSessionNotifier) {
+        let conn = inner.conn.as_ref().unwrap();
+        let socket = conn.as_fd().as_raw_fd();
+        if conn.has_incoming() {
+            inner.wake.ping();
+        }
+        let inner = Rc::new(RefCell::new(inner));
         let session = LogindSession {
             inner: Rc::downgrade(&inner),
             seat_name,
@@ -231,8 +437,71 @@ impl LogindSession {
         let notifier = LogindSessionNotifier {
             inner,
             wake: wake_source,
+            socket,
         };
-        Ok((session, notifier))
+        (session, notifier)
+    }
+
+    /// Takes the session out of this image, for another to [`resume`](Self::resume) after an
+    /// exec.
+    ///
+    /// The session stops working here: its connection now belongs to the handover, and logind
+    /// knows that connection as the controller. Devices stay usable through the descriptors this
+    /// image holds, which share their open files with the handed-over ones.
+    pub fn hand_over(&self) -> Result<SessionHandover, Error> {
+        let rc = self.inner()?;
+        let mut inner = rc.borrow_mut();
+        inner.conn()?;
+
+        let mut devices = Vec::new();
+        for (&raw, &(major, minor)) in &inner.devices {
+            // SAFETY: open() handed this descriptor out and close() hasn't taken it back, so its
+            // owner still holds it open.
+            let fd = unsafe { BorrowedFd::borrow_raw(raw) };
+            let same_device = rustix::fs::fstat(fd).is_ok_and(|stat| {
+                let rdev = stat.st_rdev;
+                (rustix::fs::major(rdev), rustix::fs::minor(rdev)) == (major, minor)
+            });
+            if !same_device {
+                warn!("not handing over device {major}:{minor}: its descriptor changed");
+                continue;
+            }
+            let fd = fcntl_dupfd_cloexec(fd, 0)?;
+            devices.push(HandedOverDevice { fd, major, minor });
+        }
+        // Devices this image inherited but never opened again pass on as they are.
+        for ((major, minor), fd) in inner.inherited.drain() {
+            devices.push(HandedOverDevice { fd, major, minor });
+        }
+
+        let conn = inner.conn.take().unwrap();
+        info!("handing over logind session {}", inner.session_path);
+        Ok(SessionHandover {
+            conn: conn.into_parts(),
+            session_path: inner.session_path.clone(),
+            seat_path: inner.seat_path.clone(),
+            seat_name: self.seat_name.clone(),
+            logind_name: inner.logind_name.clone(),
+            active: inner.active,
+            devices,
+        })
+    }
+
+    /// Gives logind back the handed-over devices that this image didn't open again, for example
+    /// because they went away during the exec. Call once the backend has opened its devices.
+    pub fn release_unclaimed_devices(&self) -> Result<(), Error> {
+        let rc = self.inner()?;
+        let mut inner = rc.borrow_mut();
+        let unclaimed: Vec<_> = inner.inherited.drain().collect();
+        for ((major, minor), fd) in unclaimed {
+            debug!("releasing unclaimed device {major}:{minor}");
+            let body = vec![Value::U32(major), Value::U32(minor)];
+            if let Err(err) = inner.call_session("ReleaseDevice", body) {
+                warn!("error releasing device {major}:{minor}: {err}");
+            }
+            drop(fd);
+        }
+        Ok(())
     }
 
     fn inner(&self) -> Result<Rc<RefCell<Inner>>, Error> {
@@ -245,17 +514,23 @@ impl Session for LogindSession {
 
     fn open(&mut self, path: &Path, _flags: OFlags) -> Result<OwnedFd, Error> {
         // logind opens the device itself, with the flags compositors want.
-        debug!("taking device {path:?}");
         let rdev = rustix::fs::stat(path)?.st_rdev;
         let (major, minor) = (rustix::fs::major(rdev), rustix::fs::minor(rdev));
 
         let rc = self.inner()?;
         let mut inner = rc.borrow_mut();
-        let body = vec![Value::U32(major), Value::U32(minor)];
-        let reply = inner.call_session("TakeDevice", body)?;
-        let fd = reply.into_fd(0).ok_or(Error::UnexpectedReply(
-            "TakeDevice didn't return a file descriptor",
-        ))?;
+        let fd = if let Some(fd) = inner.inherited.remove(&(major, minor)) {
+            // logind still counts it as taken: taking it again would fail.
+            debug!("reusing device {path:?} from the previous image");
+            fd
+        } else {
+            debug!("taking device {path:?}");
+            let body = vec![Value::U32(major), Value::U32(minor)];
+            let reply = inner.call_session("TakeDevice", body)?;
+            reply.into_fd(0).ok_or(Error::UnexpectedReply(
+                "TakeDevice didn't return a file descriptor",
+            ))?
+        };
         inner.devices.insert(fd.as_raw_fd(), (major, minor));
         Ok(fd)
     }
@@ -323,13 +598,10 @@ impl LogindSessionNotifier {
                     let mut inner = self.inner.borrow_mut();
                     let path = inner.session_path.clone();
                     let body = vec![Value::U32(*major), Value::U32(*minor)];
-                    let done = inner.conn.call_no_reply(
-                        LOGIND,
-                        &path,
-                        SESSION,
-                        "PauseDeviceComplete",
-                        body,
-                    );
+                    let done = inner.conn().and_then(|conn| {
+                        let member = "PauseDeviceComplete";
+                        Ok(conn.call_no_reply(LOGIND, &path, SESSION, member, body)?)
+                    });
                     if let Err(err) = done {
                         warn!("error confirming the pause of device {major}:{minor}: {err}");
                     }
@@ -365,7 +637,10 @@ impl LogindSessionNotifier {
             {
                 let mut inner = self.inner.borrow_mut();
                 let path = inner.session_path.clone();
-                match property(&mut inner.conn, &path, SESSION, "Active") {
+                let value = inner
+                    .conn()
+                    .and_then(|conn| property(conn, &path, SESSION, "Active"));
+                match value {
                     Ok(value) => active = value.as_bool(),
                     Err(err) => warn!("error reading whether the session is active: {err}"),
                 }
@@ -383,7 +658,7 @@ impl LogindSessionNotifier {
             return true;
         }
         // logind may have restarted under a new name.
-        match inner.conn.name_owner(LOGIND) {
+        match inner.conn().and_then(|conn| Ok(conn.name_owner(LOGIND)?)) {
             Ok(name) => inner.logind_name = name,
             Err(err) => warn!("error looking up logind on the bus: {err}"),
         }
@@ -417,6 +692,12 @@ impl LogindSessionNotifier {
             callback(SessionEvent::PauseSession, &mut ());
         }
     }
+
+    fn socket(&self) -> BorrowedFd<'_> {
+        // SAFETY: the socket is open while the connection lives here, and after a handover until
+        // the exec, which is all the time the notifier is registered for.
+        unsafe { BorrowedFd::borrow_raw(self.socket) }
+    }
 }
 
 impl EventSource for LogindSessionNotifier {
@@ -437,12 +718,22 @@ impl EventSource for LogindSessionNotifier {
         // A ping only means "messages are waiting", which the loop below handles anyway.
         let _ = self.wake.process_events(readiness, token, |(), &mut ()| {});
 
-        if let Err(err) = self.inner.borrow_mut().conn.read_available() {
+        let read = match self.inner.borrow_mut().conn.as_mut() {
+            Some(conn) => conn.read_available(),
+            // Handed over: the connection carries on elsewhere.
+            None => return Ok(PostAction::Remove),
+        };
+        if let Err(err) = read {
             error!("lost the D-Bus connection to logind: {err}");
             return Ok(PostAction::Remove);
         }
         loop {
-            let message = self.inner.borrow_mut().conn.pop_incoming();
+            let message = self
+                .inner
+                .borrow_mut()
+                .conn
+                .as_mut()
+                .and_then(Connection::pop_incoming);
             let Some(message) = message else { break };
             self.handle(message, &mut callback);
         }
@@ -451,32 +742,23 @@ impl EventSource for LogindSessionNotifier {
 
     fn register(&mut self, poll: &mut Poll, factory: &mut TokenFactory) -> calloop::Result<()> {
         self.wake.register(poll, factory)?;
-        let inner = self.inner.borrow();
-        // SAFETY: the notifier owns the connection, so the socket outlives the registration.
-        unsafe {
-            poll.register(
-                inner.conn.as_fd(),
-                Interest::READ,
-                Mode::Level,
-                factory.token(),
-            )
-        }
+        // SAFETY: the socket stays open for as long as the notifier is registered.
+        unsafe { poll.register(self.socket(), Interest::READ, Mode::Level, factory.token()) }
     }
 
     fn reregister(&mut self, poll: &mut Poll, factory: &mut TokenFactory) -> calloop::Result<()> {
         self.wake.reregister(poll, factory)?;
-        let inner = self.inner.borrow();
-        poll.reregister(
-            inner.conn.as_fd(),
-            Interest::READ,
-            Mode::Level,
-            factory.token(),
-        )
+        poll.reregister(self.socket(), Interest::READ, Mode::Level, factory.token())
     }
 
     fn unregister(&mut self, poll: &mut Poll) -> calloop::Result<()> {
         self.wake.unregister(poll)?;
-        poll.unregister(self.inner.borrow().conn.as_fd())
+        let result = poll.unregister(self.socket());
+        // After a handover, whoever owns the socket now may have closed it already.
+        if self.inner.borrow().conn.is_none() {
+            return Ok(());
+        }
+        result
     }
 }
 
@@ -533,36 +815,5 @@ fn property(
         _ => Err(Error::UnexpectedReply(
             "Properties.Get didn't return a variant",
         )),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Reads, without taking control of anything, what [`LogindSession::new`] reads.
-    #[test]
-    #[ignore = "talks to logind on the system bus"]
-    fn finds_this_session() {
-        let mut conn = Connection::system().unwrap();
-        let path = find_session(&mut conn).unwrap();
-        assert!(
-            path.starts_with("/org/freedesktop/login1/session/"),
-            "{path}"
-        );
-
-        let seat = property(&mut conn, &path, SESSION, "Seat").unwrap();
-        let Some([Value::Str(name), Value::ObjectPath(seat_path)]) = seat.as_struct() else {
-            panic!("Seat is {seat:?}");
-        };
-        assert!(
-            seat_path.starts_with("/org/freedesktop/login1/seat/"),
-            "{seat_path}"
-        );
-
-        let active = property(&mut conn, &path, SESSION, "Active").unwrap();
-        assert!(active.as_bool().is_some(), "Active is {active:?}");
-        assert!(conn.name_owner(LOGIND).unwrap().starts_with(':'));
-        eprintln!("session {path} on {name}, active: {active:?}");
     }
 }
