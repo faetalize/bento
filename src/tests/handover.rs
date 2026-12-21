@@ -325,6 +325,25 @@ fn an_empty_workspace_that_was_shown_comes_back() {
     assert_eq!(shown_workspace(&mut f), 0);
 }
 
+/// bento keeps the latest events it sends an app it carried over, to log if the app leaves soon
+/// after.
+#[test]
+fn bento_watches_an_app_it_carried_over() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    open_window(&mut f, id, "a");
+
+    assert_eq!(f.restart_server(&[(1, (1920, 1080))]), 1);
+    f.double_roundtrip(id);
+    let recorder = f.niri().recorder.unwrap();
+    let clients = recorder.clients();
+    assert_eq!(clients.len(), 1);
+    let events = recorder.watched_events(clients[0]).unwrap();
+    assert!(events.contains("wl_callback#"), "{events}");
+    assert!(events.contains(".done("), "{events}");
+}
+
 #[test]
 fn several_apps_carry_on() {
     let mut f = Fixture::new();

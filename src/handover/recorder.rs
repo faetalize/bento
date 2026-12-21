@@ -12,9 +12,10 @@
 //! replay: they're written down with their interface, for stand-ins to take their ids.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::ffi::{c_int, c_void};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::{c_char, c_int, c_void};
 use std::os::fd::{BorrowedFd, OwnedFd};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use smithay::reexports::rustix::io::fcntl_dupfd_cloexec;
@@ -28,6 +29,11 @@ use super::wire::{self, Type};
 
 /// How many requests an app sends between sweeps of its record.
 const SWEEP_EVERY: usize = 4096;
+
+/// How long after a restart bento keeps the latest events it sent an app it carried over, to log
+/// if the app leaves meanwhile, and how many.
+const WATCH_FOR: Duration = Duration::from_secs(60);
+const WATCHED_EVENTS: usize = 24;
 
 /// One life of an object id: apps reuse the ids of destroyed objects.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -139,6 +145,90 @@ pub struct ClientLog {
     /// One past the highest id the app ever gave an object: its ids for new objects are below
     /// this, or this.
     next_id: u32,
+    /// For an app just carried over, the latest events bento sent it.
+    watch: Option<Watch>,
+}
+
+/// The latest events bento sent an app it just carried over, which bento logs if the app leaves
+/// soon after: an app that can't make sense of one of them leaves, and says little about why.
+struct Watch {
+    app: String,
+    since: Instant,
+    events: VecDeque<SentEvent>,
+}
+
+/// An event, as a watch keeps it: the pointers are into protocol tables that live as long as
+/// bento, read only when the watch is logged.
+#[derive(Clone, Copy)]
+struct SentEvent {
+    object: u32,
+    interface: *const c_char,
+    message: *const wl_message,
+    /// Its first number, object and new object arguments, as numbers, and how many of them.
+    args: [u32; 4],
+    count: usize,
+}
+
+impl Watch {
+    fn note(
+        &mut self,
+        lib: &Lib,
+        resource: *mut Resource,
+        message: &wl_message,
+        args: &[wl_argument],
+    ) {
+        let mut numbers = [0; 4];
+        let mut count = 0;
+        // SAFETY: libwayland's resource, strings and arguments live through the logger call, and
+        // the signature says which field of each argument is set.
+        unsafe {
+            let signature = str_from(message.signature);
+            for (ty, arg) in wire::types(signature).zip(args) {
+                let number = match ty {
+                    Type::Object if arg.o.is_null() => 0,
+                    Type::Object => (lib.resource_get_id)(arg.o),
+                    Type::NewId => arg.n,
+                    Type::Uint => arg.u,
+                    Type::Int | Type::Fixed => arg.i as u32,
+                    _ => continue,
+                };
+                if count < numbers.len() {
+                    numbers[count] = number;
+                    count += 1;
+                }
+            }
+            if self.events.len() == WATCHED_EVENTS {
+                self.events.pop_front();
+            }
+            self.events.push_back(SentEvent {
+                object: (lib.resource_get_id)(resource),
+                interface: (lib.resource_get_class)(resource),
+                message,
+                args: numbers,
+                count,
+            });
+        }
+    }
+
+    /// The events, oldest first, one per line.
+    fn events(&self) -> String {
+        let mut lines = String::new();
+        for event in &self.events {
+            // SAFETY: protocol tables live as long as bento.
+            let (interface, name) =
+                unsafe { (str_from(event.interface), str_from((*event.message).name)) };
+            let ids: Vec<String> = event.args[..event.count]
+                .iter()
+                .map(u32::to_string)
+                .collect();
+            lines.push_str(&format!(
+                "\n  {interface}#{}.{name}({})",
+                event.object,
+                ids.join(", ")
+            ));
+        }
+        lines
+    }
 }
 
 /// What bento knows of an app from when it connected.
@@ -224,6 +314,7 @@ impl ClientLog {
             translations: HashMap::new(),
             // The display is object 1.
             next_id: 2,
+            watch: None,
         }
     }
 
@@ -843,6 +934,27 @@ impl Recorder {
         }
     }
 
+    /// Keeps the latest events bento sends `client`, an app it just carried over and calls `app`,
+    /// to log if the app leaves soon after.
+    pub fn watch(&self, client: *mut Client, app: String) {
+        let mut clients = self.clients.borrow_mut();
+        if let Some(log) = clients.get_mut(&(client as usize)) {
+            log.watch = Some(Watch {
+                app,
+                since: Instant::now(),
+                events: VecDeque::with_capacity(WATCHED_EVENTS),
+            });
+        }
+    }
+
+    /// The events kept for `client`, oldest first, if bento watches it.
+    #[cfg(test)]
+    pub fn watched_events(&self, client: *mut Client) -> Option<String> {
+        let clients = self.clients.borrow();
+        let log = clients.get(&(client as usize))?;
+        log.watch.as_ref().map(Watch::events)
+    }
+
     /// Tells the record the interface of a stand-in that a restore made, for the next restart.
     pub fn note_interface(&self, client: *mut Client, id: u32, interface: *const wl_interface) {
         let mut clients = self.clients.borrow_mut();
@@ -922,7 +1034,16 @@ unsafe extern "C" fn log(
                 &*message.message,
                 args,
             ),
-            LOGGER_EVENT => log.event(recorder.lib, message.resource, &*message.message, args),
+            LOGGER_EVENT => {
+                if let Some(watch) = &mut log.watch {
+                    if watch.since.elapsed() < WATCH_FOR {
+                        watch.note(recorder.lib, message.resource, &*message.message, args);
+                    } else {
+                        log.watch = None;
+                    }
+                }
+                log.event(recorder.lib, message.resource, &*message.message, args)
+            }
             _ => (),
         }
     }
@@ -990,7 +1111,18 @@ unsafe extern "C" fn client_destroyed(listener: *mut wl_listener, _data: *mut c_
         }
         let recorder = &*this.recorder;
         if let Ok(mut clients) = recorder.clients.try_borrow_mut() {
-            clients.remove(&(this.client as usize));
+            let log = clients.remove(&(this.client as usize));
+            if let Some(watch) = log.and_then(|log| log.watch) {
+                if watch.since.elapsed() < WATCH_FOR {
+                    warn!(
+                        "{} left {:.1}s after the restart carried it over. The last events bento \
+                         sent it, oldest first:{}",
+                        watch.app,
+                        watch.since.elapsed().as_secs_f32(),
+                        watch.events()
+                    );
+                }
+            }
         }
     }
 }

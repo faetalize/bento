@@ -55,6 +55,8 @@ pub struct Arriving {
 
 /// An app whose record was replayed, waiting for its socket to take over.
 pub struct Replayed {
+    /// The app's name, for the log.
+    name: String,
     feed: UnixStream,
     socket: OwnedFd,
     client: Client,
@@ -497,6 +499,7 @@ pub fn replay(
 
     let drain = drain_until_swap(replay.state, &replay.feed)?;
     Ok(Replayed {
+        name: super::app_name(credentials),
         drain,
         feed: replay.feed,
         socket,
@@ -888,6 +891,9 @@ pub fn swap_in(state: &mut State, app: Replayed) -> Result<(Client, Vec<Role>), 
         }
     }
     drop(app.socket);
+    if let Some(recorder) = state.niri.recorder {
+        recorder.watch(app.wl_client, app.name);
+    }
 
     // SAFETY: the stand-ins are live, and get events their interfaces declare, without
     // arguments.
