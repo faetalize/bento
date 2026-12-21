@@ -427,6 +427,8 @@ fn restore(
 
     // Everything is there: put it back where it was.
     let niri = &mut state.niri;
+    // Apps that couldn't be carried over stay out of it too.
+    niri.replaying.clear();
     niri.restoring_windows.clear();
     niri.layout.restore_workspace_order(&placement.monitors);
     niri.restoring_workspaces.clear();

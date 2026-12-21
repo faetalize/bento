@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use niri_config::{Action, Config};
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
@@ -342,6 +344,33 @@ fn bento_watches_an_app_it_carried_over() {
     let events = recorder.watched_events(clients[0]).unwrap();
     assert!(events.contains("wl_callback#"), "{events}");
     assert!(events.contains(".done("), "{events}");
+}
+
+/// A frame callback the app waits for when the restart comes reaches it, even when bento draws
+/// during the replay: the app draws its next frame only once it hears.
+#[test]
+fn a_pending_frame_callback_reaches_the_app() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let surface = open_window(&mut f, id, "a");
+
+    let client = f.client(id);
+    let done = std::sync::Arc::new(super::client::SyncData::default());
+    surface.frame(&client.qh, done.clone());
+    client.window(&surface).commit();
+    f.double_roundtrip(id);
+    let pending = |done: &super::client::SyncData| !done.done.load(Ordering::Relaxed);
+    assert!(pending(&done));
+
+    crate::handover::before_swap_for_test(|_, state| {
+        state.niri.send_frame_callbacks_on_fallback_timer();
+    });
+    assert_eq!(f.restart_server(&[(1, (1920, 1080))]), 1);
+    f.double_roundtrip(id);
+    f.niri().send_frame_callbacks_on_fallback_timer();
+    f.double_roundtrip(id);
+    assert!(!pending(&done), "the app never heard its frame callback");
 }
 
 #[test]

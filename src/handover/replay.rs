@@ -347,6 +347,7 @@ pub fn replay(
             app_id: info.app_id.clone(),
         })
         .ok_or("bento didn't take the connection")?;
+    state.niri.replaying.insert(client.id());
     // From the start: windows take their app's process when they appear, during the replay.
     // libwayland knows only the replay's connection, whose other end is bento.
     if let Some(credentials) = credentials {
@@ -891,6 +892,7 @@ pub fn swap_in(state: &mut State, app: Replayed) -> Result<(Client, Vec<Role>), 
         }
     }
     drop(app.socket);
+    state.niri.replaying.remove(&app.client.id());
     if let Some(recorder) = state.niri.recorder {
         recorder.watch(app.wl_client, app.name);
     }

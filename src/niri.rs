@@ -275,6 +275,10 @@ pub struct Niri {
     pub restoring_windows: HashMap<WlSurface, crate::handover::SavedWindow>,
     /// The workspaces as they were before a restart, while it carries windows over.
     pub restoring_workspaces: Vec<crate::layout::SavedMonitor>,
+    /// Apps a restart is replaying, until their sockets take over. They get no frame callbacks
+    /// or presentation feedback meanwhile: what bento sends the replay goes nowhere, and an app
+    /// waiting for a frame callback it never hears draws no more.
+    pub replaying: HashSet<ClientId>,
 
     pub start_time: Instant,
 
@@ -878,6 +882,14 @@ struct BindSources {
     shell_defaults: Option<Vec<Bind>>,
     shell_user: Option<Vec<Bind>>,
     shell_unbound: Option<Vec<niri_config::Action>>,
+}
+
+/// Whether `surface` belongs to an app a restart is replaying.
+fn is_replaying(replaying: &HashSet<ClientId>, surface: &WlSurface) -> bool {
+    !replaying.is_empty()
+        && surface
+            .client()
+            .is_some_and(|client| replaying.contains(&client.id()))
 }
 
 impl State {
@@ -3076,6 +3088,7 @@ impl Niri {
             socket_name,
             restoring_windows: HashMap::new(),
             restoring_workspaces: Vec::new(),
+            replaying: HashSet::new(),
             // SAFETY: the display outlives the recorder's use of it: bento's.
             recorder: unsafe {
                 crate::handover::recorder::Recorder::install(
@@ -6602,8 +6615,12 @@ impl Niri {
         };
 
         let frame_callback_time = get_monotonic_time();
+        let replaying = &self.replaying;
 
         for mapped in self.layout.windows_for_output_mut(output) {
+            if is_replaying(replaying, mapped.toplevel().wl_surface()) {
+                continue;
+            }
             mapped.send_frame(
                 output,
                 frame_callback_time,
@@ -6613,6 +6630,9 @@ impl Niri {
         }
 
         for surface in layer_map_for_output(output).layers() {
+            if is_replaying(replaying, surface.wl_surface()) {
+                continue;
+            }
             surface.send_frame(
                 output,
                 frame_callback_time,
@@ -6673,8 +6693,12 @@ impl Niri {
         let output = &output;
 
         let frame_callback_time = get_monotonic_time();
+        let replaying = &self.replaying;
 
         self.layout.with_windows_mut(|mapped, _| {
+            if is_replaying(replaying, mapped.toplevel().wl_surface()) {
+                return;
+            }
             mapped.send_frame(
                 output,
                 frame_callback_time,
@@ -6685,6 +6709,9 @@ impl Niri {
 
         for (output, state) in self.output_state.iter() {
             for surface in layer_map_for_output(output).layers() {
+                if is_replaying(replaying, surface.wl_surface()) {
+                    continue;
+                }
                 surface.send_frame(
                     output,
                     frame_callback_time,
@@ -6763,6 +6790,9 @@ impl Niri {
         }
 
         for mapped in self.layout.windows_for_output(output) {
+            if is_replaying(&self.replaying, mapped.toplevel().wl_surface()) {
+                continue;
+            }
             mapped.window.take_presentation_feedback(
                 &mut feedback,
                 surface_primary_scanout_output,
@@ -6777,6 +6807,9 @@ impl Niri {
         }
 
         for surface in layer_map_for_output(output).layers() {
+            if is_replaying(&self.replaying, surface.wl_surface()) {
+                continue;
+            }
             surface.take_presentation_feedback(
                 &mut feedback,
                 surface_primary_scanout_output,
