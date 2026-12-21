@@ -136,6 +136,9 @@ pub struct ClientLog {
     /// For an app carried over: configure serials of the old bento it may still acknowledge,
     /// by the object, each with the serial of the configure this bento sent in its place.
     translations: HashMap<u32, Vec<(u32, u32)>>,
+    /// One past the highest id the app ever gave an object: its ids for new objects are below
+    /// this, or this.
+    next_id: u32,
 }
 
 /// What bento knows of an app from when it connected.
@@ -198,6 +201,9 @@ pub struct Record {
     pub pending_configures: Vec<(u32, Vec<u32>)>,
     /// The monitors the app bound, as the global's name and the monitor's.
     pub outputs: Vec<(u32, String)>,
+    /// One past the highest id the app ever gave an object. The app may give a new object any
+    /// id below it that's free, not only the next one after its live objects.
+    pub next_id: u32,
 }
 
 impl ClientLog {
@@ -216,6 +222,8 @@ impl ClientLog {
             output_globals: HashMap::new(),
             output_names: HashMap::new(),
             translations: HashMap::new(),
+            // The display is object 1.
+            next_id: 2,
         }
     }
 
@@ -294,6 +302,9 @@ impl ClientLog {
 
             let mut creates = Vec::new();
             for &(new_id, index) in &encoded.new_ids {
+                if new_id < SERVER_ID_START {
+                    self.next_id = self.next_id.max(new_id + 1);
+                }
                 let ty = *message.types.add(index);
                 let created_interface = if ty.is_null() {
                     // An untyped new id, like a bind's: its interface is the string before it.
@@ -675,6 +686,7 @@ impl ClientLog {
                 stand_ins,
                 pending_configures,
                 outputs,
+                next_id: self.next_id,
             },
             fds,
         ))

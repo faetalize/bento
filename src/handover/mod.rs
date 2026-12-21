@@ -1127,7 +1127,10 @@ mod tests {
     use super::*;
 
     /// The same handover in every version this build knows, oldest first.
-    const SAMPLES: &[(u32, &str)] = &[(2, include_str!("samples/v2.json"))];
+    const SAMPLES: &[(u32, &str)] = &[
+        (2, include_str!("samples/v2.json")),
+        (3, include_str!("samples/v3.json")),
+    ];
 
     fn sample(version: u32) -> Value {
         let (_, json) = SAMPLES.iter().find(|(v, _)| *v == version).unwrap();

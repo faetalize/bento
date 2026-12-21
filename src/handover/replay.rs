@@ -441,6 +441,9 @@ pub fn replay(
             replay.pump(Duration::ZERO)?;
         }
     }
+    // The app may give a new object any id it ever used that's free again, not only the next one
+    // after its live objects: libwayland takes only ids within the ones it has seen.
+    replay.make_room(record.next_id)?;
     replay.pump(Duration::ZERO)?;
 
     let pending = record

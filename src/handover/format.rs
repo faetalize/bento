@@ -19,7 +19,7 @@ use anyhow::{bail, ensure, Context};
 use serde_json::Value;
 
 /// The handover format this build writes for a build as new as itself.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// The oldest handover format this build reads and writes.
 pub const OLDEST: u32 = VERSION - MIGRATIONS.len() as u32;
@@ -35,7 +35,60 @@ pub struct Migration {
 }
 
 /// The changes to the format, oldest first. Version 2 is where conversions start.
-const MIGRATIONS: &[Migration] = &[];
+const MIGRATIONS: &[Migration] = &[Migration {
+    to: 3,
+    up: next_id_up,
+    down: next_id_down,
+}];
+
+/// Version 3: each app's record has `next_id`, one past the highest id the app ever gave an
+/// object. A version 2 record doesn't know it, so it gets room for this many objects past the
+/// highest id it makes: room the app doesn't use costs only placeholders during the replay.
+const NEXT_ID_ROOM: u64 = 1000;
+
+fn next_id_up(handover: &mut Value) -> anyhow::Result<()> {
+    for record in records(handover)? {
+        let requests = record
+            .get("requests")
+            .and_then(Value::as_array)
+            .context("a record has no requests")?;
+        let highest = requests
+            .iter()
+            .filter_map(|request| request.get("creates")?.as_array())
+            .flatten()
+            .filter_map(|created| created.get(0)?.as_u64())
+            .max()
+            .unwrap_or(1);
+        record.insert(
+            String::from("next_id"),
+            Value::from(highest + 1 + NEXT_ID_ROOM),
+        );
+    }
+    Ok(())
+}
+
+fn next_id_down(handover: &mut Value) -> anyhow::Result<()> {
+    for record in records(handover)? {
+        record.remove("next_id");
+    }
+    Ok(())
+}
+
+/// Each app's record.
+fn records(handover: &mut Value) -> anyhow::Result<Vec<&mut serde_json::Map<String, Value>>> {
+    let clients = handover
+        .get_mut("clients")
+        .and_then(Value::as_array_mut)
+        .context("it has no list of apps")?;
+    clients
+        .iter_mut()
+        .map(|app| {
+            app.get_mut("record")
+                .and_then(Value::as_object_mut)
+                .context("an app has no record")
+        })
+        .collect()
+}
 
 /// The version a handover is in.
 pub fn version_of(handover: &Value) -> anyhow::Result<u32> {

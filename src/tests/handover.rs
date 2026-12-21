@@ -2,6 +2,7 @@ use niri_config::{Action, Config};
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
 use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::Proxy as _;
 
 use super::client::{ClientId, KeyboardEvent, LayerConfigureProps};
 use super::*;
@@ -162,6 +163,47 @@ fn a_panel_carries_on() {
     layer.ack_last_and_commit();
     f.double_roundtrip(id);
     assert_eq!(f.niri().mapped_layer_surfaces.len(), 1);
+}
+
+/// Apps reuse the ids of objects they destroyed, and libwayland's client library hands out the
+/// one freed last first, however high it is.
+#[test]
+fn an_app_can_reuse_any_id_it_freed() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    open_window(&mut f, id, "a");
+
+    // Callbacks that bento ends right away, which frees their ids.
+    let client = f.client(id);
+    let freed = (0..5)
+        .map(|_| {
+            let data = std::sync::Arc::new(super::client::SyncData::default());
+            client.display.sync(&client.qh, data).id().protocol_id()
+        })
+        .max()
+        .unwrap();
+    client.connection.flush().unwrap();
+    f.double_roundtrip(id);
+
+    assert_eq!(f.restart_server(&[(1, (1920, 1080))]), 1);
+    f.double_roundtrip(id);
+
+    // A region under the highest freed id, as libwayland's client library would number it. This
+    // client's library numbers objects otherwise, so the request goes out by hand.
+    let client = f.client(id);
+    let compositor = client.state.compositor.as_ref().unwrap().id().protocol_id();
+    let mut create_region = Vec::new();
+    create_region.extend(compositor.to_ne_bytes());
+    create_region.extend(((12u32 << 16) | 1).to_ne_bytes());
+    create_region.extend(freed.to_ne_bytes());
+    client.connection.flush().unwrap();
+    let backend = client.connection.backend();
+    let socket = backend.poll_fd();
+    let written = smithay::reexports::rustix::io::write(socket, &create_region).unwrap();
+    assert_eq!(written, 12);
+    f.double_roundtrip(id);
+    assert_eq!(titles(&mut f), ["a"]);
 }
 
 #[test]
