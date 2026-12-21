@@ -10,7 +10,12 @@
 //! binary stays open under `BENTO_HANDOVER_PREVIOUS_EXE`: when the new build panics, it hands
 //! everything back to the previous one instead of ending the session. An image that is itself a
 //! fall-back has nothing to fall back to, so two broken builds can't bounce between each other.
+//!
+//! Builds whose handover formats differ convert between them: see [`format`]. Before the exec,
+//! the new build reads the very handover it's about to get, and when it can't, everything goes
+//! back where it was and bento carries on as it is.
 
+pub mod format;
 mod libwayland;
 pub mod recorder;
 mod replay;
@@ -26,11 +31,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
+use std::time::Duration;
 use std::{env, process};
 
-use anyhow::{ensure, Context};
+use anyhow::{bail, ensure, Context};
 use bento_ipc::socket::SOCKET_PATH_ENV;
 use serde::{Deserialize, Serialize};
 use smithay::backend::input::InputTime;
@@ -54,14 +60,11 @@ use crate::utils::spawning::restore_nofile_rlimit;
 use crate::utils::xwayland::satellite::SatelliteHandover;
 use crate::utils::xwayland::X11Parts;
 
-/// The handover format this build reads and writes. A build only takes over from one with the
-/// same version.
-pub const VERSION: u32 = 2;
-
 const FD_VAR: &str = "BENTO_HANDOVER_FD";
 const PREVIOUS_EXE_VAR: &str = "BENTO_HANDOVER_PREVIOUS_EXE";
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Handover {
     version: u32,
     session: Option<InheritedSession>,
@@ -74,8 +77,54 @@ struct Handover {
     x11: Option<InheritedX11>,
 }
 
+impl Handover {
+    /// Gathers what's handed over, recording its descriptors by number. They still close on exec
+    /// until [`Handover::survive_exec`].
+    fn new(
+        session: Option<SessionHandover>,
+        clients: Vec<Arriving>,
+        wayland_socket: Option<String>,
+        serial: u32,
+        placement: Placement,
+        x11: Option<SatelliteHandover>,
+    ) -> Self {
+        Self {
+            version: format::VERSION,
+            session: session.map(SessionHandover::into_inherited),
+            clients: clients.into_iter().map(into_inherited).collect(),
+            wayland_socket,
+            serial,
+            placement,
+            x11: x11.map(x11_into_inherited),
+        }
+    }
+
+    /// Lets the descriptors survive the exec.
+    fn survive_exec(&self) -> anyhow::Result<()> {
+        if let Some(session) = &self.session {
+            session
+                .survive_exec()
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
+        }
+        let clients = self
+            .clients
+            .iter()
+            .flat_map(|app| [app.socket].into_iter().chain(app.fds.iter().copied()));
+        let x11 = self
+            .x11
+            .iter()
+            .flat_map(|x11| [x11.unix_fd].into_iter().chain(x11.abstract_fd));
+        for fd in clients.chain(x11) {
+            // SAFETY: Handover::new recorded the descriptor, which nothing else owns.
+            fcntl_setfd(unsafe { BorrowedFd::borrow_raw(fd) }, FdFlags::empty())?;
+        }
+        Ok(())
+    }
+}
+
 /// The X11 display and the xwayland-satellite serving it, whose descriptors survive an exec.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InheritedX11 {
     display_name: String,
     abstract_fd: Option<RawFd>,
@@ -85,20 +134,16 @@ struct InheritedX11 {
     running: Option<u32>,
 }
 
-fn x11_into_inherited(handover: SatelliteHandover) -> io::Result<InheritedX11> {
+fn x11_into_inherited(handover: SatelliteHandover) -> InheritedX11 {
     let x11 = handover.x11;
-    fcntl_setfd(&x11.unix_fd, FdFlags::empty())?;
-    if let Some(fd) = &x11.abstract_fd {
-        fcntl_setfd(fd, FdFlags::empty())?;
-    }
-    Ok(InheritedX11 {
+    InheritedX11 {
         display_name: x11.display_name,
         abstract_fd: x11.abstract_fd.map(std::os::fd::IntoRawFd::into_raw_fd),
         unix_fd: std::os::fd::IntoRawFd::into_raw_fd(x11.unix_fd),
         unix_path: x11.unix_path,
         lock_path: x11.lock_path,
         running: handover.running,
-    })
+    }
 }
 
 /// # Safety
@@ -125,6 +170,7 @@ unsafe fn x11_from_inherited(x11: InheritedX11) -> SatelliteHandover {
 
 /// Where the windows were, for a restart to put them back.
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Placement {
     /// The layout engine's state, which a new instance of the same engine picks up.
     engine: Option<(String, serde_json::Value)>,
@@ -135,6 +181,7 @@ pub struct Placement {
 
 /// A window, as a restart saves it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SavedWindow {
     /// Its `xdg_toplevel`'s id, in its app.
     pub toplevel: u32,
@@ -148,6 +195,7 @@ pub struct SavedWindow {
 
 /// An app whose descriptors survive an exec, under the numbers recorded here.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InheritedClient {
     socket: RawFd,
     fds: Vec<RawFd>,
@@ -157,12 +205,8 @@ struct InheritedClient {
     windows: Vec<SavedWindow>,
 }
 
-fn into_inherited(app: Arriving) -> io::Result<InheritedClient> {
-    fcntl_setfd(&app.socket, FdFlags::empty())?;
-    for fd in &app.fds {
-        fcntl_setfd(fd, FdFlags::empty())?;
-    }
-    Ok(InheritedClient {
+fn into_inherited(app: Arriving) -> InheritedClient {
+    InheritedClient {
         socket: std::os::fd::IntoRawFd::into_raw_fd(app.socket),
         fds: app
             .fds
@@ -173,13 +217,13 @@ fn into_inherited(app: Arriving) -> io::Result<InheritedClient> {
         info: app.info,
         record: app.record,
         windows: app.windows,
-    })
+    }
 }
 
 /// # Safety
 ///
-/// The descriptors must be the ones `into_inherited` recorded, inherited by this image, and owned
-/// by nothing else in it.
+/// The descriptors must be the ones `into_inherited` recorded, in this image or one that exec'd
+/// it, and owned by nothing else in it.
 unsafe fn from_inherited(app: InheritedClient) -> Arriving {
     let take = |fd: RawFd| {
         // SAFETY: the caller vouches for the descriptor.
@@ -206,6 +250,9 @@ struct Startup {
 static STARTUP: OnceLock<Startup> = OnceLock::new();
 /// Whether this image carries on from one that handed over to it.
 static RESUMED: AtomicBool = AtomicBool::new(false);
+/// The version of the handover this image got, which the previous build reads: what a fall-back
+/// to it writes.
+static RECEIVED_VERSION: Mutex<u32> = Mutex::new(format::VERSION);
 /// The session the previous image handed over, until the TTY backend takes it.
 static RECEIVED_SESSION: Mutex<Option<SessionHandover>> = Mutex::new(None);
 /// The previous image's binary, to fall back to.
@@ -255,7 +302,10 @@ pub fn receive() {
     }
 
     let handover = match read_handover(&memfd) {
-        Ok(handover) => handover,
+        Ok((handover, version)) => {
+            *RECEIVED_VERSION.lock().unwrap() = version;
+            handover
+        }
         Err(err) => {
             error!("error reading what the previous bento handed over: {err:#}");
             let exe = PREVIOUS_EXE.lock().unwrap().take();
@@ -644,17 +694,22 @@ impl State {
     /// Restarts bento as `binary`, handing it the session. Refuses, with a warning, what wouldn't
     /// work.
     pub fn restart(&mut self, binary: String) {
-        if let Err(err) = self.check_restart(Path::new(&binary)) {
-            warn!("not restarting as {binary}: {err:#}");
-            return;
-        }
+        let version = match self.check_restart(Path::new(&binary)) {
+            Ok(version) => version,
+            Err(err) => {
+                warn!("not restarting as {binary}: {err:#}");
+                return;
+            }
+        };
         // Once this action returns, so that whoever asked hears back first.
         self.niri
             .event_loop
-            .insert_idle(move |state| state.restart_now(&binary));
+            .insert_idle(move |state| state.restart_now(&binary, version));
     }
 
-    fn check_restart(&self, binary: &Path) -> anyhow::Result<()> {
+    /// Checks what can be checked before anything changes, and returns the handover version
+    /// `binary` gets.
+    fn check_restart(&self, binary: &Path) -> anyhow::Result<u32> {
         ensure!(binary.is_absolute(), "the path must be absolute");
         ensure!(
             !self.niri.is_locked(),
@@ -668,26 +723,33 @@ impl State {
             );
         }
 
-        let output = Command::new(binary)
-            .arg("handover-version")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .context("error running it")?;
-        let theirs = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        // Builds from before restarting existed, and other programs, fail or print nothing.
-        let theirs = Some(theirs).filter(|v| output.status.success() && !v.is_empty());
+        let mut command = Command::new(binary);
+        command.arg("handover-versions").stdin(Stdio::null());
+        let output = run_briefly(command).context("error running it")?;
+        // Builds from before conversions, and other programs, fail or print something else.
+        let theirs = output
+            .status
+            .success()
+            .then(|| parse_versions(&String::from_utf8_lossy(&output.stdout)))
+            .flatten();
+        let Some((oldest, newest)) = theirs else {
+            bail!("it can't take over from this build: it doesn't say which handovers it reads");
+        };
+        // The newer build converts, either way.
+        let version = format::VERSION.min(newest);
         ensure!(
-            theirs.as_deref() == Some(VERSION.to_string().as_str()),
-            "it can't take over from this build: this build hands over version {VERSION}, and it \
-             takes {}",
-            theirs.as_deref().unwrap_or("none")
+            version >= oldest.max(format::OLDEST),
+            "it can't take over from this build: it reads handover versions {oldest} to \
+             {newest}, and this build writes {} to {}",
+            format::OLDEST,
+            format::VERSION
         );
-        Ok(())
+        Ok(version)
     }
 
-    fn restart_now(&mut self, binary: &str) {
-        // Hand the session over first: if that fails, nothing has changed yet.
+    fn restart_now(&mut self, binary: &str, version: u32) {
+        // Take out what the handover carries, the session first: if that fails, nothing has
+        // changed yet. Until the new build has read the handover, all of it can go back.
         let session = match &self.backend {
             Backend::Tty(tty) => match tty.seat_session().as_logind().map(|s| s.hand_over()) {
                 Some(Ok(session)) => Some(session),
@@ -699,11 +761,9 @@ impl State {
             },
             _ => None,
         };
-        info!("restarting as {binary}");
-
         let Departing {
-            apps: clients,
-            serial: last_serial,
+            apps,
+            serial,
             placement,
         } = self.hand_over_apps();
         let wayland_socket = self
@@ -711,30 +771,31 @@ impl State {
             .socket_name
             .as_ref()
             .map(|name| name.to_string_lossy().into_owned());
-
         // The X11 display goes along, with its lock files and sockets, and the satellite serving
         // it, which carries on as an app.
         let x11 = crate::utils::xwayland::satellite::hand_over(self);
+        let handover = Handover::new(session, apps, wayland_socket, serial, placement, x11);
+
+        let ready = write_handover(&handover, version).and_then(|memfd| {
+            check_handover(binary, &memfd)?;
+            handover.survive_exec()?;
+            Ok(memfd)
+        });
+        let memfd = match ready {
+            Ok(memfd) => memfd,
+            Err(err) => {
+                warn!("not restarting as {binary}: {err:#}");
+                self.take_back(handover);
+                return;
+            }
+        };
+        info!("restarting as {binary}, with handover version {version}");
+
         // Clear what would stand in the new image's way: the IPC socket is named after bento's
         // pid, which the exec keeps, and a second bento-services would fight this one for its
         // names.
         self.niri.ipc_server = None;
         self.niri.stop_data_program();
-
-        let memfd = match write_handover(
-            session,
-            clients,
-            wayland_socket,
-            last_serial,
-            placement,
-            x11,
-        ) {
-            Ok(memfd) => memfd,
-            Err(err) => {
-                error!("error writing the handover: {err:#}");
-                process::exit(1);
-            }
-        };
         let this_exe = open(
             "/proc/self/exe",
             OFlags::PATH | OFlags::CLOEXEC,
@@ -744,12 +805,107 @@ impl State {
 
         let err = exec(Target::Path(Path::new(binary)), &memfd, this_exe.as_ref());
         error!("error starting {binary}: {err}");
-        // The session is handed over and the IPC is gone: carry on as this build instead.
+        // The session is handed over and the IPC is gone: carry on as this build instead, which
+        // reads any version it writes.
         if let Some(this_exe) = &this_exe {
             let err = exec(Target::Fd(this_exe), &memfd, None);
             error!("error starting this build again: {err}");
         }
         process::exit(1);
+    }
+
+    /// Puts back what `restart_now` took out, for a handover that isn't going to happen.
+    fn take_back(&mut self, handover: Handover) {
+        if let Some(session) = handover.session {
+            // SAFETY: Handover::new recorded these descriptors moments ago, and nothing else owns
+            // them.
+            let session = unsafe { session.into_handover() };
+            let live = match &self.backend {
+                Backend::Tty(tty) => tty.seat_session().as_logind(),
+                _ => None,
+            };
+            let taken = match (session, live) {
+                (Ok(session), Some(live)) => live.take_back(session).map_err(|e| e.to_string()),
+                (Ok(_), None) => Err(String::from("this bento runs no logind session")),
+                (Err(err), _) => Err(err.to_string()),
+            };
+            if let Err(err) = taken {
+                error!("error taking the logind session back: {err}");
+            }
+        }
+        // The apps' sockets went as copies, and their connections carry on here.
+        for app in handover.clients {
+            // SAFETY: as for the session.
+            drop(unsafe { from_inherited(app) });
+        }
+        if let Some(x11) = handover.x11 {
+            // SAFETY: as for the session.
+            let x11 = unsafe { x11_from_inherited(x11) };
+            crate::utils::xwayland::satellite::take_back(self, x11);
+        }
+        // The apps heard the keyboard and the pointer leave, which bento now tells them again.
+        self.niri.keyboard_focus = crate::niri::KeyboardFocus::Layout { surface: None };
+        self.niri.pointer_contents = Default::default();
+        self.update_keyboard_focus();
+        self.refresh_pointer_contents();
+        self.refresh_and_flush_clients();
+    }
+}
+
+/// The handover versions this build reads, as `restart` asks a build: the oldest and the newest.
+pub fn versions() -> String {
+    format!("{} {}", format::OLDEST, format::VERSION)
+}
+
+fn parse_versions(text: &str) -> Option<(u32, u32)> {
+    let mut words = text.split_whitespace();
+    let oldest = words.next()?.parse().ok()?;
+    let newest = words.next()?.parse().ok()?;
+    (words.next().is_none() && oldest <= newest).then_some((oldest, newest))
+}
+
+/// Reads a handover the way this build would after the exec, without taking any of it, for the
+/// build that is about to hand it over.
+pub fn check(json: &[u8]) -> anyhow::Result<()> {
+    parse_handover(json).map(drop)
+}
+
+/// Has `binary` read the handover in `memfd`, the way it will after the exec.
+fn check_handover(binary: &str, memfd: &OwnedFd) -> anyhow::Result<()> {
+    let mut command = Command::new(binary);
+    command
+        .arg("handover-check")
+        .stdin(Stdio::from(memfd.try_clone()?));
+    let output = run_briefly(command).context("error running it to check the handover")?;
+    // It read from the offset the descriptors share.
+    File::from(memfd.try_clone()?).seek(SeekFrom::Start(0))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let reason = stderr.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("");
+        bail!("it can't read this build's handover: {}", reason.trim());
+    }
+    Ok(())
+}
+
+/// Runs `command` to the end, which bento waits for, giving up on it after a while.
+fn run_briefly(mut command: Command) -> anyhow::Result<std::process::Output> {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let pid = child.id();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    match rx.recv_timeout(TIMEOUT) {
+        Ok(output) => Ok(output?),
+        Err(_) => {
+            // SAFETY: only sends a signal.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            bail!("it didn't finish within {} seconds", TIMEOUT.as_secs())
+        }
     }
 }
 
@@ -827,47 +983,34 @@ fn exec(target: Target, memfd: &OwnedFd, previous_exe: Option<&OwnedFd>) -> io::
     io::Error::last_os_error()
 }
 
-fn write_handover(
-    session: Option<SessionHandover>,
-    clients: Vec<Arriving>,
-    wayland_socket: Option<String>,
-    serial: u32,
-    placement: Placement,
-    x11: Option<SatelliteHandover>,
-) -> anyhow::Result<OwnedFd> {
-    let session = session.map(SessionHandover::into_inherited).transpose()?;
-    let clients = clients
-        .into_iter()
-        .map(into_inherited)
-        .collect::<io::Result<_>>()?;
-    let json = serde_json::to_vec(&Handover {
-        version: VERSION,
-        session,
-        clients,
-        wayland_socket,
-        serial,
-        placement,
-        x11: x11.map(x11_into_inherited).transpose()?,
-    })?;
+/// Writes `handover` into a memfd, as version `version`.
+fn write_handover(handover: &Handover, version: u32) -> anyhow::Result<OwnedFd> {
+    let mut json = serde_json::to_value(handover)?;
+    format::convert(&mut json, version)?;
+    let json = serde_json::to_vec(&json)?;
     let mut file = File::from(memfd_create("bento-handover", MemfdFlags::CLOEXEC)?);
     file.write_all(&json)?;
     file.seek(SeekFrom::Start(0))?;
     Ok(file.into())
 }
 
-fn read_handover(memfd: &OwnedFd) -> anyhow::Result<Handover> {
+/// Reads the handover in `memfd`, returning it and the version it came in.
+fn read_handover(memfd: &OwnedFd) -> anyhow::Result<(Handover, u32)> {
     let mut file = File::from(memfd.try_clone()?);
-    let mut json = String::new();
-    file.read_to_string(&mut json)?;
+    let mut json = Vec::new();
+    file.read_to_end(&mut json)?;
     // Back to the start, for handing it on as it is.
     file.seek(SeekFrom::Start(0))?;
-    let handover: Handover = serde_json::from_str(&json)?;
-    ensure!(
-        handover.version == VERSION,
-        "it's version {}, and this build reads version {VERSION}",
-        handover.version
-    );
-    Ok(handover)
+    parse_handover(&json)
+}
+
+/// Reads a handover of any version this build knows into this build's format, returning it and
+/// the version it came in.
+fn parse_handover(json: &[u8]) -> anyhow::Result<(Handover, u32)> {
+    let mut value: serde_json::Value = serde_json::from_slice(json)?;
+    let version = format::version_of(&value)?;
+    format::convert(&mut value, format::VERSION)?;
+    Ok((serde_json::from_value(value)?, version))
 }
 
 /// Takes the descriptor that the environment variable `name` names, and keeps it from children.
@@ -927,14 +1070,23 @@ fn fall_back_after_panic() {
     let wayland_socket = env::var("WAYLAND_DISPLAY").ok();
     let serial = u32::from(SERIAL_COUNTER.next_serial());
     remove_files_named_for_this_image();
-    match write_handover(
+    let handover = Handover::new(
         session,
         clients,
         wayland_socket,
         serial,
         Placement::default(),
         None,
-    ) {
+    );
+    // In the version this image got, which the previous build reads.
+    let version = RECEIVED_VERSION
+        .try_lock()
+        .map_or(format::VERSION, |version| *version);
+    let ready = write_handover(&handover, version).and_then(|memfd| {
+        handover.survive_exec()?;
+        Ok(memfd)
+    });
+    match ready {
         Ok(memfd) => {
             let err = exec(Target::Fd(&exe), &memfd, None);
             error!("error handing back to the previous bento: {err}");
@@ -970,33 +1122,102 @@ fn remove_files_named_for_this_image() {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
 
-    #[test]
-    fn handover_round_trip() {
-        let memfd = write_handover(None, Vec::new(), None, 0, Placement::default(), None).unwrap();
-        let handover = read_handover(&memfd).unwrap();
-        assert_eq!(handover.version, VERSION);
-        assert!(handover.session.is_none());
-        // Reading leaves it as it was, for handing it on.
-        assert_eq!(read_handover(&memfd).unwrap().version, VERSION);
+    /// The same handover in every version this build knows, oldest first.
+    const SAMPLES: &[(u32, &str)] = &[(2, include_str!("samples/v2.json"))];
+
+    fn sample(version: u32) -> Value {
+        let (_, json) = SAMPLES.iter().find(|(v, _)| *v == version).unwrap();
+        serde_json::from_str(json).unwrap()
     }
 
     #[test]
-    fn refuses_other_versions() {
-        let json = serde_json::to_vec(&Handover {
-            version: VERSION + 1,
-            session: None,
-            clients: Vec::new(),
-            wayland_socket: None,
-            serial: 0,
-            placement: Placement::default(),
-            x11: None,
-        })
-        .unwrap();
-        let mut file = File::from(memfd_create("test", MemfdFlags::CLOEXEC).unwrap());
-        file.write_all(&json).unwrap();
-        file.seek(SeekFrom::Start(0)).unwrap();
-        assert!(read_handover(&file.into()).is_err());
+    fn every_version_has_a_sample() {
+        let versions: Vec<u32> = SAMPLES.iter().map(|(version, _)| *version).collect();
+        let known: Vec<u32> = (format::OLDEST..=format::VERSION).collect();
+        assert_eq!(versions, known);
+        for &(version, _) in SAMPLES {
+            assert_eq!(format::version_of(&sample(version)).unwrap(), version);
+        }
+    }
+
+    #[test]
+    fn the_newest_sample_is_what_this_build_writes() {
+        let sample = sample(format::VERSION);
+        let handover: Handover = serde_json::from_value(sample.clone()).unwrap_or_else(|err| {
+            panic!(
+                "this build can't read the newest sample ({err}): when the handover format \
+                 changes, bump format::VERSION, and add a migration and a sample for the new \
+                 version"
+            )
+        });
+        assert_eq!(
+            serde_json::to_value(&handover).unwrap(),
+            sample,
+            "this build doesn't write the newest sample as it is: when the handover format \
+             changes, bump format::VERSION, and add a migration and a sample for the new version"
+        );
+    }
+
+    #[test]
+    fn every_sample_converts_into_every_other() {
+        for &(from, _) in SAMPLES {
+            for &(to, _) in SAMPLES {
+                let mut handover = sample(from);
+                format::convert(&mut handover, to).unwrap();
+                assert_eq!(handover, sample(to), "converting version {from} to {to}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_sample_reads() {
+        for &(version, json) in SAMPLES {
+            let (_, read) = parse_handover(json.as_bytes()).unwrap();
+            assert_eq!(read, version);
+        }
+    }
+
+    #[test]
+    fn handover_round_trip() {
+        let handover = Handover::new(None, Vec::new(), None, 0, Placement::default(), None);
+        let memfd = write_handover(&handover, format::VERSION).unwrap();
+        let (read, version) = read_handover(&memfd).unwrap();
+        assert_eq!(version, format::VERSION);
+        assert!(read.session.is_none());
+        // Reading leaves it as it was, for handing it on.
+        assert_eq!(read_handover(&memfd).unwrap().1, format::VERSION);
+    }
+
+    #[test]
+    fn refuses_versions_it_doesnt_know() {
+        for version in [format::OLDEST - 1, format::VERSION + 1] {
+            let mut handover = sample(format::VERSION);
+            handover["version"] = version.into();
+            assert!(check(&serde_json::to_vec(&handover).unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn refuses_fields_it_doesnt_know() {
+        // Like a handover from a build on another branch, which changed the format under the same
+        // version.
+        let mut handover = sample(format::VERSION);
+        handover["placement"]["monitors"][0]["extra"] = true.into();
+        assert!(check(&serde_json::to_vec(&handover).unwrap()).is_err());
+    }
+
+    #[test]
+    fn reads_what_a_build_says_it_reads() {
+        assert_eq!(
+            parse_versions(&versions()),
+            Some((format::OLDEST, format::VERSION))
+        );
+        assert_eq!(parse_versions("2"), None);
+        assert_eq!(parse_versions("3 2"), None);
+        assert_eq!(parse_versions("2 3 4"), None);
     }
 }

@@ -134,8 +134,9 @@ pub struct SessionHandover {
     devices: Vec<HandedOverDevice>,
 }
 
-/// A [`SessionHandover`] whose descriptors survive an exec, under the numbers recorded here.
+/// A [`SessionHandover`] whose descriptors are recorded by number, to survive an exec.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InheritedSession {
     socket: RawFd,
     unique_name: String,
@@ -152,8 +153,9 @@ pub struct InheritedSession {
 }
 
 impl SessionHandover {
-    /// Lets the descriptors survive an exec, and records their numbers.
-    pub fn into_inherited(self) -> Result<InheritedSession, Error> {
+    /// Gives up ownership of the descriptors and records their numbers. They still close on exec
+    /// until [`InheritedSession::survive_exec`].
+    pub fn into_inherited(self) -> InheritedSession {
         let SessionHandover {
             conn,
             session_path,
@@ -164,17 +166,7 @@ impl SessionHandover {
             devices,
         } = self;
 
-        // Clear close-on-exec on all of them before giving up ownership of any, so that a failure
-        // leaves nothing behind.
-        fcntl_setfd(&conn.socket, FdFlags::empty())?;
-        for fd in &conn.unread_fds {
-            fcntl_setfd(fd, FdFlags::empty())?;
-        }
-        for device in &devices {
-            fcntl_setfd(&device.fd, FdFlags::empty())?;
-        }
-
-        Ok(InheritedSession {
+        InheritedSession {
             socket: conn.socket.into_raw_fd(),
             unique_name: conn.unique_name,
             next_serial: conn.next_serial,
@@ -193,17 +185,31 @@ impl SessionHandover {
                 .into_iter()
                 .map(|d| (d.fd.into_raw_fd(), d.major, d.minor))
                 .collect(),
-        })
+        }
     }
 }
 
 impl InheritedSession {
-    /// Takes ownership of the descriptors again, after the exec.
+    /// Lets the descriptors survive an exec.
+    pub fn survive_exec(&self) -> Result<(), Error> {
+        let devices = self.devices.iter().map(|&(fd, _, _)| fd);
+        for fd in [self.socket]
+            .into_iter()
+            .chain(self.unread_fds.iter().copied())
+            .chain(devices)
+        {
+            // SAFETY: into_inherited() recorded the descriptor, which nothing else owns.
+            fcntl_setfd(unsafe { BorrowedFd::borrow_raw(fd) }, FdFlags::empty())?;
+        }
+        Ok(())
+    }
+
+    /// Takes ownership of the descriptors again, after the exec, or instead of it.
     ///
     /// # Safety
     ///
-    /// The descriptors must be the ones [`SessionHandover::into_inherited`] recorded, inherited
-    /// by this image, and owned by nothing else in it. Call this once.
+    /// The descriptors must be the ones [`SessionHandover::into_inherited`] recorded, in this
+    /// image or one that exec'd it, and owned by nothing else in it. Call this once.
     pub unsafe fn into_handover(self) -> Result<SessionHandover, Error> {
         let take = |fd: RawFd| -> Result<OwnedFd, Error> {
             // SAFETY: the caller vouches that this image owns the descriptor and nothing else
@@ -493,6 +499,35 @@ impl LogindSession {
             active: inner.active,
             devices,
         })
+    }
+
+    /// Carries on with a session that [`hand_over`](Self::hand_over) took out of this image, for
+    /// a handover that didn't happen. Call it before the event loop runs again, since the
+    /// notifier lets go of a session that's handed over.
+    pub fn take_back(&self, handover: SessionHandover) -> Result<(), Error> {
+        let rc = self.inner()?;
+        let mut inner = rc.try_borrow_mut().map_err(|_| Error::Busy)?;
+        if inner.conn.is_some() {
+            return Err(Error::Busy);
+        }
+        inner.conn = Some(Connection::from_parts(handover.conn)?);
+        for device in handover.devices {
+            // The ones this image has open went as copies; the others were inherited unopened.
+            let open = inner
+                .devices
+                .values()
+                .any(|&numbers| numbers == (device.major, device.minor));
+            if !open {
+                inner
+                    .inherited
+                    .insert((device.major, device.minor), device.fd);
+            }
+        }
+        if inner.conn.as_ref().is_some_and(Connection::has_incoming) {
+            inner.wake.ping();
+        }
+        info!("took back logind session {}", inner.session_path);
+        Ok(())
     }
 
     /// Gives logind back the handed-over devices that this image didn't open again, for example

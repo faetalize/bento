@@ -303,7 +303,9 @@ fn hands_the_session_to_a_new_process() {
     // logind pauses a device during the exec; the new image has to confirm it.
     logind.pause_device(LOGIND_NAME, "pause");
 
-    let inherited = serde_json::to_string(&handover.into_inherited().unwrap()).unwrap();
+    let inherited = handover.into_inherited();
+    inherited.survive_exec().unwrap();
+    let inherited = serde_json::to_string(&inherited).unwrap();
     let output = Command::new(env::current_exe().unwrap())
         .args(["--exact", "--nocapture"])
         .arg("backend::logind::tests::hands_the_session_to_a_new_process")

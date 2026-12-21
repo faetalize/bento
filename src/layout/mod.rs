@@ -362,6 +362,7 @@ pub trait LayoutElement {
 
 /// A monitor's workspaces, as a restart saves them for the next bento.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SavedMonitor {
     pub output: String,
     /// In order.
@@ -372,6 +373,7 @@ pub struct SavedMonitor {
 
 /// A workspace, as a restart saves it.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SavedWorkspace {
     pub id: u64,
     pub name: Option<String>,

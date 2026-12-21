@@ -53,6 +53,25 @@ pub fn hand_over(state: &mut State) -> Option<SatelliteHandover> {
     })
 }
 
+/// Puts back the X11 display and the satellite that [`hand_over`] took out of this bento, for a
+/// handover that didn't happen.
+pub fn take_back(state: &mut State, handover: SatelliteHandover) {
+    // The thread that started the satellite still waits for it, and reports to the channel it
+    // started with, which stays in the event loop.
+    let (to_main, rx) = calloop::channel::channel();
+    listen(state, rx);
+    state.niri.satellite = Some(Satellite {
+        x11: X11Connection::from_parts(handover.x11),
+        abstract_token: None,
+        unix_token: None,
+        to_main,
+        running: handover.running,
+    });
+    if handover.running.is_none() {
+        setup_watch(state);
+    }
+}
+
 impl Satellite {
     pub fn display_name(&self) -> &str {
         &self.x11.display_name

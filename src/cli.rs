@@ -71,9 +71,14 @@ pub enum Sub {
         #[arg(short, long)]
         config: Option<PathBuf>,
     },
-    /// Print the handover version this build takes over from, for `restart` to check.
+    /// Print the oldest and the newest handover version this build reads, for `restart` to
+    /// check.
     #[command(hide = true)]
-    HandoverVersion,
+    HandoverVersions,
+    /// Read a handover from stdin the way this build would after a restart, for `restart` to
+    /// check before it hands one over.
+    #[command(hide = true)]
+    HandoverCheck,
     /// Cause a panic to check if the backtraces are good.
     Panic,
     /// Generate shell completions.

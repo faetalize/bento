@@ -44,6 +44,7 @@ static TILE_ENGINE_ID_COUNTER: IdCounter = IdCounter::new();
 /// What a window's tile had for the layout engine before a restart: the id the engine knows it
 /// by, and what the engine stored on it.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EngineTile {
     pub id: Option<u64>,
     pub data: Option<(String, serde_json::Value)>,

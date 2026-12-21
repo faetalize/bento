@@ -140,6 +140,7 @@ pub struct ClientLog {
 
 /// What bento knows of an app from when it connected.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClientInfo {
     pub restricted: bool,
     pub credentials_unknown: bool,
@@ -148,6 +149,7 @@ pub struct ClientInfo {
 
 /// A request to replay.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Request {
     pub target: u32,
     pub interface: String,
@@ -165,6 +167,7 @@ pub struct Request {
 
 /// An interface, to make stand-ins of.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InterfaceDesc {
     pub name: String,
     pub version: u32,
@@ -176,6 +179,7 @@ pub struct InterfaceDesc {
 
 /// An object bento made for the app, which a stand-in takes the place of.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StandIn {
     pub id: u32,
     pub version: u32,
@@ -184,6 +188,7 @@ pub struct StandIn {
 
 /// An app's record, ready for a new bento to replay.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Record {
     pub requests: Vec<Request>,
     /// The requests, back to back, as hex.

@@ -3,12 +3,12 @@ extern crate tracing;
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read as _, Write};
 use std::os::fd::FromRawFd;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::Ordering;
-use std::{env, mem};
+use std::{env, mem, process};
 
 use anyhow::Context as _;
 use bento_ipc::socket::SOCKET_PATH_ENV;
@@ -148,8 +148,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 handle_msg(msg, json, print_request)?;
                 return Ok(());
             }
-            Sub::HandoverVersion => {
-                println!("{}", niri::handover::VERSION);
+            Sub::HandoverVersions => {
+                println!("{}", niri::handover::versions());
+                return Ok(());
+            }
+            Sub::HandoverCheck => {
+                let mut json = Vec::new();
+                io::stdin().read_to_end(&mut json)?;
+                if let Err(err) = niri::handover::check(&json) {
+                    // One line, which the build asking reports.
+                    eprintln!("{err:#}");
+                    process::exit(1);
+                }
                 return Ok(());
             }
             Sub::Panic => cause_panic(),
