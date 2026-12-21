@@ -298,6 +298,33 @@ fn a_window_carried_over_names_its_app() {
     assert_eq!(pids, [Some(4242)]);
 }
 
+/// bento keeps an empty workspace while it's shown, and a restart brings it back shown.
+#[test]
+fn an_empty_workspace_that_was_shown_comes_back() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    open_window(&mut f, id, "a");
+    act(&mut f, id, Action::MoveWindowToWorkspaceDown(true));
+    act(&mut f, id, Action::FocusWorkspaceUp);
+
+    let workspaces = |f: &mut Fixture| -> Vec<(u64, usize)> {
+        f.niri()
+            .layout
+            .workspaces()
+            .map(|(_, idx, ws)| (ws.id().get(), idx))
+            .collect()
+    };
+    let before = workspaces(&mut f);
+    assert_eq!(before.len(), 3);
+    assert_eq!(shown_workspace(&mut f), 0);
+
+    assert_eq!(f.restart_server(&[(1, (1920, 1080))]), 1);
+    f.double_roundtrip(id);
+    assert_eq!(workspaces(&mut f), before);
+    assert_eq!(shown_workspace(&mut f), 0);
+}
+
 #[test]
 fn several_apps_carry_on() {
     let mut f = Fixture::new();

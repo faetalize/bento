@@ -933,6 +933,19 @@ impl<W: LayoutElement> Layout<W> {
             let Some(saved) = saved.iter().find(|m| m.output == *mon.output_name()) else {
                 continue;
             };
+            // bento keeps an empty workspace while it's shown, so the one shown comes back even
+            // empty. The empty one at the end is there already, and takes its id back below.
+            if let Some(shown) = saved.workspaces.get(saved.active) {
+                let last = saved.active + 1 == saved.workspaces.len();
+                let back = mon.workspaces.iter().any(|ws| ws.id().get() == shown.id);
+                if !last && !back {
+                    // Where it goes, the sort below decides.
+                    mon.add_workspace_at(0);
+                    let ws = &mut mon.workspaces[0];
+                    ws.restore_id(WorkspaceId::restored(shown.id));
+                    ws.name.clone_from(&shown.name);
+                }
+            }
             let position = |id: WorkspaceId| {
                 saved
                     .workspaces
