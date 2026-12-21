@@ -1162,6 +1162,7 @@ mod tests {
     const SAMPLES: &[(u32, &str)] = &[
         (2, include_str!("samples/v2.json")),
         (3, include_str!("samples/v3.json")),
+        (4, include_str!("samples/v4.json")),
     ];
 
     fn sample(version: u32) -> Value {

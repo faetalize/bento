@@ -11,7 +11,7 @@
 //! The objects that bento itself made for the app, like clipboard offers, have no request to
 //! replay: they're written down with their interface, for stand-ins to take their ids.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::os::fd::{AsRawFd as _, BorrowedFd, OwnedFd};
@@ -145,6 +145,9 @@ pub struct ClientLog {
     /// One past the highest id the app ever gave an object: its ids for new objects are below
     /// this, or this.
     next_id: u32,
+    /// The selections the app owns, by the source that offers each: the app goes on offering it
+    /// until bento tells the source it's cancelled.
+    selections: HashMap<Selection, Key>,
     /// For an app just carried over, the latest events bento sent it.
     watch: Option<Watch>,
     /// While a restart replays the app, what bento announces to it about objects of bento's.
@@ -488,6 +491,8 @@ pub struct Record {
     pub pending_configures: Vec<(u32, Vec<u32>)>,
     /// The monitors the app bound, as the global's name and the monitor's.
     pub outputs: Vec<(u32, String)>,
+    /// The selections the app owns, by name, with the source that offers each.
+    pub selections: Vec<(String, u32)>,
     /// One past the highest id the app ever gave an object. The app may give a new object any
     /// id below it that's free, not only the next one after its live objects.
     pub next_id: u32,
@@ -511,6 +516,7 @@ impl ClientLog {
             translations: HashMap::new(),
             // The display is object 1.
             next_id: 2,
+            selections: HashMap::new(),
             watch: None,
             held: None,
         }
@@ -975,6 +981,12 @@ impl ClientLog {
                 stand_ins,
                 pending_configures,
                 outputs,
+                selections: self
+                    .selections
+                    .iter()
+                    .filter(|(_, key)| self.objects.get(key).is_some_and(|o| o.alive))
+                    .map(|(selection, key)| (selection.name().to_owned(), key.id))
+                    .collect(),
                 next_id: self.next_id,
             },
             fds,
@@ -1012,6 +1024,54 @@ pub struct Recorder {
     lib: &'static Lib,
     display: *mut libwayland::Display,
     clients: RefCell<HashMap<usize, ClientLog>>,
+    /// The selection the request being handled asks for: the app, the selection, and its source.
+    /// Whether bento takes it, only bento's selection handler hears.
+    asked_selection: Cell<Option<(usize, Selection, Option<Key>)>>,
+}
+
+/// A selection an app can own, by the name a record gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Selection {
+    Clipboard,
+    Primary,
+}
+
+impl Selection {
+    pub fn name(self) -> &'static str {
+        match self {
+            Selection::Clipboard => "clipboard",
+            Selection::Primary => "primary",
+        }
+    }
+
+    /// The interface of the devices that set it, and of its sources.
+    pub fn interfaces(self) -> (&'static str, &'static str) {
+        match self {
+            Selection::Clipboard => ("wl_data_device", "wl_data_source"),
+            Selection::Primary => (
+                "zwp_primary_selection_device_v1",
+                "zwp_primary_selection_source_v1",
+            ),
+        }
+    }
+
+    pub fn by_name(name: &str) -> Option<Self> {
+        [Selection::Clipboard, Selection::Primary]
+            .into_iter()
+            .find(|s| s.name() == name)
+    }
+
+    fn by_device(interface: &str) -> Option<Self> {
+        [Selection::Clipboard, Selection::Primary]
+            .into_iter()
+            .find(|s| s.interfaces().0 == interface)
+    }
+
+    fn by_source(interface: &str) -> Option<Self> {
+        [Selection::Clipboard, Selection::Primary]
+            .into_iter()
+            .find(|s| s.interfaces().1 == interface)
+    }
 }
 
 #[repr(C)]
@@ -1050,6 +1110,7 @@ impl Recorder {
             lib,
             display,
             clients: RefCell::new(HashMap::new()),
+            asked_selection: Cell::new(None),
         }));
         // SAFETY: the recorder lives forever, so the logger never outlives it.
         unsafe {
@@ -1130,6 +1191,33 @@ impl Recorder {
         for (object, old, new) in translations {
             log.translations.entry(object).or_default().push((old, new));
         }
+    }
+
+    /// Tells the recorder that bento took a new `selection`, from the request it's handling if
+    /// that asked for it: that request's app owns it now, and no other app does.
+    pub fn selection_taken(&self, selection: Selection) {
+        let asked = self
+            .asked_selection
+            .take()
+            .filter(|&(_, asked, _)| asked == selection);
+        let mut clients = self.clients.borrow_mut();
+        for log in clients.values_mut() {
+            log.selections.remove(&selection);
+        }
+        if let Some((client, _, Some(source))) = asked {
+            if let Some(log) = clients.get_mut(&client) {
+                log.selections.insert(selection, source);
+            }
+        }
+    }
+
+    /// Whether `client` owns `selection` with the source `source`.
+    pub fn owns(&self, client: *mut Client, selection: Selection, source: u32) -> bool {
+        let clients = self.clients.borrow();
+        clients
+            .get(&(client as usize))
+            .and_then(|log| log.selections.get(&selection))
+            .is_some_and(|key| key.id == source)
     }
 
     /// Holds what bento announces to `client`, an app a restart replays, about objects of
@@ -1230,6 +1318,33 @@ unsafe extern "C" fn log(
                 message.arguments_count as usize,
             )
         };
+        if direction == LOGGER_REQUEST {
+            // Only good while bento handles this request.
+            recorder.asked_selection.set(None);
+            let interface = str_from((recorder.lib.resource_get_class)(message.resource));
+            let selection = Selection::by_device(interface);
+            if let (Some(selection), "set_selection") =
+                (selection, str_from((*message.message).name))
+            {
+                let source = message.arguments.as_ref().and_then(|arg| {
+                    let source = arg.o;
+                    (!source.is_null())
+                        .then(|| log.key((recorder.lib.resource_get_id)(source.cast())))
+                });
+                recorder
+                    .asked_selection
+                    .set(Some((client as usize, selection, source)));
+            }
+        }
+        if direction == LOGGER_EVENT && str_from((*message.message).name) == "cancelled" {
+            let interface = str_from((recorder.lib.resource_get_class)(message.resource));
+            if let Some(selection) = Selection::by_source(interface) {
+                let source = log.key((recorder.lib.resource_get_id)(message.resource));
+                if log.selections.get(&selection) == Some(&source) {
+                    log.selections.remove(&selection);
+                }
+            }
+        }
         if direction == LOGGER_REQUEST
             && !log.translations.is_empty()
             && str_from((*message.message).name) == "ack_configure"

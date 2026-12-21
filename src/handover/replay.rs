@@ -35,7 +35,7 @@ use smithay::utils::SERIAL_COUNTER;
 use super::libwayland::{
     self, str_from, wl_argument, wl_interface, wl_message, Lib, SERVER_ID_START,
 };
-use super::recorder::{ClientInfo, InterfaceDesc, Record};
+use super::recorder::{ClientInfo, InterfaceDesc, Record, Recorder, Selection};
 use super::wire::{self, Arg, Header};
 use crate::niri::{NewClient, State};
 
@@ -71,6 +71,9 @@ pub struct Replayed {
     roles: Vec<Role>,
     /// Reads what bento sends the replay until the app's socket takes over.
     drain: RegistrationToken,
+    /// Selections the app owned that it couldn't claim again, by their sources, which hear
+    /// they're cancelled once the app hears again: until then, the app pastes from them.
+    unclaimed: Vec<(Selection, u32)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -245,6 +248,79 @@ impl Replay<'_> {
         }
         self.next_id = self.next_id.max(id + 1);
         Ok(())
+    }
+
+    /// Has the app claim again the selections it owned, as `record` names them, returning those
+    /// it couldn't. bento takes a selection only from the app that has the keyboard, so one of
+    /// its surfaces has it for the moment.
+    fn claim_selections(
+        &mut self,
+        lib: &Lib,
+        recorder: &Recorder,
+        wl_client: *mut libwayland::Client,
+        selections: &[(String, u32)],
+    ) -> Vec<(Selection, u32)> {
+        let selections: Vec<(Selection, u32)> = selections
+            .iter()
+            .filter_map(|(name, source)| Some((Selection::by_name(name)?, *source)))
+            .collect();
+        if selections.is_empty() {
+            return Vec::new();
+        }
+        // SAFETY: the client is live, and interface names live as long as bento.
+        let alive = |id: u32, interface: &str| unsafe {
+            let resource = (lib.client_get_object)(wl_client, id);
+            !resource.is_null() && str_from((lib.resource_get_class)(resource)) == interface
+        };
+
+        let dh = self.state.niri.display_handle.clone();
+        let roles = self.roles.iter().map(|role| match *role {
+            Role::Xdg(_, surface) | Role::Layer(_, surface) => surface,
+        });
+        let surfaces = self
+            .interfaces
+            .iter()
+            .filter(|(_, interface)| *interface == "wl_surface")
+            .map(|(id, _)| *id);
+        let surface = roles.chain(surfaces).find_map(|id| {
+            self.client
+                .object_from_protocol_id::<WlSurface>(&dh, id)
+                .ok()
+        });
+        if let (Some(surface), Some(keyboard)) = (surface, self.state.niri.seat.get_keyboard()) {
+            keyboard.set_focus(self.state, Some(surface), SERIAL_COUNTER.next_serial());
+        }
+
+        let mut unclaimed = Vec::new();
+        for (selection, source) in selections {
+            let (device_interface, source_interface) = selection.interfaces();
+            let device = self
+                .interfaces
+                .iter()
+                .find(|(id, interface)| {
+                    *interface == device_interface && alive(**id, device_interface)
+                })
+                .map(|(id, _)| *id);
+            let claimed = match device {
+                Some(device) if alive(source, source_interface) => {
+                    // set_selection(source, serial), whose serial bento doesn't check.
+                    let opcode = match selection {
+                        Selection::Clipboard => 1,
+                        Selection::Primary => 0,
+                    };
+                    let request =
+                        wire::message(device, opcode, &[Arg::Object(source), Arg::Uint(0)]);
+                    self.send(&request, &[]).is_ok()
+                        && self.pump(Duration::ZERO).is_ok()
+                        && recorder.owns(wl_client, selection, source)
+                }
+                _ => false,
+            };
+            if !claimed {
+                unclaimed.push((selection, source));
+            }
+        }
+        unclaimed
     }
 
     /// Ends the replay with every id below `next_id` free or taken, and waits until bento has
@@ -481,6 +557,7 @@ pub fn replay(
             replay.pump(Duration::ZERO)?;
         }
     }
+    let unclaimed = replay.claim_selections(lib, recorder, wl_client, &record.selections);
     // The app may give a new object any id it ever used that's free again, not only the next one
     // after its live objects: libwayland takes only ids within the ones it has seen.
     replay.finish(record.next_id)?;
@@ -503,6 +580,7 @@ pub fn replay(
     Ok(Replayed {
         name: super::app_name(credentials),
         drain,
+        unclaimed,
         feed: replay.feed,
         socket,
         client: replay.client,
@@ -918,6 +996,22 @@ pub fn swap_in(state: &mut State, app: Replayed) -> Result<(Client, Vec<Role>), 
         // in the order bento numbered them, so their ids come next to the ones the app knows.
         for event in held {
             event.send(lib, app.wl_client);
+        }
+        // A selection it owned and couldn't claim again is gone, which it hears as the source's
+        // cancelled.
+        for &(selection, source) in &app.unclaimed {
+            let (_, source_interface) = selection.interfaces();
+            let resource = (lib.client_get_object)(app.wl_client, source);
+            if resource.is_null()
+                || str_from((lib.resource_get_class)(resource)) != source_interface
+            {
+                continue;
+            }
+            let cancelled = match selection {
+                Selection::Clipboard => 2,
+                Selection::Primary => 1,
+            };
+            (lib.resource_post_event_array)(resource, cancelled, std::ptr::null_mut());
         }
     }
 

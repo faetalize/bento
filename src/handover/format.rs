@@ -19,7 +19,7 @@ use anyhow::{bail, ensure, Context};
 use serde_json::Value;
 
 /// The handover format this build writes for a build as new as itself.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// The oldest handover format this build reads and writes.
 pub const OLDEST: u32 = VERSION - MIGRATIONS.len() as u32;
@@ -35,11 +35,18 @@ pub struct Migration {
 }
 
 /// The changes to the format, oldest first. Version 2 is where conversions start.
-const MIGRATIONS: &[Migration] = &[Migration {
-    to: 3,
-    up: next_id_up,
-    down: next_id_down,
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        to: 3,
+        up: next_id_up,
+        down: next_id_down,
+    },
+    Migration {
+        to: 4,
+        up: selections_up,
+        down: selections_down,
+    },
+];
 
 /// Version 3: each app's record has `next_id`, one past the highest id the app ever gave an
 /// object. A version 2 record doesn't know it, so it gets room for this many objects past the
@@ -70,6 +77,23 @@ fn next_id_up(handover: &mut Value) -> anyhow::Result<()> {
 fn next_id_down(handover: &mut Value) -> anyhow::Result<()> {
     for record in records(handover)? {
         record.remove("next_id");
+    }
+    Ok(())
+}
+
+/// Version 4: each app's record has `selections`, the clipboard and primary selection the app
+/// owns, by the source that offers each. A version 3 record doesn't know them, as that bento
+/// didn't keep them.
+fn selections_up(handover: &mut Value) -> anyhow::Result<()> {
+    for record in records(handover)? {
+        record.insert(String::from("selections"), Value::Array(Vec::new()));
+    }
+    Ok(())
+}
+
+fn selections_down(handover: &mut Value) -> anyhow::Result<()> {
+    for record in records(handover)? {
+        record.remove("selections");
     }
     Ok(())
 }

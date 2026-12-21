@@ -58,7 +58,7 @@ use smithay::wayland::selection::primary_selection::{
 use smithay::wayland::selection::wlr_data_control::{
     DataControlHandler as WlrDataControlHandler, DataControlState as WlrDataControlState,
 };
-use smithay::wayland::selection::{SelectionHandler, SelectionTarget};
+use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::session_lock::{
     LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
 };
@@ -287,6 +287,21 @@ impl KeyboardShortcutsInhibitHandler for State {
 
 impl SelectionHandler for State {
     type SelectionUserData = Arc<[u8]>;
+
+    fn new_selection(
+        &mut self,
+        ty: SelectionTarget,
+        _source: Option<SelectionSource>,
+        _seat: Seat<Self>,
+    ) {
+        // Which app owns the selection, for a restart to give it back.
+        if let Some(recorder) = self.niri.recorder {
+            recorder.selection_taken(match ty {
+                SelectionTarget::Clipboard => crate::handover::recorder::Selection::Clipboard,
+                SelectionTarget::Primary => crate::handover::recorder::Selection::Primary,
+            });
+        }
+    }
 
     fn send_selection(
         &mut self,

@@ -417,6 +417,35 @@ fn an_app_keeps_two_tablets_through_restarts() {
     assert_eq!(f.client(id).state.tablets.len(), 2);
 }
 
+/// The app that has the clipboard keeps it through a restart: when bento then puts something of
+/// its own there, like a screenshot, the app hears it lost it. Until it does, it pastes what it
+/// copied itself.
+#[test]
+fn the_clipboard_stays_with_its_app() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    open_window(&mut f, id, "a");
+    let source = f.client(id).copy_text();
+    f.double_roundtrip(id);
+
+    assert_eq!(f.restart_server(&[(1, (1920, 1080))]), 1);
+    f.double_roundtrip(id);
+    {
+        let state = f.niri_state();
+        let mimes = vec![String::from("image/png")];
+        let data: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"png"[..]);
+        smithay::wayland::selection::data_device::set_data_device_selection(
+            &state.niri.display_handle,
+            &state.niri.seat,
+            mimes,
+            data,
+        );
+    }
+    f.double_roundtrip(id);
+    assert_eq!(f.client(id).state.cancelled_sources, [source]);
+}
+
 #[test]
 fn several_apps_carry_on() {
     let mut f = Fixture::new();
