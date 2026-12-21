@@ -8,8 +8,10 @@
 //!
 //! To update bento in place, the old image hands the session over ([`LogindSession::hand_over`]),
 //! its descriptors survive the exec ([`InheritedSession`]), and the new image carries on with it
-//! ([`LogindSession::resume`]) without taking control or any device again. logind never notices:
-//! the connection it knows as the session's controller stays open throughout.
+//! ([`LogindSession::resume`]) without taking control again. logind never notices: the connection
+//! it knows as the session's controller stays open throughout. Devices are the exception: the new
+//! image gives each one back and takes it afresh, since the old image's open files still hold what
+//! that image made with them.
 
 pub mod bus;
 pub mod wire;
@@ -392,8 +394,8 @@ impl LogindSession {
         Ok(Self::assemble(inner, seat_name, wake_source))
     }
 
-    /// Carries on with a session that another image handed over, without taking control or its
-    /// devices again: [`Session::open`] returns the handed-over descriptors.
+    /// Carries on with a session that another image handed over, without taking control again.
+    /// [`Session::open`] gives each handed-over device back to logind and takes it afresh.
     ///
     /// Signals that logind sent during the exec are waiting on the connection, and are handled
     /// as usual, including pauses that still need confirming.
@@ -525,18 +527,24 @@ impl Session for LogindSession {
 
         let rc = self.inner()?;
         let mut inner = rc.borrow_mut();
-        let fd = if let Some(fd) = inner.inherited.remove(&(major, minor)) {
-            // logind still counts it as taken: taking it again would fail.
-            debug!("reusing device {path:?} from the previous image");
-            fd
-        } else {
-            debug!("taking device {path:?}");
-            let body = vec![Value::U32(major), Value::U32(minor)];
-            let reply = inner.call_session("TakeDevice", body)?;
-            reply.into_fd(0).ok_or(Error::UnexpectedReply(
-                "TakeDevice didn't return a file descriptor",
-            ))?
-        };
+        let body = vec![Value::U32(major), Value::U32(minor)];
+        // The previous image's file still holds what that image made with it, such as a DRM
+        // file's framebuffers and buffers, which smithay can't set a device up over and which
+        // would stay allocated for as long as the file is open. logind still counts the device
+        // as taken, so taking it afresh means giving it back first.
+        let old = inner.inherited.remove(&(major, minor));
+        if old.is_some() {
+            debug!("giving back device {path:?} from the previous image");
+            inner.call_session("ReleaseDevice", body.clone())?;
+        }
+        debug!("taking device {path:?}");
+        let reply = inner.call_session("TakeDevice", body)?;
+        let fd = reply.into_fd(0).ok_or(Error::UnexpectedReply(
+            "TakeDevice didn't return a file descriptor",
+        ))?;
+        // The old file closes only now that the new one is open: a DRM device's last file
+        // closing hands the screen back to the text console for a moment.
+        drop(old);
         inner.devices.insert(fd.as_raw_fd(), (major, minor));
         Ok(fd)
     }

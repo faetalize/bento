@@ -428,13 +428,16 @@ fn collect_clients(
         };
         // SAFETY: the client's socket is open while the client lives.
         let socket = unsafe { BorrowedFd::borrow_raw(fd) };
-        let credentials = socket_peercred(socket)
-            .ok()
-            .map(|c| (c.pid.as_raw_nonzero().get(), c.uid.as_raw(), c.gid.as_raw()));
-        let name = app_name(credentials);
         let Some(info) = recorder.info(client) else {
             continue;
         };
+        // An app bento connected through a socket pair, such as a portal on its service channel,
+        // has bento's own credentials, which say nothing about the app.
+        let credentials = socket_peercred(socket)
+            .ok()
+            .filter(|_| !info.credentials_unknown)
+            .map(|c| (c.pid.as_raw_nonzero().get(), c.uid.as_raw(), c.gid.as_raw()));
+        let name = app_name(credentials);
         let (record, fds) = match recorder.export(client) {
             Ok(export) => export,
             Err(err) => {

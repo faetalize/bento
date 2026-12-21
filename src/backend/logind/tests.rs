@@ -62,6 +62,16 @@ impl FakeLogind {
             .count()
     }
 
+    /// The device calls received, in order.
+    fn device_calls(&self) -> Vec<String> {
+        let calls = self.calls.lock().unwrap();
+        calls
+            .iter()
+            .filter(|m| m.ends_with("Device"))
+            .cloned()
+            .collect()
+    }
+
     /// Waits until logind has received `member` `n` times.
     fn wait_for(&self, member: &str, n: usize) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -279,6 +289,9 @@ fn hands_the_session_to_a_new_process() {
     let logind = FakeLogind::start();
     let (mut session, notifier) = LogindSession::take_control(logind.connect()).unwrap();
     let old_fd = session.open(Path::new(DEVICE), OFlags::empty()).unwrap();
+    // Marks this image's open file, which the new image inherits, so that it can tell it from a
+    // fresh one.
+    rustix::fs::fcntl_setfl(&old_fd, OFlags::NONBLOCK).unwrap();
 
     let handover = session.hand_over().unwrap();
     // This image's session is done, and letting go of it mustn't release control.
@@ -305,10 +318,15 @@ fn hands_the_session_to_a_new_process() {
     );
     drop(old_fd);
 
-    // The new image took neither control nor the device again, and answered the pause.
+    // The new image didn't take control again, and answered the pause.
     assert_eq!(logind.count("TakeControl"), 1);
-    assert_eq!(logind.count("TakeDevice"), 1);
     assert!(logind.wait_for("PauseDeviceComplete", 1));
+    // It gave the device back and took it afresh: the old image's file still holds what that
+    // image made with it, like a DRM file's framebuffers.
+    assert_eq!(
+        logind.device_calls(),
+        ["TakeDevice", "ReleaseDevice", "TakeDevice"]
+    );
     // Control was released once, by the new image when it finished.
     assert!(logind.wait_for("ReleaseControl", 1));
     thread::sleep(Duration::from_millis(50));
@@ -323,6 +341,11 @@ fn carry_on(inherited: &str) {
     assert!(session.is_active());
 
     let fd = session.open(Path::new(DEVICE), OFlags::empty()).unwrap();
+    let flags = rustix::fs::fcntl_getfl(&fd).unwrap();
+    assert!(
+        !flags.contains(OFlags::NONBLOCK),
+        "the new image got the old image's file back"
+    );
     session.release_unclaimed_devices().unwrap();
 
     let mut event_loop = event_loop_with(notifier);
