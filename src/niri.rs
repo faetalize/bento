@@ -2960,7 +2960,9 @@ impl Niri {
         wallpapers.update(&config_);
 
         let hotkey_overlay = HotkeyOverlay::new(config.clone(), mod_key);
-        let show_hotkey_overlay = !config_.hotkey_overlay.skip_at_startup;
+        // At the start of a session, which a restart carries on rather than starts.
+        let show_hotkey_overlay =
+            !config_.hotkey_overlay.skip_at_startup && !crate::handover::is_resumed();
 
         let exit_confirm_dialog = ExitConfirmDialog::new(animation_clock.clone(), config.clone());
 
