@@ -41,12 +41,14 @@ use smithay::reexports::rustix::io::{fcntl_dupfd_cloexec, fcntl_getfd, fcntl_set
 use smithay::reexports::rustix::net::sockopt::socket_peercred;
 use smithay::reexports::wayland_server::backend::{ClientId, Credentials};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Serial, SERIAL_COUNTER};
 
 use self::recorder::{ClientInfo, Record, Recorder};
 use self::replay::Arriving;
 use crate::backend::logind::{InheritedSession, LogindSession, SessionHandover};
 use crate::backend::Backend;
+use crate::layout::SavedMonitor;
 use crate::niri::{Niri, State};
 use crate::utils::spawning::restore_nofile_rlimit;
 
@@ -66,6 +68,30 @@ struct Handover {
     wayland_socket: Option<String>,
     /// The latest serial handed out, which the new image goes past.
     serial: u32,
+    placement: Placement,
+}
+
+/// Where the windows were, for a restart to put them back.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Placement {
+    /// The layout engine's state, which a new instance of the same engine picks up.
+    engine: Option<(String, serde_json::Value)>,
+    monitors: Vec<SavedMonitor>,
+    /// The window with the keyboard.
+    focused: Option<u64>,
+}
+
+/// A window, as a restart saves it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedWindow {
+    /// Its `xdg_toplevel`'s id, in its app.
+    pub toplevel: u32,
+    pub id: u64,
+    /// What its tile had for the layout engine: the id the engine's saved state names it by, and
+    /// what the engine stored on it.
+    pub engine: crate::layout::tile::EngineTile,
+    pub workspace: u64,
+    pub floating: bool,
 }
 
 /// An app whose descriptors survive an exec, under the numbers recorded here.
@@ -76,6 +102,7 @@ struct InheritedClient {
     credentials: Option<(i32, u32, u32)>,
     info: ClientInfo,
     record: Record,
+    windows: Vec<SavedWindow>,
 }
 
 fn into_inherited(app: Arriving) -> io::Result<InheritedClient> {
@@ -93,6 +120,7 @@ fn into_inherited(app: Arriving) -> io::Result<InheritedClient> {
         credentials: app.credentials,
         info: app.info,
         record: app.record,
+        windows: app.windows,
     })
 }
 
@@ -113,6 +141,7 @@ unsafe fn from_inherited(app: InheritedClient) -> Arriving {
         credentials: app.credentials,
         info: app.info,
         record: app.record,
+        windows: app.windows,
     }
 }
 
@@ -134,6 +163,7 @@ static RECEIVED_CLIENTS: Mutex<Vec<Arriving>> = Mutex::new(Vec::new());
 /// The previous image's Wayland socket name and latest serial.
 static RECEIVED_SOCKET: Mutex<Option<String>> = Mutex::new(None);
 static RECEIVED_SERIAL: Mutex<u32> = Mutex::new(0);
+static RECEIVED_PLACEMENT: Mutex<Option<Placement>> = Mutex::new(None);
 /// The credentials of apps carried over: libwayland only knows the replay's connection's.
 static CREDENTIALS: Mutex<Option<HashMap<ClientId, (i32, u32, u32)>>> = Mutex::new(None);
 /// The thread bento runs on, the only one whose panics end it.
@@ -200,6 +230,7 @@ pub fn receive() {
         .collect();
     *RECEIVED_SOCKET.lock().unwrap() = handover.wayland_socket;
     *RECEIVED_SERIAL.lock().unwrap() = handover.serial;
+    *RECEIVED_PLACEMENT.lock().unwrap() = Some(handover.placement);
     info!("carrying on from the previous bento");
 }
 
@@ -233,7 +264,12 @@ fn set_credentials(client: ClientId, credentials: (i32, u32, u32)) {
 pub fn restore_clients(event_loop: &mut calloop::EventLoop<'static, State>, state: &mut State) {
     let arriving = std::mem::take(&mut *RECEIVED_CLIENTS.lock().unwrap());
     let serial = *RECEIVED_SERIAL.lock().unwrap();
-    restore(event_loop, state, arriving, serial);
+    let placement = RECEIVED_PLACEMENT
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap_or_default();
+    restore(event_loop, state, arriving, serial, placement);
 }
 
 fn restore(
@@ -241,11 +277,21 @@ fn restore(
     state: &mut State,
     arriving: Vec<Arriving>,
     serial: u32,
+    placement: Placement,
 ) -> Vec<smithay::reexports::wayland_server::Client> {
     let count = arriving.len();
     if count == 0 {
         return Vec::new();
     }
+    state
+        .niri
+        .layout
+        .restore_named_workspace_ids(&placement.monitors);
+    let saved_windows: Vec<SavedWindow> = arriving
+        .iter()
+        .flat_map(|app| app.windows.iter().cloned())
+        .collect();
+    state.niri.restoring_workspaces = placement.monitors.clone();
     let outputs = replay::probe_outputs(event_loop, state);
     let mut replayed = Vec::new();
     for app in arriving {
@@ -263,6 +309,32 @@ fn restore(
             Ok(app) => apps.push(app),
             Err(err) => warn!("couldn't carry an app over: {err}"),
         }
+    }
+
+    // Everything is there: put it back where it was.
+    let niri = &mut state.niri;
+    niri.restoring_windows.clear();
+    niri.layout.restore_workspace_order(&placement.monitors);
+    niri.restoring_workspaces.clear();
+    if let Some(focused) = placement.focused {
+        let window = niri
+            .layout
+            .windows()
+            .find(|(_, mapped)| mapped.id().get() == focused)
+            .map(|(_, mapped)| mapped.window.clone());
+        if let Some(window) = window {
+            niri.layout.activate_window(&window);
+        }
+    }
+    // The engine that ran meanwhile placed the windows as new ones, and stored that on them.
+    for saved in &saved_windows {
+        niri.layout.restore_engine_data(
+            |mapped| mapped.id().get() == saved.id,
+            saved.engine.data.clone(),
+        );
+    }
+    if let Some(engine) = placement.engine {
+        crate::layout::tiling::engine::reload_with_state(engine);
     }
     replay::catch_up(state, &apps);
     info!("carried {} of {count} apps over", apps.len());
@@ -282,7 +354,10 @@ fn app_name(credentials: Option<(i32, u32, u32)>) -> String {
 
 /// Takes the apps out of `recorder`'s bento, with their sockets and records, for another bento to
 /// carry on with. Apps it can't carry, it leaves behind, to be disconnected.
-fn collect_clients(recorder: &'static Recorder) -> Vec<Arriving> {
+fn collect_clients(
+    recorder: &'static Recorder,
+    windows: &mut HashMap<usize, Vec<SavedWindow>>,
+) -> Vec<Arriving> {
     let lib = recorder.lib();
     let mut apps = Vec::new();
     for client in recorder.clients() {
@@ -320,16 +395,64 @@ fn collect_clients(recorder: &'static Recorder) -> Vec<Arriving> {
             credentials,
             info,
             record,
+            windows: windows.remove(&(client as usize)).unwrap_or_default(),
         });
     }
     apps
 }
 
+/// What leaves with a restart besides the session: the apps, the latest serial handed out, which
+/// the next bento goes past, and where the windows were.
+struct Departing {
+    apps: Vec<Arriving>,
+    serial: u32,
+    placement: Placement,
+}
+
 impl State {
-    /// Takes the apps out of this bento for another to carry on with, with the latest serial
-    /// handed out, which the other goes past. They lose the keyboard and the pointer, which the
-    /// other gives back.
-    fn hand_over_apps(&mut self) -> (Vec<Arriving>, u32) {
+    /// Where the windows are, by the app they belong to.
+    fn save_placement(&self) -> (Placement, HashMap<usize, Vec<SavedWindow>>) {
+        let layout = &self.niri.layout;
+        let mut windows: HashMap<usize, Vec<SavedWindow>> = HashMap::new();
+        if let Some(lib) = libwayland::lib() {
+            for (_, _, ws) in layout.workspaces() {
+                for mapped in ws.windows() {
+                    let toplevel = mapped.toplevel().xdg_toplevel();
+                    let resource = toplevel.id().as_ptr();
+                    if resource.is_null() {
+                        continue;
+                    }
+                    // SAFETY: the toplevel is live, so its resource is.
+                    let client = unsafe { (lib.resource_get_client)(resource.cast()) };
+                    windows
+                        .entry(client as usize)
+                        .or_default()
+                        .push(SavedWindow {
+                            toplevel: toplevel.id().protocol_id(),
+                            id: mapped.id().get(),
+                            engine: ws
+                                .tiles()
+                                .find(|tile| tile.window().window == mapped.window)
+                                .map(|tile| tile.engine_tile())
+                                .unwrap_or_default(),
+                            workspace: ws.id().get(),
+                            floating: ws.is_floating(&mapped.window),
+                        });
+                }
+            }
+        }
+        let placement = Placement {
+            engine: crate::layout::tiling::engine::save_for_restart(),
+            monitors: layout.saved_workspaces(),
+            focused: layout.focus().map(|mapped| mapped.id().get()),
+        };
+        (placement, windows)
+    }
+
+    /// Takes the apps out of this bento for another to carry on with. They lose the keyboard and
+    /// the pointer, which the other gives back.
+    fn hand_over_apps(&mut self) -> Departing {
+        let (placement, mut windows) = self.save_placement();
         let serial = SERIAL_COUNTER.next_serial();
         if let Some(keyboard) = self.niri.seat.get_keyboard() {
             keyboard.set_focus(self, None, serial);
@@ -344,20 +467,26 @@ impl State {
             pointer.frame(self);
         }
         self.refresh_and_flush_clients();
-        let clients = self.niri.recorder.map(collect_clients).unwrap_or_default();
-        (clients, u32::from(SERIAL_COUNTER.next_serial()))
+        let apps = match self.niri.recorder {
+            Some(recorder) => collect_clients(recorder, &mut windows),
+            None => Vec::new(),
+        };
+        Departing {
+            apps,
+            serial: u32::from(SERIAL_COUNTER.next_serial()),
+            placement,
+        }
     }
 }
 
 /// Apps on their way from one bento to another in the same process, for tests.
 #[cfg(test)]
-pub struct AppsInTransit(Vec<Arriving>, u32);
+pub struct AppsInTransit(Departing);
 
 #[cfg(test)]
 impl State {
     pub fn hand_over_apps_for_test(&mut self) -> AppsInTransit {
-        let (apps, serial) = self.hand_over_apps();
-        AppsInTransit(apps, serial)
+        AppsInTransit(self.hand_over_apps())
     }
 }
 
@@ -369,7 +498,12 @@ pub fn restore_apps_for_test(
     state: &mut State,
     apps: AppsInTransit,
 ) -> usize {
-    restore(event_loop, state, apps.0, apps.1).len()
+    let Departing {
+        apps,
+        serial,
+        placement,
+    } = apps.0;
+    restore(event_loop, state, apps, serial, placement).len()
 }
 
 impl Niri {
@@ -498,7 +632,11 @@ impl State {
         };
         info!("restarting as {binary}");
 
-        let (clients, last_serial) = self.hand_over_apps();
+        let Departing {
+            apps: clients,
+            serial: last_serial,
+            placement,
+        } = self.hand_over_apps();
         let wayland_socket = self
             .niri
             .socket_name
@@ -512,7 +650,7 @@ impl State {
         self.niri.satellite = None;
         self.niri.stop_data_program();
 
-        let memfd = match write_handover(session, clients, wayland_socket, last_serial) {
+        let memfd = match write_handover(session, clients, wayland_socket, last_serial, placement) {
             Ok(memfd) => memfd,
             Err(err) => {
                 error!("error writing the handover: {err:#}");
@@ -616,6 +754,7 @@ fn write_handover(
     clients: Vec<Arriving>,
     wayland_socket: Option<String>,
     serial: u32,
+    placement: Placement,
 ) -> anyhow::Result<OwnedFd> {
     let session = session.map(SessionHandover::into_inherited).transpose()?;
     let clients = clients
@@ -628,6 +767,7 @@ fn write_handover(
         clients,
         wayland_socket,
         serial,
+        placement,
     })?;
     let mut file = File::from(memfd_create("bento-handover", MemfdFlags::CLOEXEC)?);
     file.write_all(&json)?;
@@ -700,11 +840,20 @@ fn fall_back_after_panic() {
 
     error!("this build of bento panicked: handing back to the previous one");
     let recorder = LIVE_RECORDER.try_with(Cell::get).ok().flatten();
-    let clients = recorder.map(collect_clients).unwrap_or_default();
+    // bento's state may be mid-change: the apps go back, but not where their windows were.
+    let clients = recorder
+        .map(|recorder| collect_clients(recorder, &mut HashMap::new()))
+        .unwrap_or_default();
     let wayland_socket = env::var("WAYLAND_DISPLAY").ok();
     let serial = u32::from(SERIAL_COUNTER.next_serial());
     remove_files_named_for_this_image();
-    match write_handover(session, clients, wayland_socket, serial) {
+    match write_handover(
+        session,
+        clients,
+        wayland_socket,
+        serial,
+        Placement::default(),
+    ) {
         Ok(memfd) => {
             let err = exec(Target::Fd(&exe), &memfd, None);
             error!("error handing back to the previous bento: {err}");
@@ -744,7 +893,7 @@ mod tests {
 
     #[test]
     fn handover_round_trip() {
-        let memfd = write_handover(None, Vec::new(), None, 0).unwrap();
+        let memfd = write_handover(None, Vec::new(), None, 0, Placement::default()).unwrap();
         let handover = read_handover(&memfd).unwrap();
         assert_eq!(handover.version, VERSION);
         assert!(handover.session.is_none());
@@ -760,6 +909,7 @@ mod tests {
             clients: Vec::new(),
             wayland_socket: None,
             serial: 0,
+            placement: Placement::default(),
         })
         .unwrap();
         let mut file = File::from(memfd_create("test", MemfdFlags::CLOEXEC).unwrap());

@@ -116,10 +116,15 @@ impl CompositorHandler for State {
                             (ResolvedWindowRules::default(), None, None, false)
                         };
 
+                    // A window a restart carried over opens where it was.
+                    let restored = self.niri.restoring_windows.remove(surface);
+
                     // The GTK about dialog sets min/max size after the initial configure but
                     // before mapping, so we need to compute open_floating at the last possible
                     // moment, that is here.
-                    let is_floating = rules.compute_open_floating(toplevel);
+                    let is_floating = restored
+                        .as_ref()
+                        .map_or_else(|| rules.compute_open_floating(toplevel), |r| r.floating);
 
                     // Figure out if we should activate the window.
                     let activate = rules.open_focused.map(|focus| {
@@ -129,6 +134,8 @@ impl CompositorHandler for State {
                             ActivateWindow::No
                         }
                     });
+                    // Focus comes back once all of them are there.
+                    let activate = restored.as_ref().map(|_| ActivateWindow::No).or(activate);
                     let activate = activate.unwrap_or_else(|| {
                         // Check the token timestamp again in case the window took a while between
                         // requesting activation and mapping.
@@ -166,13 +173,22 @@ impl CompositorHandler for State {
                     // The mapped pre-commit hook deals with dma-bufs on its own.
                     self.remove_default_dmabuf_pre_commit_hook(surface);
                     let hook = add_mapped_toplevel_pre_commit_hook(toplevel);
-                    let mapped = {
+                    let mut mapped = {
                         let config = self.niri.config.borrow();
                         Mapped::new(window, rules, hook, &config)
                     };
+                    if let Some(restored) = &restored {
+                        mapped.restore_id(crate::window::mapped::MappedId::restored(restored.id));
+                    }
                     let window = mapped.window.clone();
 
-                    let target = if let Some(p) = &parent {
+                    let restored_workspace = restored.as_ref().and_then(|r| {
+                        let saved = &self.niri.restoring_workspaces;
+                        self.niri.layout.ensure_saved_workspace(saved, r.workspace)
+                    });
+                    let target = if let Some(id) = restored_workspace {
+                        AddWindowTarget::Workspace(id)
+                    } else if let Some(p) = &parent {
                         // Open dialogs next to their parent window.
                         AddWindowTarget::NextTo(p)
                     } else if let Some(id) = workspace_id {
@@ -182,6 +198,10 @@ impl CompositorHandler for State {
                     } else {
                         AddWindowTarget::Auto
                     };
+                    // Its tile takes back what it had for the layout engine.
+                    let _engine_tile = restored
+                        .as_ref()
+                        .map(|r| crate::layout::tile::restore_next_tile(r.engine.clone()));
                     let output = self
                         .niri
                         .layout
@@ -215,7 +235,9 @@ impl CompositorHandler for State {
                     }
 
                     if let Some(output) = output {
-                        self.niri.layout.start_open_animation_for_window(&window);
+                        if restored.is_none() {
+                            self.niri.layout.start_open_animation_for_window(&window);
+                        }
 
                         let new_focus = self.niri.layout.focus().map(|m| &m.window);
                         if new_focus == Some(&window) {

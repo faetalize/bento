@@ -65,9 +65,14 @@ impl Fixture {
     /// `outputs`, carries on with the clients of the old one. Returns how many clients it carried
     /// over.
     pub fn restart_server(&mut self, outputs: &[(u8, (u16, u16))]) -> usize {
+        self.restart_server_with(Config::default(), outputs)
+    }
+
+    /// Restarts the server like `restart_server`, with `config`.
+    pub fn restart_server_with(&mut self, config: Config, outputs: &[(u8, (u16, u16))]) -> usize {
         let apps = self.state.server.state.hand_over_apps_for_test();
         self.handle.remove(self.server_source);
-        let old = std::mem::replace(&mut self.state.server, Server::new(Config::default()));
+        let old = std::mem::replace(&mut self.state.server, Server::new(config));
         drop(old);
 
         let server = &mut self.state.server;

@@ -48,6 +48,8 @@ pub struct Arriving {
     pub credentials: Option<(i32, u32, u32)>,
     pub info: ClientInfo,
     pub record: Record,
+    /// Where its windows were.
+    pub windows: Vec<super::SavedWindow>,
 }
 
 /// An app whose record was replayed, waiting for its socket to take over.
@@ -298,6 +300,7 @@ pub fn replay(
         credentials,
         info,
         record,
+        windows,
     } = arriving;
     let outputs = record.outputs.clone();
 
@@ -394,6 +397,24 @@ pub fn replay(
             ("xdg_surface", "get_toplevel" | "get_popup") => {
                 let xdg = request.target;
                 if let Some(&surface) = replay.xdg_surfaces.get(&xdg) {
+                    // The window opens where it was.
+                    let toplevel = request.creates.first().map(|(id, _)| *id);
+                    let saved = windows.iter().find(|w| Some(w.toplevel) == toplevel);
+                    if let Some(saved) = saved {
+                        // bento has to have made the surface to find it.
+                        replay.pump(Duration::ZERO)?;
+                        let dh = replay.state.niri.display_handle.clone();
+                        if let Ok(surface) = replay
+                            .client
+                            .object_from_protocol_id::<WlSurface>(&dh, surface)
+                        {
+                            replay
+                                .state
+                                .niri
+                                .restoring_windows
+                                .insert(surface, saved.clone());
+                        }
+                    }
                     let role = Role::Xdg(xdg, surface);
                     replay.unconfigured.insert(surface, role);
                     replay.roles.push(role);

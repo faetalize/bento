@@ -271,6 +271,10 @@ pub struct Niri {
     pub socket_name: Option<OsString>,
     /// Records what apps ask, so that a restart can carry them over.
     pub recorder: Option<&'static crate::handover::recorder::Recorder>,
+    /// Windows a restart is carrying over, until they open, with where they were.
+    pub restoring_windows: HashMap<WlSurface, crate::handover::SavedWindow>,
+    /// The workspaces as they were before a restart, while it carries windows over.
+    pub restoring_workspaces: Vec<crate::layout::SavedMonitor>,
 
     pub start_time: Instant,
 
@@ -3068,6 +3072,8 @@ impl Niri {
             scheduler,
             stop_signal,
             socket_name,
+            restoring_windows: HashMap::new(),
+            restoring_workspaces: Vec::new(),
             // SAFETY: the display outlives the recorder's use of it: bento's.
             recorder: unsafe {
                 crate::handover::recorder::Recorder::install(

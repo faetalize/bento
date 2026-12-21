@@ -360,6 +360,25 @@ pub trait LayoutElement {
     fn on_commit(&mut self, serial: Serial);
 }
 
+/// A monitor's workspaces, as a restart saves them for the next bento.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SavedMonitor {
+    pub output: String,
+    /// In order.
+    pub workspaces: Vec<SavedWorkspace>,
+    /// The index of the one shown.
+    pub active: usize,
+}
+
+/// A workspace, as a restart saves it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SavedWorkspace {
+    pub id: u64,
+    pub name: Option<String>,
+    /// The engine id of its active tiled window, which the host tells the engine.
+    pub active: Option<u64>,
+}
+
 #[derive(Debug)]
 pub struct Layout<W: LayoutElement> {
     /// Monitors and workspaes in the layout.
@@ -807,6 +826,149 @@ impl RenderLayer {
 }
 
 impl<W: LayoutElement> Layout<W> {
+    /// Every monitor's workspaces, for a restart to bring back.
+    pub fn saved_workspaces(&self) -> Vec<SavedMonitor> {
+        self.monitors()
+            .map(|mon| SavedMonitor {
+                output: mon.output_name().clone(),
+                workspaces: mon
+                    .workspaces
+                    .iter()
+                    .map(|ws| SavedWorkspace {
+                        id: ws.id().get(),
+                        name: ws.name.clone(),
+                        active: ws.scrolling().active_engine_id(),
+                    })
+                    .collect(),
+                active: mon.active_workspace_idx,
+            })
+            .collect()
+    }
+
+    /// Gives the named workspaces the IDs they had before a restart, as `saved` has them: they
+    /// exist already, from the config.
+    pub fn restore_named_workspace_ids(&mut self, saved: &[SavedMonitor]) {
+        let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set else {
+            return;
+        };
+        for mon in monitors {
+            let Some(saved) = saved.iter().find(|m| m.output == *mon.output_name()) else {
+                continue;
+            };
+            for saved in &saved.workspaces {
+                let (id, Some(name)) = (&saved.id, &saved.name) else {
+                    continue;
+                };
+                if let Some(ws) = mon
+                    .workspaces
+                    .iter_mut()
+                    .find(|ws| ws.name.as_ref() == Some(name))
+                {
+                    ws.restore_id(WorkspaceId::restored(*id));
+                }
+            }
+        }
+    }
+
+    /// Makes sure the workspace with ID `id` before a restart is there, about where `saved` has
+    /// it, for a window carried over to open on. Workspaces come back only as their windows do,
+    /// as an empty one would be cleaned up.
+    pub fn ensure_saved_workspace(
+        &mut self,
+        saved: &[SavedMonitor],
+        id: u64,
+    ) -> Option<WorkspaceId> {
+        let ws_id = WorkspaceId::restored(id);
+        if self.find_workspace_by_id(ws_id).is_some() {
+            return Some(ws_id);
+        }
+        let (saved_mon, index) = saved.iter().find_map(|mon| {
+            let index = mon.workspaces.iter().position(|ws| ws.id == id)?;
+            Some((mon, index))
+        })?;
+        let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set else {
+            return None;
+        };
+        let mon = match monitors
+            .iter()
+            .position(|m| *m.output_name() == saved_mon.output)
+        {
+            Some(i) => &mut monitors[i],
+            // The monitor is gone: the first one takes its workspaces.
+            None => monitors.first_mut()?,
+        };
+        // Before the empty one at the end, which stays last.
+        let idx = index.min(mon.workspaces.len().saturating_sub(1));
+        mon.add_workspace_at(idx);
+        let ws = &mut mon.workspaces[idx];
+        ws.restore_id(ws_id);
+        ws.name.clone_from(&saved_mon.workspaces[index].name);
+        Some(ws_id)
+    }
+
+    /// Gives the tile of the window that `is_window` picks back what the layout engine stored on
+    /// it before a restart, for the engine to find when it reloads.
+    pub fn restore_engine_data(
+        &mut self,
+        is_window: impl Fn(&W) -> bool,
+        data: Option<(String, serde_json::Value)>,
+    ) {
+        for ws in self.workspaces_mut() {
+            if let Some(tile) = ws.tiles_mut().find(|t| is_window(t.window())) {
+                tile.layout_data = data;
+                return;
+            }
+        }
+    }
+
+    /// Puts the workspaces back in the order they had before a restart, as `saved` has them,
+    /// showing the ones that were shown.
+    pub fn restore_workspace_order(&mut self, saved: &[SavedMonitor]) {
+        let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set else {
+            return;
+        };
+        for mon in monitors {
+            let Some(saved) = saved.iter().find(|m| m.output == *mon.output_name()) else {
+                continue;
+            };
+            let position = |id: WorkspaceId| {
+                saved
+                    .workspaces
+                    .iter()
+                    .position(|ws| ws.id == id.get())
+                    .unwrap_or(usize::MAX)
+            };
+            // The ones that didn't come back, like the empty one at the end, go last, in order.
+            mon.workspaces.sort_by_key(|ws| position(ws.id()));
+            // The empty one at the end takes back its id too, if it was there.
+            if let (Some(saved_last), Some(last)) =
+                (saved.workspaces.last(), mon.workspaces.last_mut())
+            {
+                if saved_last.name.is_none()
+                    && !last.has_windows_or_name()
+                    && position(last.id()) == usize::MAX
+                {
+                    last.restore_id(WorkspaceId::restored(saved_last.id));
+                }
+            }
+            // Each shows the window it showed, for the engine to hear when it reloads.
+            for ws in &mut mon.workspaces {
+                let saved = saved.workspaces.iter().find(|s| s.id == ws.id().get());
+                if let Some(active) = saved.and_then(|s| s.active) {
+                    ws.scrolling_mut().restore_active(active);
+                }
+            }
+            let shown = saved.workspaces.get(saved.active).map(|ws| ws.id);
+            if let Some(idx) = mon
+                .workspaces
+                .iter()
+                .position(|ws| Some(ws.id().get()) == shown)
+            {
+                mon.active_workspace_idx = idx;
+            }
+        }
+    }
+
     pub fn new(clock: Clock, config: &Config) -> Self {
         Self::with_options_and_workspaces(clock, config, Options::from_config(config))
     }

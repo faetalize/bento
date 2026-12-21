@@ -879,6 +879,32 @@ pub fn fail(error: String) {
     });
 }
 
+/// The running layout's state, saved for the same layout in the next bento after a restart.
+pub fn save_for_restart() -> Option<(String, serde_json::Value)> {
+    ENGINE.with_borrow(|engine| engine.as_ref()?.save_state())
+}
+
+/// Loads the running layout again, as if its previous instance had saved `saved`: the windows
+/// that are there come to it the way they do after a reload, which puts them back where `saved`
+/// has them. A restart does this once it has carried the windows over.
+pub fn reload_with_state(saved: (String, serde_json::Value)) {
+    ENGINE.with_borrow_mut(|engine| {
+        let Some(old) = engine.as_ref() else {
+            return;
+        };
+        let config = old.config.clone();
+        let loaded =
+            read_source(&config).and_then(|(name, source)| Engine::load(&config, source, &name));
+        match loaded {
+            Ok(mut new) => {
+                new.saved = Some(saved);
+                *engine = Some(new);
+            }
+            Err(err) => warn!("error loading the layout engine again: {err:?}"),
+        }
+    });
+}
+
 /// Current engine generation, or 0 if no layout is loaded.
 pub fn generation() -> u64 {
     ENGINE.with_borrow(|engine| engine.as_ref().map_or(0, |engine| engine.generation))

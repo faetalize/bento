@@ -1,3 +1,4 @@
+use niri_config::{Action, Config};
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -177,4 +178,85 @@ fn several_apps_carry_on() {
     f.double_roundtrip(first);
     f.double_roundtrip(second);
     assert_eq!(titles(&mut f), ["first", "second", "third"]);
+}
+
+/// Each window's ID, the index of its workspace on its monitor, and whether it floats.
+fn placement(f: &mut Fixture) -> Vec<(u64, usize, bool)> {
+    let mut placement: Vec<_> = f
+        .niri()
+        .layout
+        .workspaces()
+        .flat_map(|(_, idx, ws)| {
+            ws.windows()
+                .map(move |w| (w.id().get(), idx, ws.is_floating(&w.window)))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    placement.sort();
+    placement
+}
+
+fn focused(f: &mut Fixture) -> Option<u64> {
+    f.niri().layout.focus().map(|w| w.id().get())
+}
+
+fn shown_workspace(f: &mut Fixture) -> usize {
+    let output = f.niri_output(1);
+    let mon = f.niri().layout.monitor_for_output(&output).unwrap();
+    mon.active_workspace_idx()
+}
+
+fn act(f: &mut Fixture, id: ClientId, action: Action) {
+    f.niri_state().do_action(action, false);
+    f.double_roundtrip(id);
+}
+
+fn config_with_engine(engine: &str) -> Config {
+    Config::parse_mem(&format!("tiling {{\n    layout \"{engine}\"\n}}\n")).unwrap()
+}
+
+/// Opens windows over two workspaces under `engine`, with one floating, restarts, and checks
+/// that each comes back where it was, and that the engine's state is as it was.
+fn windows_come_back_under(engine: &str) {
+    let mut f = Fixture::with_config(config_with_engine(engine));
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    open_window(&mut f, id, "a");
+    open_window(&mut f, id, "b");
+    open_window(&mut f, id, "c");
+    open_window(&mut f, id, "d");
+    // "d" goes down a workspace, and back on the first one, "c" floats.
+    act(&mut f, id, Action::MoveWindowToWorkspaceDown(true));
+    act(&mut f, id, Action::FocusWorkspaceUp);
+    act(&mut f, id, Action::ToggleWindowFloating);
+
+    let before = placement(&mut f);
+    let focused_before = focused(&mut f);
+    let engine_before = crate::layout::tiling::engine::exposed_state().unwrap();
+    assert_eq!(before.iter().filter(|(_, ws, _)| *ws == 1).count(), 1);
+
+    f.restart_server_with(config_with_engine(engine), &[(1, (1920, 1080))]);
+    f.double_roundtrip(id);
+    f.double_roundtrip(id);
+
+    assert_eq!(placement(&mut f), before);
+    assert_eq!(focused(&mut f), focused_before);
+    assert_eq!(shown_workspace(&mut f), 0);
+    let engine_after = crate::layout::tiling::engine::exposed_state().unwrap();
+    assert_eq!(engine_after, engine_before);
+}
+
+#[test]
+fn windows_come_back_where_they_were() {
+    windows_come_back_under("bento");
+}
+
+#[test]
+fn windows_come_back_where_they_were_under_niri() {
+    windows_come_back_under("niri");
+}
+
+#[test]
+fn windows_come_back_where_they_were_under_windows11() {
+    windows_come_back_under("windows11");
 }

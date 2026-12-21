@@ -538,6 +538,19 @@ impl<W: LayoutElement> TilingSpace<W> {
         self.active
     }
 
+    /// Takes the id its workspace had before a restart, before the engine learns it.
+    pub(in crate::layout) fn restore_id(&mut self, id: u64) {
+        self.id = id;
+    }
+
+    /// Makes the window with engine id `id` the active one again, as it was before a restart,
+    /// if it's there.
+    pub(in crate::layout) fn restore_active(&mut self, id: u64) {
+        if self.idx_of_layout_id(id).is_some() {
+            self.active = Some(id);
+        }
+    }
+
     /// Where the layout put a window on the canvas, with its borders.
     pub fn canvas_rect(&self, id: &W::Id) -> Option<Rectangle<f64, Logical>> {
         self.data[self.idx_of(id)?].rect
