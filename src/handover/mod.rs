@@ -413,6 +413,10 @@ fn restore(
     }
     replay::retarget_configures(state, &mut replayed, serial);
     replay::forget_focus(state);
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_SWAP.with(|hook| hook.borrow_mut().take()) {
+        hook(event_loop, state);
+    }
     let mut apps = Vec::new();
     for app in replayed {
         match replay::swap_in(state, app) {
@@ -590,6 +594,22 @@ impl State {
             placement,
         }
     }
+}
+
+#[cfg(test)]
+type BeforeSwap = Box<dyn FnOnce(&mut calloop::EventLoop<'static, State>, &mut State)>;
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_SWAP: RefCell<Option<BeforeSwap>> = const { RefCell::new(None) };
+}
+
+/// Has the next restore run `hook` once the apps are replayed, before their sockets take over.
+#[cfg(test)]
+pub fn before_swap_for_test(
+    hook: impl FnOnce(&mut calloop::EventLoop<'static, State>, &mut State) + 'static,
+) {
+    BEFORE_SWAP.with(|before| *before.borrow_mut() = Some(Box::new(hook)));
 }
 
 /// Apps on their way from one bento to another in the same process, for tests.

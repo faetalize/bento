@@ -22,7 +22,8 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use calloop::EventLoop;
+use calloop::generic::Generic;
+use calloop::{EventLoop, Interest, Mode, PostAction, RegistrationToken};
 use smithay::reexports::rustix;
 use smithay::reexports::rustix::net::{
     sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags,
@@ -67,6 +68,8 @@ pub struct Replayed {
     popups: Vec<u32>,
     /// The windows and panels, which get a configure of their own once the app hears again.
     roles: Vec<Role>,
+    /// Reads what bento sends the replay until the app's socket takes over.
+    drain: RegistrationToken,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,6 +102,9 @@ struct Replay<'a> {
     popups: Vec<u32>,
     /// The monitor each bound `wl_output` names.
     output_names: HashMap<u32, String>,
+    /// The callback of the sync that ends the replay, and whether bento answered it.
+    marker: Option<u32>,
+    marker_answered: bool,
 }
 
 fn err(what: impl std::fmt::Display) -> String {
@@ -138,6 +144,10 @@ impl Replay<'_> {
     }
 
     fn event(&mut self, header: Header, message: &[u8]) -> Result<(), String> {
+        if self.marker == Some(header.object) && header.opcode == 0 {
+            self.marker_answered = true;
+            return Ok(());
+        }
         if header.object == 1 && header.opcode == 0 {
             let args = wire::parse("ous", message).unwrap_or_default();
             let object = args.first().and_then(Arg::uint).unwrap_or(0);
@@ -233,6 +243,26 @@ impl Replay<'_> {
             self.next_id += 1;
         }
         self.next_id = self.next_id.max(id + 1);
+        Ok(())
+    }
+
+    /// Ends the replay with every id below `next_id` free or taken, and waits until bento has
+    /// handled every request. It reads only so much at a time, and what it hasn't read when the
+    /// app's socket takes over would be lost, or cut in two. bento answers a sync only after the
+    /// requests before it, and the sync's callback takes `next_id`, after placeholders for the
+    /// ids before it.
+    fn finish(&mut self, next_id: u32) -> Result<(), String> {
+        let marker = next_id.max(self.next_id);
+        self.make_room(marker)?;
+        self.marker = Some(marker);
+        self.send(&wire::message(1, 0, &[Arg::NewId(marker)]), &[])?;
+        let deadline = Instant::now() + CONFIGURE_TIMEOUT;
+        while !self.marker_answered {
+            if Instant::now() > deadline {
+                return Err(String::from("bento didn't get to the end of the replay"));
+            }
+            self.pump(Duration::from_millis(1))?;
+        }
         Ok(())
     }
 
@@ -337,6 +367,8 @@ pub fn replay(
         roles: Vec::new(),
         popups: Vec::new(),
         output_names: HashMap::new(),
+        marker: None,
+        marker_answered: false,
     };
     let stream = decode_hex(&record.stream)?;
     let mut fds = fds.into_iter();
@@ -443,8 +475,7 @@ pub fn replay(
     }
     // The app may give a new object any id it ever used that's free again, not only the next one
     // after its live objects: libwayland takes only ids within the ones it has seen.
-    replay.make_room(record.next_id)?;
-    replay.pump(Duration::ZERO)?;
+    replay.finish(record.next_id)?;
 
     let pending = record
         .pending_configures
@@ -460,7 +491,9 @@ pub fn replay(
         })
         .collect();
 
+    let drain = drain_until_swap(replay.state, &replay.feed)?;
     Ok(Replayed {
+        drain,
         feed: replay.feed,
         socket,
         client: replay.client,
@@ -509,6 +542,8 @@ pub fn probe_outputs(
             roles: Vec::new(),
             popups: Vec::new(),
             output_names: HashMap::new(),
+            marker: None,
+            marker_answered: false,
         };
         // wl_display.get_registry.
         replay.send(&wire::message(1, 1, &[Arg::NewId(2)]), &[])?;
@@ -802,15 +837,22 @@ pub fn catch_up(state: &mut State, apps: &[(Client, Vec<Role>)]) {
 }
 
 /// Swaps an app's own socket in for the replay's connection, under libwayland.
-pub fn swap_in(state: &mut State, mut app: Replayed) -> Result<(Client, Vec<Role>), String> {
+pub fn swap_in(state: &mut State, app: Replayed) -> Result<(Client, Vec<Role>), String> {
     let lib = libwayland::lib().ok_or("libwayland-server can't be reached")?;
-    // Only flushes: a refresh would hand the focus back before the app can hear it.
-    let _ = state.niri.display_handle.flush_clients();
-    // bento's answers to the replay go nowhere.
-    let mut buf = [0u8; 16 * 1024];
-    while let Ok(n) = app.feed.read(&mut buf) {
-        if n == 0 {
-            return Err(String::from("bento closed the connection"));
+    state.niri.event_loop.remove(app.drain);
+    // Everything bento has for the replay goes to it, and nowhere, before the app's socket takes
+    // its place: what's left would reach the app, maybe cut mid-message. When a flush leaves
+    // nothing to read, bento had nothing more. Only flushes: a refresh would hand the focus back
+    // before the app can hear it.
+    let mut rounds = 0;
+    loop {
+        let _ = state.niri.display_handle.flush_clients();
+        if drain(&app.feed)? == 0 {
+            break;
+        }
+        rounds += 1;
+        if rounds > 10_000 {
+            return Err(String::from("bento wouldn't stop talking to the replay"));
         }
     }
 
@@ -873,6 +915,40 @@ pub fn swap_in(state: &mut State, mut app: Replayed) -> Result<(Client, Vec<Role
     }
     let _ = state.niri.display_handle.flush_clients();
     Ok((app.client, app.roles))
+}
+
+/// Reads what bento sends the replay's connection whenever the event loop runs, until the app's
+/// socket takes over. bento buffers only so much for a connection, and drops the app when that's
+/// full; the replays of other apps keep it talking meanwhile.
+fn drain_until_swap(state: &mut State, feed: &UnixStream) -> Result<RegistrationToken, String> {
+    let reader = feed.try_clone().map_err(err)?;
+    let watched = feed.try_clone().map_err(err)?;
+    let source = Generic::new(watched, Interest::READ, Mode::Level);
+    state
+        .niri
+        .event_loop
+        .insert_source(source, move |_, _, _| match drain(&reader) {
+            Ok(_) => Ok(PostAction::Continue),
+            // The swap finds out.
+            Err(_) => Ok(PostAction::Remove),
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// Reads and drops what's waiting on `feed`, returning how much it was.
+fn drain(feed: &UnixStream) -> Result<usize, String> {
+    let mut buf = [0u8; 16 * 1024];
+    let mut total = 0;
+    loop {
+        // Descriptors bento sends, like keymaps, are closed with what's read.
+        match (&*feed).read(&mut buf) {
+            Ok(0) => return Err(String::from("bento closed the connection")),
+            Ok(n) => total += n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(total),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+            Err(e) => return Err(err(e)),
+        }
+    }
 }
 
 /// The other descriptors of this process that are the same socket as `fd`.

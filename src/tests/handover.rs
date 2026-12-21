@@ -21,6 +21,19 @@ fn titles(f: &mut Fixture) -> Vec<String> {
     titles
 }
 
+/// A roundtrip that gives up when bento doesn't answer, rather than waiting forever.
+fn roundtrip_or_fail(f: &mut Fixture, id: ClientId) {
+    let data = f.client(id).send_sync();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !data.done.load(std::sync::atomic::Ordering::Relaxed) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "bento didn't answer the app"
+        );
+        f.dispatch();
+    }
+}
+
 /// Opens a window titled `title` and shows it.
 fn open_window(f: &mut Fixture, id: ClientId, title: &str) -> WlSurface {
     let window = f.client(id).create_window();
@@ -204,6 +217,62 @@ fn an_app_can_reuse_any_id_it_freed() {
     assert_eq!(written, 12);
     f.double_roundtrip(id);
     assert_eq!(titles(&mut f), ["a"]);
+}
+
+/// What bento sends the replay's connection, before the app's socket takes its place, stays
+/// with the replay, however much of it there is.
+#[test]
+fn what_bento_sends_the_replay_stays_with_it() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    open_window(&mut f, id, "a");
+
+    // As the replays of other apps do: a lot to say, a little at a time.
+    crate::handover::before_swap_for_test(|event_loop, state| {
+        let toplevel = state.niri.xdg_shell_state.toplevel_surfaces()[0].clone();
+        for _ in 0..2000 {
+            toplevel.send_configure();
+            let _ = state.niri.display_handle.flush_clients();
+            event_loop
+                .dispatch(Some(std::time::Duration::ZERO), state)
+                .unwrap();
+        }
+    });
+    assert_eq!(f.restart_server(&[(1, (1920, 1080))]), 1);
+    f.double_roundtrip(id);
+    f.double_roundtrip(id);
+    assert_eq!(titles(&mut f), ["a"]);
+}
+
+/// The replay ends with requests that take more than bento reads at once.
+#[test]
+fn a_long_replay_is_read_to_the_end() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let surface = open_window(&mut f, id, "a");
+    let title = "t".repeat(3900);
+    let app_id = "a".repeat(3900);
+    let window = f.client(id).window(&surface);
+    window.set_title(&title);
+    window.xdg_toplevel.set_app_id(app_id.clone());
+    window.commit();
+    f.double_roundtrip(id);
+
+    assert_eq!(f.restart_server(&[(1, (1920, 1080))]), 1);
+    roundtrip_or_fail(&mut f, id);
+    f.double_roundtrip(id);
+    let app_ids: Vec<Option<String>> = f
+        .niri()
+        .layout
+        .windows()
+        .map(|(_, mapped)| {
+            crate::utils::with_toplevel_role(mapped.toplevel(), |role| role.app_id.clone())
+        })
+        .collect();
+    assert_eq!(titles(&mut f), [title]);
+    assert_eq!(app_ids, [Some(app_id)]);
 }
 
 #[test]
