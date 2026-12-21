@@ -196,6 +196,19 @@ fn placement(f: &mut Fixture) -> Vec<(u64, usize, bool)> {
     placement
 }
 
+/// The root each workspace's drawn tree should have, by the workspace's ID, next to the one it
+/// has.
+fn tree_roots(f: &mut Fixture) -> Vec<(String, String)> {
+    f.niri()
+        .layout
+        .workspaces()
+        .map(|(_, _, ws)| {
+            let root = ws.scrolling().tree().root_id().to_owned();
+            (format!("r{}", ws.id().get()), root)
+        })
+        .collect()
+}
+
 fn focused(f: &mut Fixture) -> Option<u64> {
     f.niri().layout.focus().map(|w| w.id().get())
 }
@@ -244,6 +257,10 @@ fn windows_come_back_under(engine: &str) {
     assert_eq!(shown_workspace(&mut f), 0);
     let engine_after = crate::layout::tiling::engine::exposed_state().unwrap();
     assert_eq!(engine_after, engine_before);
+    // The engine draws into a workspace's tree by the workspace's ID.
+    for (expected, root) in tree_roots(&mut f) {
+        assert_eq!(root, expected);
+    }
 }
 
 #[test]

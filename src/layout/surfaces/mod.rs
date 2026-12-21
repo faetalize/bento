@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::mem;
 
 use niri_config::{Animations, Color};
 use serde::Deserialize;
@@ -567,6 +568,30 @@ impl Tree {
 
     pub fn root_id(&self) -> &str {
         &self.root
+    }
+
+    /// Names the root after `workspace`, for a workspace that takes back the ID it had before a
+    /// restart.
+    pub fn rename_root(&mut self, workspace: u64) {
+        let root = format!("r{workspace}");
+        if root == self.root {
+            return;
+        }
+        let old = mem::replace(&mut self.root, root.clone());
+        let Some(node) = self.nodes.remove(&old) else {
+            return;
+        };
+        for child in &node.children {
+            if let Some(child) = self.nodes.get_mut(child) {
+                child.parent = Some(root.clone());
+            }
+        }
+        self.nodes.insert(root.clone(), node);
+        for hovered in &mut self.hovered {
+            if *hovered == old {
+                *hovered = root.clone();
+            }
+        }
     }
 
     /// Whether the tree has a node, in it or created by the engine and not put in yet.

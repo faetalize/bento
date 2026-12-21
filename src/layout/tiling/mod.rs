@@ -541,6 +541,7 @@ impl<W: LayoutElement> TilingSpace<W> {
     /// Takes the id its workspace had before a restart, before the engine learns it.
     pub(in crate::layout) fn restore_id(&mut self, id: u64) {
         self.id = id;
+        self.tree.rename_root(id);
     }
 
     /// Makes the window with engine id `id` the active one again, as it was before a restart,
