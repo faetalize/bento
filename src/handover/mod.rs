@@ -490,6 +490,12 @@ impl State {
     }
 }
 
+/// Lets go of the keyboard and the pointer, as a restore does before swapping the apps in.
+#[cfg(test)]
+pub fn forget_focus_for_test(state: &mut State) {
+    replay::forget_focus(state);
+}
+
 /// Carries apps handed over by another bento in this process into this one, returning how many
 /// made it.
 #[cfg(test)]

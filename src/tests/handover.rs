@@ -260,3 +260,46 @@ fn windows_come_back_where_they_were_under_niri() {
 fn windows_come_back_where_they_were_under_windows11() {
     windows_come_back_under("windows11");
 }
+
+#[test]
+fn letting_go_of_the_focus_unmarks_the_focused_window() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    open_window(&mut f, id, "a");
+    open_window(&mut f, id, "b");
+    assert_eq!(
+        f.niri()
+            .layout
+            .windows()
+            .filter(|(_, m)| m.is_focused())
+            .count(),
+        1
+    );
+
+    // A restore lets go of the focus, then gives it to the window that had it before the
+    // restart, which isn't necessarily the one that had it during the replay.
+    crate::handover::forget_focus_for_test(f.niri_state());
+    let a = f
+        .niri()
+        .layout
+        .windows()
+        .map(|(_, m)| m.window.clone())
+        .find(|w| {
+            w.toplevel().is_some_and(|t| {
+                crate::utils::with_toplevel_role(t, |r| r.title.as_deref() == Some("a"))
+            })
+        })
+        .unwrap();
+    f.niri().layout.activate_window(&a);
+    f.niri_state().update_keyboard_focus();
+
+    let focused: Vec<u64> = f
+        .niri()
+        .layout
+        .windows()
+        .filter(|(_, m)| m.is_focused())
+        .map(|(_, m)| m.id().get())
+        .collect();
+    assert_eq!(focused.len(), 1, "focused: {focused:?}");
+}

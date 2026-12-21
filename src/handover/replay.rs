@@ -740,6 +740,16 @@ pub fn forget_focus(state: &mut State) {
     if let Some(keyboard) = state.niri.seat.get_keyboard() {
         keyboard.set_focus(state, None, serial);
     }
+    // The window that has it stops being marked focused, as a focus change would unmark it.
+    if let crate::niri::KeyboardFocus::Layout {
+        surface: Some(surface),
+    } = &state.niri.keyboard_focus
+    {
+        let surface = surface.clone();
+        if let Some((mapped, _)) = state.niri.layout.find_window_and_output_mut(&surface) {
+            mapped.set_is_focused(false);
+        }
+    }
     state.niri.keyboard_focus = crate::niri::KeyboardFocus::Layout { surface: None };
     if let Some(pointer) = state.niri.seat.get_pointer() {
         let event = smithay::input::pointer::MotionEvent {
