@@ -360,6 +360,47 @@ fn carry_on(inherited: &str) {
     drop(fd);
 }
 
+/// A handover that doesn't happen gives the session back, working as before.
+#[test]
+fn takes_the_session_back() {
+    let logind = FakeLogind::start();
+    let (mut session, notifier) = LogindSession::take_control(logind.connect()).unwrap();
+    let fd = session.open(Path::new(DEVICE), OFlags::empty()).unwrap();
+
+    let handover = session.hand_over().unwrap();
+    assert!(matches!(
+        session.open(Path::new(DEVICE), OFlags::empty()),
+        Err(Error::SessionLost)
+    ));
+    // What logind sends meanwhile waits for the session to come back.
+    logind.pause_device(LOGIND_NAME, "pause");
+    // As a restart that's called off does it: recorded for the exec, then taken back.
+    let inherited = handover.into_inherited();
+    // SAFETY: the descriptors were recorded just above, and nothing else owns them.
+    let handover = unsafe { inherited.into_handover() }.unwrap();
+    session.take_back(handover).unwrap();
+
+    let mut event_loop = event_loop_with(notifier);
+    let mut events = Vec::new();
+    dispatch_until(&mut event_loop, &mut events, |e| !e.is_empty());
+    assert!(
+        matches!(events[..], [SessionEvent::PauseSession]),
+        "{events:?}"
+    );
+    assert!(logind.wait_for("PauseDeviceComplete", 1));
+
+    // The device this image had open is still its own, and it takes others as before.
+    session.close(fd).unwrap();
+    let _other = session.open(Path::new(DEVICE), OFlags::empty()).unwrap();
+    assert_eq!(
+        logind.device_calls(),
+        ["TakeDevice", "ReleaseDevice", "TakeDevice"]
+    );
+    assert_eq!(logind.count("TakeControl"), 1);
+    drop(event_loop);
+    assert!(logind.wait_for("ReleaseControl", 1));
+}
+
 /// Reads, without taking control of anything, what [`LogindSession::new`] reads.
 #[test]
 #[ignore = "talks to logind on the system bus"]
