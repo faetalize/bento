@@ -70,7 +70,19 @@ impl Fixture {
 
     /// Restarts the server like `restart_server`, with `config`.
     pub fn restart_server_with(&mut self, config: Config, outputs: &[(u8, (u16, u16))]) -> usize {
-        let apps = self.state.server.state.hand_over_apps_for_test();
+        self.restart_server_adjusting(config, outputs, |_| ())
+    }
+
+    /// Restarts the server like `restart_server_with`, with `adjust` changing the apps on their
+    /// way.
+    pub fn restart_server_adjusting(
+        &mut self,
+        config: Config,
+        outputs: &[(u8, (u16, u16))],
+        adjust: impl FnOnce(&mut crate::handover::AppsInTransit),
+    ) -> usize {
+        let mut apps = self.state.server.state.hand_over_apps_for_test();
+        adjust(&mut apps);
         self.handle.remove(self.server_source);
         let old = std::mem::replace(&mut self.state.server, Server::new(config));
         drop(old);

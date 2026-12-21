@@ -59,7 +59,6 @@ pub struct Replayed {
     socket: OwnedFd,
     client: Client,
     wl_client: *mut libwayland::Client,
-    credentials: Option<(i32, u32, u32)>,
     /// Stand-ins, with the interfaces they were made with.
     stand_ins: Vec<(*mut libwayland::Resource, &'static InterfaceDesc)>,
     /// Configures to send again: the surface's role, and its serials.
@@ -346,6 +345,11 @@ pub fn replay(
             app_id: info.app_id.clone(),
         })
         .ok_or("bento didn't take the connection")?;
+    // From the start: windows take their app's process when they appear, during the replay.
+    // libwayland knows only the replay's connection, whose other end is bento.
+    if let Some(credentials) = credentials {
+        super::set_credentials(client.id(), credentials);
+    }
     let wl_client = recorder
         .client_with_fd(raw)
         .ok_or("libwayland lost the connection")?;
@@ -498,7 +502,6 @@ pub fn replay(
         socket,
         client: replay.client,
         wl_client,
-        credentials,
         stand_ins,
         pending,
         popups: replay.popups,
@@ -885,10 +888,6 @@ pub fn swap_in(state: &mut State, app: Replayed) -> Result<(Client, Vec<Role>), 
         }
     }
     drop(app.socket);
-
-    if let Some(credentials) = app.credentials {
-        super::set_credentials(app.client.id(), credentials);
-    }
 
     // SAFETY: the stand-ins are live, and get events their interfaces declare, without
     // arguments.

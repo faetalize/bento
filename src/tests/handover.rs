@@ -275,6 +275,29 @@ fn a_long_replay_is_read_to_the_end() {
     assert_eq!(app_ids, [Some(app_id)]);
 }
 
+/// A window carried over names its app's process, not bento's.
+#[test]
+fn a_window_carried_over_names_its_app() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    open_window(&mut f, id, "a");
+
+    let outputs = [(1, (1920, 1080))];
+    let carried = f.restart_server_adjusting(Config::default(), &outputs, |apps| {
+        apps.set_pid_for_test(4242);
+    });
+    assert_eq!(carried, 1);
+    f.double_roundtrip(id);
+    let pids: Vec<Option<i32>> = f
+        .niri()
+        .layout
+        .windows()
+        .map(|(_, mapped)| mapped.credentials().map(|c| c.pid))
+        .collect();
+    assert_eq!(pids, [Some(4242)]);
+}
+
 #[test]
 fn several_apps_carry_on() {
     let mut f = Fixture::new();

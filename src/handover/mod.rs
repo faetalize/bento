@@ -617,6 +617,16 @@ pub fn before_swap_for_test(
 pub struct AppsInTransit(Departing);
 
 #[cfg(test)]
+impl AppsInTransit {
+    /// Gives every app the process `pid`: in tests, bento and its apps share one.
+    pub fn set_pid_for_test(&mut self, pid: i32) {
+        for app in &mut self.0.apps {
+            app.credentials = Some((pid, 0, 0));
+        }
+    }
+}
+
+#[cfg(test)]
 impl State {
     pub fn hand_over_apps_for_test(&mut self) -> AppsInTransit {
         AppsInTransit(self.hand_over_apps())
