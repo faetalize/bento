@@ -28,8 +28,8 @@ pub fn native_actions() -> Vec<Declaration> {
         ),
         action(
             "restart",
-            "Restart bento as another build of it, which carries on with the session, so the \
-             screen and input stay with bento. Apps don't survive it yet.",
+            "Restart bento as another build of it, which carries on with the session and the \
+             apps: windows stay open where they were.",
             vec![required(
                 "binary",
                 Type::String,
