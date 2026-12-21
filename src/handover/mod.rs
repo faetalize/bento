@@ -51,6 +51,8 @@ use crate::backend::Backend;
 use crate::layout::SavedMonitor;
 use crate::niri::{Niri, State};
 use crate::utils::spawning::restore_nofile_rlimit;
+use crate::utils::xwayland::satellite::SatelliteHandover;
+use crate::utils::xwayland::X11Parts;
 
 /// The handover format this build reads and writes. A build only takes over from one with the
 /// same version.
@@ -69,6 +71,56 @@ struct Handover {
     /// The latest serial handed out, which the new image goes past.
     serial: u32,
     placement: Placement,
+    x11: Option<InheritedX11>,
+}
+
+/// The X11 display and the xwayland-satellite serving it, whose descriptors survive an exec.
+#[derive(Debug, Serialize, Deserialize)]
+struct InheritedX11 {
+    display_name: String,
+    abstract_fd: Option<RawFd>,
+    unix_fd: RawFd,
+    unix_path: String,
+    lock_path: String,
+    running: Option<u32>,
+}
+
+fn x11_into_inherited(handover: SatelliteHandover) -> io::Result<InheritedX11> {
+    let x11 = handover.x11;
+    fcntl_setfd(&x11.unix_fd, FdFlags::empty())?;
+    if let Some(fd) = &x11.abstract_fd {
+        fcntl_setfd(fd, FdFlags::empty())?;
+    }
+    Ok(InheritedX11 {
+        display_name: x11.display_name,
+        abstract_fd: x11.abstract_fd.map(std::os::fd::IntoRawFd::into_raw_fd),
+        unix_fd: std::os::fd::IntoRawFd::into_raw_fd(x11.unix_fd),
+        unix_path: x11.unix_path,
+        lock_path: x11.lock_path,
+        running: handover.running,
+    })
+}
+
+/// # Safety
+///
+/// As for `from_inherited`.
+unsafe fn x11_from_inherited(x11: InheritedX11) -> SatelliteHandover {
+    let take = |fd: RawFd| {
+        // SAFETY: the caller vouches for the descriptor.
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let _ = fcntl_setfd(&fd, FdFlags::CLOEXEC);
+        fd
+    };
+    SatelliteHandover {
+        x11: X11Parts {
+            display_name: x11.display_name,
+            abstract_fd: x11.abstract_fd.map(take),
+            unix_fd: take(x11.unix_fd),
+            unix_path: x11.unix_path,
+            lock_path: x11.lock_path,
+        },
+        running: x11.running,
+    }
 }
 
 /// Where the windows were, for a restart to put them back.
@@ -164,6 +216,7 @@ static RECEIVED_CLIENTS: Mutex<Vec<Arriving>> = Mutex::new(Vec::new());
 static RECEIVED_SOCKET: Mutex<Option<String>> = Mutex::new(None);
 static RECEIVED_SERIAL: Mutex<u32> = Mutex::new(0);
 static RECEIVED_PLACEMENT: Mutex<Option<Placement>> = Mutex::new(None);
+static RECEIVED_X11: Mutex<Option<SatelliteHandover>> = Mutex::new(None);
 /// The credentials of apps carried over: libwayland only knows the replay's connection's.
 static CREDENTIALS: Mutex<Option<HashMap<ClientId, (i32, u32, u32)>>> = Mutex::new(None);
 /// The thread bento runs on, the only one whose panics end it.
@@ -231,7 +284,14 @@ pub fn receive() {
     *RECEIVED_SOCKET.lock().unwrap() = handover.wayland_socket;
     *RECEIVED_SERIAL.lock().unwrap() = handover.serial;
     *RECEIVED_PLACEMENT.lock().unwrap() = Some(handover.placement);
+    // SAFETY: as for the session.
+    *RECEIVED_X11.lock().unwrap() = handover.x11.map(|x11| unsafe { x11_from_inherited(x11) });
     info!("carrying on from the previous bento");
+}
+
+/// The X11 display and xwayland-satellite the previous image handed over.
+pub fn take_satellite() -> Option<SatelliteHandover> {
+    RECEIVED_X11.lock().unwrap().take()
 }
 
 /// The Wayland socket name the previous image used, for this one to take again.
@@ -649,14 +709,23 @@ impl State {
             .as_ref()
             .map(|name| name.to_string_lossy().into_owned());
 
+        // The X11 display goes along, with its lock files and sockets, and the satellite serving
+        // it, which carries on as an app.
+        let x11 = crate::utils::xwayland::satellite::hand_over(self);
         // Clear what would stand in the new image's way: the IPC socket is named after bento's
-        // pid, which the exec keeps, X11's lock files would push it to another display, and a
-        // second bento-services would fight this one for its names.
+        // pid, which the exec keeps, and a second bento-services would fight this one for its
+        // names.
         self.niri.ipc_server = None;
-        self.niri.satellite = None;
         self.niri.stop_data_program();
 
-        let memfd = match write_handover(session, clients, wayland_socket, last_serial, placement) {
+        let memfd = match write_handover(
+            session,
+            clients,
+            wayland_socket,
+            last_serial,
+            placement,
+            x11,
+        ) {
             Ok(memfd) => memfd,
             Err(err) => {
                 error!("error writing the handover: {err:#}");
@@ -761,6 +830,7 @@ fn write_handover(
     wayland_socket: Option<String>,
     serial: u32,
     placement: Placement,
+    x11: Option<SatelliteHandover>,
 ) -> anyhow::Result<OwnedFd> {
     let session = session.map(SessionHandover::into_inherited).transpose()?;
     let clients = clients
@@ -774,6 +844,7 @@ fn write_handover(
         wayland_socket,
         serial,
         placement,
+        x11: x11.map(x11_into_inherited).transpose()?,
     })?;
     let mut file = File::from(memfd_create("bento-handover", MemfdFlags::CLOEXEC)?);
     file.write_all(&json)?;
@@ -859,6 +930,7 @@ fn fall_back_after_panic() {
         wayland_socket,
         serial,
         Placement::default(),
+        None,
     ) {
         Ok(memfd) => {
             let err = exec(Target::Fd(&exe), &memfd, None);
@@ -899,7 +971,7 @@ mod tests {
 
     #[test]
     fn handover_round_trip() {
-        let memfd = write_handover(None, Vec::new(), None, 0, Placement::default()).unwrap();
+        let memfd = write_handover(None, Vec::new(), None, 0, Placement::default(), None).unwrap();
         let handover = read_handover(&memfd).unwrap();
         assert_eq!(handover.version, VERSION);
         assert!(handover.session.is_none());
@@ -916,6 +988,7 @@ mod tests {
             wayland_socket: None,
             serial: 0,
             placement: Placement::default(),
+            x11: None,
         })
         .unwrap();
         let mut file = File::from(memfd_create("test", MemfdFlags::CLOEXEC).unwrap());

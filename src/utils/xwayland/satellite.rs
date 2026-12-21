@@ -12,17 +12,45 @@ use smithay::reexports::rustix::io::{fcntl_setfd, FdFlags};
 
 use crate::niri::State;
 use crate::utils::expand_home;
-use crate::utils::xwayland::X11Connection;
+use crate::utils::xwayland::{X11Connection, X11Parts};
 
 pub struct Satellite {
     x11: X11Connection,
     abstract_token: Option<RegistrationToken>,
     unix_token: Option<RegistrationToken>,
     to_main: Sender<ToMain>,
+    /// The pid of the xwayland-satellite that runs, if one does.
+    running: Option<u32>,
 }
 
 enum ToMain {
     SetupWatch,
+    Started(u32),
+}
+
+/// The X11 display and the xwayland-satellite serving it, on their way from one bento to the
+/// next. The satellite is a Wayland client like any other, which the restart carries over with
+/// its X11 apps; the next bento keeps the display, and watches the satellite to know when it
+/// exits, as its spawner thread did.
+#[derive(Debug)]
+pub struct SatelliteHandover {
+    pub x11: X11Parts,
+    pub running: Option<u32>,
+}
+
+/// Takes the X11 display and the satellite out of this bento, for the next one.
+pub fn hand_over(state: &mut State) -> Option<SatelliteHandover> {
+    let satellite = state.niri.satellite.take()?;
+    for token in [satellite.abstract_token, satellite.unix_token]
+        .into_iter()
+        .flatten()
+    {
+        state.niri.event_loop.remove(token);
+    }
+    Some(SatelliteHandover {
+        x11: satellite.x11.into_parts(),
+        running: satellite.running,
+    })
 }
 
 impl Satellite {
@@ -33,6 +61,10 @@ impl Satellite {
 
 pub fn setup(state: &mut State) {
     if state.niri.satellite.is_some() {
+        return;
+    }
+    if let Some(handover) = crate::handover::take_satellite() {
+        setup_from(state, handover);
         return;
     }
 
@@ -55,25 +87,88 @@ pub fn setup(state: &mut State) {
         }
     };
 
-    let event_loop = &state.niri.event_loop;
     let (to_main, rx) = calloop::channel::channel();
-    event_loop
-        .insert_source(rx, move |event, _, state| match event {
-            calloop::channel::Event::Msg(msg) => match msg {
-                ToMain::SetupWatch => setup_watch(state),
-            },
-            calloop::channel::Event::Closed => (),
-        })
-        .unwrap();
-
+    listen(state, rx);
     state.niri.satellite = Some(Satellite {
         x11,
         abstract_token: None,
         unix_token: None,
         to_main,
+        running: None,
     });
 
     setup_watch(state);
+}
+
+fn listen(state: &mut State, rx: calloop::channel::Channel<ToMain>) {
+    state
+        .niri
+        .event_loop
+        .insert_source(rx, move |event, _, state| match event {
+            calloop::channel::Event::Msg(ToMain::Started(pid)) => {
+                if let Some(satellite) = &mut state.niri.satellite {
+                    satellite.running = Some(pid);
+                }
+            }
+            calloop::channel::Event::Msg(ToMain::SetupWatch) => {
+                if let Some(satellite) = &mut state.niri.satellite {
+                    satellite.running = None;
+                }
+                setup_watch(state);
+            }
+            calloop::channel::Event::Closed => (),
+        })
+        .unwrap();
+}
+
+/// Carries on with the X11 display and the satellite that the previous bento handed over.
+fn setup_from(state: &mut State, handover: SatelliteHandover) {
+    let (to_main, rx) = calloop::channel::channel();
+    listen(state, rx);
+    state.niri.satellite = Some(Satellite {
+        x11: X11Connection::from_parts(handover.x11),
+        abstract_token: None,
+        unix_token: None,
+        to_main,
+        running: handover.running,
+    });
+    match handover.running {
+        Some(pid) => watch_exit(state, pid),
+        None => setup_watch(state),
+    }
+}
+
+/// Waits for a satellite that a previous bento started to exit, then watches the X11 sockets
+/// again, as the thread that started it would.
+fn watch_exit(state: &mut State, pid: u32) {
+    use smithay::reexports::rustix::process::{pidfd_open, Pid, PidfdFlags};
+
+    let Some(raw) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return;
+    };
+    let pidfd = match pidfd_open(raw, PidfdFlags::empty()) {
+        Ok(pidfd) => pidfd,
+        Err(err) => {
+            warn!("error watching xwayland-satellite {pid}: {err}");
+            return;
+        }
+    };
+    let source = Generic::new(pidfd, Interest::READ, Mode::Level);
+    state
+        .niri
+        .event_loop
+        .insert_source(source, move |_, _, state| {
+            // It's this process's child: reap it.
+            // SAFETY: waitpid with no status pointer.
+            unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), libc::WNOHANG) };
+            warn!("xwayland-satellite exited");
+            if let Some(satellite) = &mut state.niri.satellite {
+                satellite.running = None;
+            }
+            setup_watch(state);
+            Ok(PostAction::Remove)
+        })
+        .unwrap();
 }
 
 fn test_ondemand(path: &str) -> bool {
@@ -250,7 +345,7 @@ fn spawn(path: String, xwl: &Satellite) {
     let res = thread::Builder::new()
         .name("Xwl-s Spawner".to_owned())
         .spawn(move || {
-            spawn_and_wait(&path, process, abstract_fd, unix_fd);
+            spawn_and_wait(&path, process, abstract_fd, unix_fd, &to_main);
 
             // Once xwayland-satellite crashes or fails to spawn, re-establish our X11 socket watch
             // to try again next time.
@@ -268,6 +363,7 @@ fn spawn_and_wait(
     mut process: Command,
     abstract_fd: Option<OwnedFd>,
     unix_fd: OwnedFd,
+    to_main: &Sender<ToMain>,
 ) {
     let abstract_raw = abstract_fd.as_ref().map(|fd| fd.as_raw_fd());
     let unix_raw = unix_fd.as_raw_fd();
@@ -310,6 +406,7 @@ fn spawn_and_wait(
     // The process spawned, we can drop our fds.
     drop(abstract_fd);
     drop(unix_fd);
+    let _ = to_main.send(ToMain::Started(child.id()));
 
     let status = match child.wait() {
         Ok(status) => status,
