@@ -373,6 +373,28 @@ fn a_pending_frame_callback_reaches_the_app() {
     assert!(!pending(&done), "the app never heard its frame callback");
 }
 
+/// An app's tablet works through restarts: the tablets it had go, and it hears of the ones bento
+/// has now. What bento made for it during a replay, which it never heard of, doesn't come up
+/// later, as an app that's told about an object it doesn't know may give up.
+#[test]
+fn an_app_keeps_its_tablet_through_restarts() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    f.add_tablet("pen tablet");
+    let id = f.add_client();
+    open_window(&mut f, id, "a");
+    f.client(id).tablet_seat();
+    f.double_roundtrip(id);
+    assert_eq!(f.client(id).state.tablets.len(), 1);
+
+    for _ in 0..2 {
+        assert_eq!(f.restart_server(&[(1, (1920, 1080))]), 1);
+        f.double_roundtrip(id);
+        f.double_roundtrip(id);
+    }
+    assert_eq!(f.client(id).state.tablets.len(), 1);
+}
+
 #[test]
 fn several_apps_carry_on() {
     let mut f = Fixture::new();

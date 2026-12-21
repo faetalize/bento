@@ -12,6 +12,7 @@
 //! that its late acknowledgement is still valid. Objects bento made for the app, like clipboard
 //! offers, get stand-ins that keep their ids valid, and are announced gone.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{c_int, c_void, CString};
 use std::fs;
@@ -29,8 +30,10 @@ use smithay::reexports::rustix::net::{
     sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags,
 };
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::reexports::wayland_server::Client;
+use smithay::reexports::wayland_server::{Client, DisplayHandle};
 use smithay::utils::SERIAL_COUNTER;
+use wayland_backend::protocol::Interface;
+use wayland_backend::server::ObjectId;
 
 use super::libwayland::{
     self, str_from, wl_argument, wl_interface, wl_message, Lib, SERVER_ID_START,
@@ -847,6 +850,7 @@ pub fn catch_up(state: &mut State, apps: &[(Client, Vec<Role>)]) {
 pub fn swap_in(state: &mut State, app: Replayed) -> Result<(Client, Vec<Role>), String> {
     let lib = libwayland::lib().ok_or("libwayland-server can't be reached")?;
     state.niri.event_loop.remove(app.drain);
+    forget_unheard_objects(lib, &state.niri.display_handle, &app);
     // Everything bento has for the replay goes to it, and nowhere, before the app's socket takes
     // its place: what's left would reach the app, maybe cut mid-message. When a flush leaves
     // nothing to read, bento had nothing more. Only flushes: a refresh would hand the focus back
@@ -922,6 +926,70 @@ pub fn swap_in(state: &mut State, app: Replayed) -> Result<(Client, Vec<Role>), 
     }
     let _ = state.niri.display_handle.flush_clients();
     Ok((app.client, app.roles))
+}
+
+/// Destroys, without a word to the app, what bento made for it during the replay, like the
+/// tablets of a tablet seat: the app never heard of them, as what bento sends the replay goes
+/// nowhere. Telling it about one later, or the next restart's telling it one is gone, may make
+/// it give up. Its own objects bento made are the stand-ins; the restore announces anew what
+/// should come back.
+fn forget_unheard_objects(lib: &Lib, dh: &DisplayHandle, app: &Replayed) {
+    let stand_ins: Vec<*mut libwayland::Resource> = app
+        .stand_ins
+        .iter()
+        .map(|(resource, _)| *resource)
+        .collect();
+    let handle = dh.backend_handle();
+    // SAFETY: the client is live, and so are the resources it lists.
+    let resources = unsafe { libwayland::resources(lib, app.wl_client) };
+    for resource in resources {
+        // SAFETY: as above.
+        let id = unsafe { (lib.resource_get_id)(resource) };
+        if id < SERVER_ID_START || stand_ins.contains(&resource) {
+            continue;
+        }
+        // Through bento's Wayland library, which runs bento's destructor for it at the next
+        // dispatch, as when the app destroys it. The app hears nothing: there's no delete_id for
+        // bento's ids.
+        // SAFETY: as above.
+        if let Some(object) = unsafe { object_id(lib, resource) } {
+            let _ = handle.destroy_object::<State>(&object);
+        }
+    }
+}
+
+/// The id bento's Wayland library knows `resource` by.
+///
+/// # Safety
+///
+/// `resource` must be live.
+unsafe fn object_id(lib: &Lib, resource: *mut libwayland::Resource) -> Option<ObjectId> {
+    thread_local! {
+        static INTERFACES: RefCell<HashMap<String, &'static Interface>> = RefCell::default();
+    }
+    // SAFETY: the caller vouches for the resource. Its interface, which a wl_resource starts with,
+    // and the interface's name are protocol tables, which live as long as bento.
+    unsafe {
+        let name: &'static str = str_from((lib.resource_get_class)(resource));
+        let c_interface: *const wl_interface = *resource.cast::<*const wl_interface>();
+        // The library checks the interface by its name only, and then goes by its own.
+        let interface = INTERFACES.with(|interfaces| {
+            *interfaces
+                .borrow_mut()
+                .entry(name.to_owned())
+                .or_insert_with(|| {
+                    Box::leak(Box::new(Interface {
+                        name,
+                        version: 0,
+                        requests: &[],
+                        events: &[],
+                        // The same struct as libwayland's, by another crate's name.
+                        c_ptr: Some(&*c_interface.cast()),
+                    }))
+                })
+        });
+        ObjectId::from_ptr(interface, resource.cast()).ok()
+    }
 }
 
 /// Reads what bento sends the replay's connection whenever the event loop runs, until the app's

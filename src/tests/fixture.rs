@@ -6,6 +6,7 @@ use std::time::Duration;
 use calloop::generic::Generic;
 use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use niri_config::Config;
+use smithay::input::tablet::TabletDescriptor;
 use smithay::output::Output;
 
 use super::client::{Client, ClientId};
@@ -18,6 +19,8 @@ pub struct Fixture {
     pub state: State,
     /// Where the fixture hears from the server's event loop.
     server_source: RegistrationToken,
+    /// Tablets plugged in, which every new server finds as it starts.
+    tablets: Vec<TabletDescriptor>,
 }
 
 pub struct State {
@@ -47,6 +50,7 @@ impl Fixture {
             handle,
             state,
             server_source,
+            tablets: Vec::new(),
         }
     }
 
@@ -95,6 +99,10 @@ impl Fixture {
                 .headless()
                 .add_output(&mut server.state.niri, n, size);
         }
+        // As libinput finds them on startup, before the apps come over.
+        for desc in &self.tablets {
+            server.state.niri.add_tablet(desc.clone());
+        }
         let carried =
             crate::handover::restore_apps_for_test(&mut server.event_loop, &mut server.state, apps);
         self.server_source = Self::listen_to(&self.handle, &self.state.server);
@@ -133,6 +141,17 @@ impl Fixture {
         let state = self.niri_state();
         let niri = &mut state.niri;
         state.backend.headless().add_output(niri, n, size);
+    }
+
+    /// Plugs in a tablet called `name`.
+    pub fn add_tablet(&mut self, name: &str) {
+        let desc = TabletDescriptor {
+            name: name.to_owned(),
+            usb_id: None,
+            syspath: None,
+        };
+        self.niri().add_tablet(desc.clone());
+        self.tablets.push(desc);
     }
 
     pub fn add_client(&mut self) -> ClientId {

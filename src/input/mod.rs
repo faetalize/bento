@@ -284,10 +284,7 @@ impl State {
 
     fn on_device_added(&mut self, device: impl Device) {
         if device.has_capability(DeviceCapability::TabletTool) {
-            let tablet_seat = self.niri.seat.tablet_seat();
-
-            let desc = TabletDescriptor::from(&device);
-            tablet_seat.add_wp_tablet(&self.niri.display_handle, &desc);
+            self.niri.add_tablet(TabletDescriptor::from(&device));
         }
         if device.has_capability(DeviceCapability::Touch) && self.niri.seat.get_touch().is_none() {
             self.niri.seat.add_touch();
@@ -296,10 +293,8 @@ impl State {
 
     fn on_device_removed(&mut self, device: impl Device) {
         if device.has_capability(DeviceCapability::TabletTool) {
+            self.niri.remove_tablet(&TabletDescriptor::from(&device));
             let tablet_seat = self.niri.seat.tablet_seat();
-
-            let desc = TabletDescriptor::from(&device);
-            tablet_seat.remove_tablet(&desc);
 
             // If there are no tablets in seat we can remove all tools
             if tablet_seat.count_tablets() == 0 {
