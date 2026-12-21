@@ -54,7 +54,7 @@ use smithay::input::pointer::{
     CursorIcon, CursorImageStatus, CursorImageSurfaceData, Focus,
     GrabStartData as PointerGrabStartData, MotionEvent,
 };
-use smithay::input::tablet::{TabletDescriptor, TabletSeatTrait};
+use smithay::input::tablet::TabletSeatTrait;
 use smithay::input::{Seat, SeatState};
 use smithay::output::{self, Output, OutputModeSource, PhysicalProperties, Subpixel, WeakOutput};
 use smithay::reexports::calloop::generic::Generic;
@@ -279,8 +279,6 @@ pub struct Niri {
     /// or presentation feedback meanwhile: what bento sends the replay goes nowhere, and an app
     /// waiting for a frame callback it never hears draws no more.
     pub replaying: HashSet<ClientId>,
-    /// The tablets plugged in, as the apps know them.
-    pub plugged_tablets: Vec<TabletDescriptor>,
 
     pub start_time: Instant,
 
@@ -884,22 +882,6 @@ struct BindSources {
     shell_defaults: Option<Vec<Bind>>,
     shell_user: Option<Vec<Bind>>,
     shell_unbound: Option<Vec<niri_config::Action>>,
-}
-
-impl Niri {
-    /// Plugs in a tablet: the apps hear of it.
-    pub fn add_tablet(&mut self, desc: TabletDescriptor) {
-        self.seat
-            .tablet_seat()
-            .add_wp_tablet(&self.display_handle, &desc);
-        self.plugged_tablets.push(desc);
-    }
-
-    /// Unplugs a tablet: the apps hear it's gone.
-    pub fn remove_tablet(&mut self, desc: &TabletDescriptor) {
-        self.seat.tablet_seat().remove_tablet(desc);
-        self.plugged_tablets.retain(|d| d != desc);
-    }
 }
 
 /// Whether `surface` belongs to an app a restart is replaying.
@@ -3107,7 +3089,6 @@ impl Niri {
             restoring_windows: HashMap::new(),
             restoring_workspaces: Vec::new(),
             replaying: HashSet::new(),
-            plugged_tablets: Vec::new(),
             // SAFETY: the display outlives the recorder's use of it: bento's.
             recorder: unsafe {
                 crate::handover::recorder::Recorder::install(

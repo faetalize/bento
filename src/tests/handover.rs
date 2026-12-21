@@ -395,6 +395,28 @@ fn an_app_keeps_its_tablet_through_restarts() {
     assert_eq!(f.client(id).state.tablets.len(), 1);
 }
 
+/// With two tablets, the app hears of bento's new objects in the order of their ids, as
+/// libwayland takes only ids next to the ones it knows.
+#[test]
+fn an_app_keeps_two_tablets_through_restarts() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    f.add_tablet("pen tablet");
+    f.add_tablet("other pen tablet");
+    let id = f.add_client();
+    open_window(&mut f, id, "a");
+    f.client(id).tablet_seat();
+    f.double_roundtrip(id);
+    assert_eq!(f.client(id).state.tablets.len(), 2);
+
+    for _ in 0..2 {
+        assert_eq!(f.restart_server(&[(1, (1920, 1080))]), 1);
+        f.double_roundtrip(id);
+        f.double_roundtrip(id);
+    }
+    assert_eq!(f.client(id).state.tablets.len(), 2);
+}
+
 #[test]
 fn several_apps_carry_on() {
     let mut f = Fixture::new();

@@ -42,7 +42,6 @@ use serde::{Deserialize, Serialize};
 use smithay::backend::input::InputTime;
 use smithay::desktop::PopupKind;
 use smithay::input::pointer::MotionEvent;
-use smithay::input::tablet::TabletSeatTrait;
 use smithay::reexports::rustix::fs::{memfd_create, open, MemfdFlags, Mode, OFlags};
 use smithay::reexports::rustix::io::{fcntl_dupfd_cloexec, fcntl_getfd, fcntl_setfd, FdFlags};
 use smithay::reexports::rustix::net::sockopt::socket_peercred;
@@ -430,14 +429,6 @@ fn restore(
     let niri = &mut state.niri;
     // Apps that couldn't be carried over stay out of it too.
     niri.replaying.clear();
-    // The apps' tablets from before are gone, and they never heard of the ones the replay made:
-    // the tablets come back as if plugged in again, and the tools as the pens come near.
-    let tablet_seat = niri.seat.tablet_seat();
-    tablet_seat.clear_tools();
-    for desc in &niri.plugged_tablets {
-        tablet_seat.remove_tablet(desc);
-        tablet_seat.add_wp_tablet(&niri.display_handle, desc);
-    }
     niri.restoring_windows.clear();
     niri.layout.restore_workspace_order(&placement.monitors);
     niri.restoring_workspaces.clear();

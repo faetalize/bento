@@ -6,7 +6,7 @@ use std::time::Duration;
 use calloop::generic::Generic;
 use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use niri_config::Config;
-use smithay::input::tablet::TabletDescriptor;
+use smithay::input::tablet::{TabletDescriptor, TabletSeatTrait};
 use smithay::output::Output;
 
 use super::client::{Client, ClientId};
@@ -101,7 +101,10 @@ impl Fixture {
         }
         // As libinput finds them on startup, before the apps come over.
         for desc in &self.tablets {
-            server.state.niri.add_tablet(desc.clone());
+            let niri = &server.state.niri;
+            niri.seat
+                .tablet_seat()
+                .add_wp_tablet(&niri.display_handle, desc);
         }
         let carried =
             crate::handover::restore_apps_for_test(&mut server.event_loop, &mut server.state, apps);
@@ -150,7 +153,9 @@ impl Fixture {
             usb_id: None,
             syspath: None,
         };
-        self.niri().add_tablet(desc.clone());
+        let niri = &self.niri_state().niri;
+        let tablet_seat = niri.seat.tablet_seat();
+        tablet_seat.add_wp_tablet(&niri.display_handle, &desc);
         self.tablets.push(desc);
     }
 

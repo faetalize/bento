@@ -13,15 +13,15 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ffi::{c_char, c_int, c_void};
-use std::os::fd::{BorrowedFd, OwnedFd};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::os::fd::{AsRawFd as _, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use smithay::reexports::rustix::io::fcntl_dupfd_cloexec;
 
 use super::libwayland::{
-    self, str_from, wl_argument, wl_interface, wl_list, wl_listener, wl_message,
+    self, str_from, wl_argument, wl_array, wl_interface, wl_list, wl_listener, wl_message,
     wl_protocol_logger_message, Client, Lib, Resource, LOGGER_EVENT, LOGGER_REQUEST,
     SERVER_ID_START,
 };
@@ -147,6 +147,203 @@ pub struct ClientLog {
     next_id: u32,
     /// For an app just carried over, the latest events bento sent it.
     watch: Option<Watch>,
+    /// While a restart replays the app, what bento announces to it about objects of bento's.
+    held: Option<Held>,
+}
+
+/// What bento announces to an app about objects of bento's during its replay, like the tablets
+/// of a tablet seat, held for the app: what bento sends the replay goes nowhere, and an app that
+/// later hears about an object it never heard of, or gets one out of order, may give up.
+#[derive(Default)]
+struct Held {
+    /// The objects bento made for the app during the replay.
+    made: HashSet<u32>,
+    events: Vec<HeldEvent>,
+}
+
+/// An event held for an app, with its arguments copied out of libwayland's.
+pub struct HeldEvent {
+    sender: Named,
+    opcode: u32,
+    args: Vec<HeldArg>,
+}
+
+/// An object by id and interface, looked up again when the event goes out: an id may go to
+/// another object meanwhile. The interface's name lives as long as bento.
+#[derive(Clone, Copy)]
+struct Named {
+    id: u32,
+    interface: *const c_char,
+}
+
+impl Named {
+    /// # Safety
+    ///
+    /// `resource` must be live.
+    unsafe fn of(lib: &Lib, resource: *mut Resource) -> Self {
+        // SAFETY: the caller vouches for the resource.
+        unsafe {
+            Self {
+                id: (lib.resource_get_id)(resource),
+                interface: (lib.resource_get_class)(resource),
+            }
+        }
+    }
+
+    /// The object, if it's still there.
+    ///
+    /// # Safety
+    ///
+    /// `client` must be live.
+    unsafe fn find(self, lib: &Lib, client: *mut Client) -> Option<*mut Resource> {
+        // SAFETY: the caller vouches for the client, and interface names live as long as bento.
+        unsafe {
+            let resource = (lib.client_get_object)(client, self.id);
+            let same = !resource.is_null()
+                && str_from((lib.resource_get_class)(resource)) == str_from(self.interface);
+            same.then_some(resource)
+        }
+    }
+}
+
+enum HeldArg {
+    Int(i32),
+    Uint(u32),
+    Fixed(i32),
+    Str(Option<CString>),
+    Object(Option<Named>),
+    NewId(Named),
+    Array(Vec<u8>),
+    Fd(OwnedFd),
+}
+
+impl Held {
+    /// Holds the event if it makes one of bento's objects, or is about one made during the
+    /// replay.
+    ///
+    /// # Safety
+    ///
+    /// The arguments must be the ones libwayland logs for an event on `resource`.
+    unsafe fn note(
+        &mut self,
+        lib: &Lib,
+        resource: *mut Resource,
+        opcode: u32,
+        message: &wl_message,
+        args: &[wl_argument],
+    ) {
+        // SAFETY: the caller vouches for the arguments, and the signature says which field of each
+        // is set.
+        unsafe {
+            let sender = Named::of(lib, resource);
+            let types: Vec<Type> = wire::types(str_from(message.signature)).collect();
+            let object =
+                |arg: &wl_argument| (!arg.o.is_null()).then(|| Named::of(lib, arg.o.cast()));
+            let concerned = self.made.contains(&sender.id)
+                || types.iter().zip(args).any(|(ty, arg)| match ty {
+                    Type::NewId => true,
+                    Type::Object => object(arg).is_some_and(|o| self.made.contains(&o.id)),
+                    _ => false,
+                });
+            if !concerned {
+                return;
+            }
+
+            let mut held = Vec::with_capacity(args.len());
+            for (ty, arg) in types.iter().zip(args) {
+                held.push(match ty {
+                    Type::Int => HeldArg::Int(arg.i),
+                    Type::Uint => HeldArg::Uint(arg.u),
+                    Type::Fixed => HeldArg::Fixed(arg.f),
+                    Type::Str if arg.s.is_null() => HeldArg::Str(None),
+                    Type::Str => HeldArg::Str(Some(CStr::from_ptr(arg.s).to_owned())),
+                    Type::Object => HeldArg::Object(object(arg)),
+                    Type::NewId => {
+                        // Logged after marshalling: libwayland has the new object's id here.
+                        let made =
+                            (lib.client_get_object)((lib.resource_get_client)(resource), arg.n);
+                        if made.is_null() {
+                            return;
+                        }
+                        self.made.insert(arg.n);
+                        HeldArg::NewId(Named::of(lib, made))
+                    }
+                    Type::Array if arg.a.is_null() => HeldArg::Array(Vec::new()),
+                    Type::Array => {
+                        let array = &*arg.a;
+                        let data = std::slice::from_raw_parts(array.data.cast::<u8>(), array.size);
+                        HeldArg::Array(data.to_vec())
+                    }
+                    Type::Fd => match fcntl_dupfd_cloexec(BorrowedFd::borrow_raw(arg.h), 0) {
+                        Ok(fd) => HeldArg::Fd(fd),
+                        Err(err) => {
+                            warn!("not holding an event for an app carried over: {err}");
+                            return;
+                        }
+                    },
+                });
+            }
+            self.events.push(HeldEvent {
+                sender,
+                opcode,
+                args: held,
+            });
+        }
+    }
+}
+
+impl HeldEvent {
+    /// Sends the event to `client`, if what it names is still there.
+    ///
+    /// # Safety
+    ///
+    /// `client` must be live.
+    pub unsafe fn send(self, lib: &Lib, client: *mut Client) {
+        // SAFETY: the client is live, and so are the resources libwayland finds for it. The
+        // strings and arrays outlive the call, and libwayland copies them and the descriptors.
+        unsafe {
+            let Some(sender) = self.sender.find(lib, client) else {
+                return;
+            };
+            let mut arrays: Vec<wl_array> = Vec::new();
+            for arg in &self.args {
+                if let HeldArg::Array(data) = arg {
+                    arrays.push(wl_array {
+                        size: data.len(),
+                        alloc: data.len(),
+                        data: data.as_ptr().cast_mut().cast(),
+                    });
+                }
+            }
+            let mut arrays = arrays.iter_mut();
+            let mut args = Vec::with_capacity(self.args.len());
+            for arg in &self.args {
+                args.push(match arg {
+                    HeldArg::Int(i) => wl_argument { i: *i },
+                    HeldArg::Uint(u) => wl_argument { u: *u },
+                    HeldArg::Fixed(f) => wl_argument { f: *f },
+                    HeldArg::Str(s) => wl_argument {
+                        s: s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                    },
+                    HeldArg::Object(None) => wl_argument {
+                        o: std::ptr::null_mut(),
+                    },
+                    // Gone since, the event would name nothing.
+                    HeldArg::Object(Some(named)) | HeldArg::NewId(named) => {
+                        let Some(object) = named.find(lib, client) else {
+                            return;
+                        };
+                        wl_argument { o: object.cast() }
+                    }
+                    HeldArg::Array(_) => wl_argument {
+                        a: arrays.next().unwrap(),
+                    },
+                    HeldArg::Fd(fd) => wl_argument { h: fd.as_raw_fd() },
+                });
+            }
+            (lib.resource_post_event_array)(sender, self.opcode, args.as_mut_ptr());
+        }
+    }
 }
 
 /// The latest events bento sent an app it just carried over, which bento logs if the app leaves
@@ -315,6 +512,7 @@ impl ClientLog {
             // The display is object 1.
             next_id: 2,
             watch: None,
+            held: None,
         }
     }
 
@@ -934,6 +1132,24 @@ impl Recorder {
         }
     }
 
+    /// Holds what bento announces to `client`, an app a restart replays, about objects of
+    /// bento's, for it to hear once its socket takes over.
+    pub fn hold_announcements(&self, client: *mut Client) {
+        let mut clients = self.clients.borrow_mut();
+        if let Some(log) = clients.get_mut(&(client as usize)) {
+            log.held = Some(Held::default());
+        }
+    }
+
+    /// Stops holding announcements for `client`, and returns them, oldest first.
+    pub fn take_announcements(&self, client: *mut Client) -> Vec<HeldEvent> {
+        let mut clients = self.clients.borrow_mut();
+        let held = clients
+            .get_mut(&(client as usize))
+            .and_then(|log| log.held.take());
+        held.map(|held| held.events).unwrap_or_default()
+    }
+
     /// Keeps the latest events bento sends `client`, an app it just carried over and calls `app`,
     /// to log if the app leaves soon after.
     pub fn watch(&self, client: *mut Client, app: String) {
@@ -1035,6 +1251,15 @@ unsafe extern "C" fn log(
                 args,
             ),
             LOGGER_EVENT => {
+                if let Some(held) = &mut log.held {
+                    held.note(
+                        recorder.lib,
+                        message.resource,
+                        message.message_opcode as u32,
+                        &*message.message,
+                        args,
+                    );
+                }
                 if let Some(watch) = &mut log.watch {
                     if watch.since.elapsed() < WATCH_FOR {
                         watch.note(recorder.lib, message.resource, &*message.message, args);
