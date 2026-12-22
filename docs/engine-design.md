@@ -489,8 +489,10 @@ Wayland knows which window is which.
 
 An engine that fails to load, throws while it starts, or runs out of time or memory three calls in
 a row is replaced by the fallback engine, which places windows side by side and has no actions,
-until its file changes. When a new version of a running engine fails to load, the running one
-stays. The error shows in `bento validate`, `bento msg engine` and bento Settings.
+until its file changes. A call's time should be what bento's thread spends running it, so that a
+machine busy with something else doesn't count against the engine. When a new version of a running
+engine fails to load, the running one stays. The error shows in `bento validate`,
+`bento msg engine` and bento Settings.
 
 ### Only the current API runs
 

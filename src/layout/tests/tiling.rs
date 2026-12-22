@@ -1305,6 +1305,32 @@ fn an_engine_that_keeps_running_out_of_time_falls_back() {
     assert_eq!(crate::layout::tiling::engine::name(), "fallback");
 }
 
+#[test]
+fn a_call_kept_waiting_by_a_busy_machine_doesnt_start_the_engine_over() {
+    // Off the CPU for longer than a call may take, then busy long enough to be timed.
+    let source = r#"
+        export const meta = {
+            api: 2,
+            name: "waiting",
+            actions: { "wait": { description: "Wait." } },
+        };
+        export default function create(bento) {
+            const log = [];
+            bento.exposeState(() => log);
+            bento.addEventListener("windowadd", () => log.push("windowadd"));
+            bento.addEventListener("action", () => {
+                sleep(400);
+                for (let i = 0; i < 200000; i++) {}
+                log.push("waited");
+            });
+        }
+    "#;
+    let ops = [Op::AddOutput(1), add_window(1), action("wait")];
+    let layout = check_ops_with_options(options_for_source("waiting", source), ops);
+    drop(layout);
+    assert_eq!(engine_state(), serde_json::json!(["windowadd", "waited"]));
+}
+
 /// An engine that logs swipes and resizes, and takes every resize.
 const GESTURES: &str = r#"
 export const meta = { api: 2, name: "gestures" };
