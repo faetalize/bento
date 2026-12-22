@@ -458,24 +458,23 @@ Engine state isn't declared. Unlike a setting, which always maps to a control wh
 means, state only makes sense to code that knows the engine, and that code learns its shape
 from the objects themselves. Engines expose their state as they like.
 
-### bento becomes a desktop with its own shell
+### bento should be a desktop with its own shell
 
-bento ships its own shell (panel, launcher, notifications, OSDs) next to bento Settings, rather
-than relying on third-party shells built for niri.
+bento should ship its own shell (panel, launcher, notifications, on-screen indicators) next to
+bento Settings, rather than relying on third-party shells built for niri.
 
-The shell is its own program, a Wayland client like any other, not part of bento. It can use
-any toolkit, a crash only takes down the shell, and it uses the same protocols as every other
-app: for example, background effects (blur radius, glass shaders) are a bento protocol that the
-shell and any app use alike, while the shaders themselves live in bento, which is the only
-place that can see what's behind a surface.
+bento should draw the shell itself, in the same frame as the windows, so that the shell's motion,
+its glass and its content never get out of step. `shell-design.md` says how the shell should work.
+
+Background effects, like blur and glass, should be bento's, and the same behind the shell as behind
+apps, since only bento can see what's behind a surface.
 
 ### A private socket for state and actions
 
-bento's own programs (the shell, bento Settings, the CLI and scripts) talk to bento through one
-socket, carrying JSON: bento's objects, engine state as the engine exposes it, events, and
-actions. JSON fits engine state, which isn't declared. Any toolkit or language can use it
-without bindings, it can be inspected with `bento msg -j`, and it works without a Wayland
-connection.
+bento's own programs (bento Settings, the CLI and scripts) talk to bento through one socket,
+carrying JSON: bento's objects, engine state as the engine exposes it, events, and actions. JSON
+fits engine state, which isn't declared. Any toolkit or language can use it without bindings, it
+can be inspected with `bento msg -j`, and it works without a Wayland connection.
 
 The socket's format belongs to bento and its own programs, and can change at any time.
 Compatibility with niri's IPC isn't a goal, and bento has no niri IPC socket: shells written for
