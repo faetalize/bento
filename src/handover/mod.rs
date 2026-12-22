@@ -44,7 +44,6 @@ use smithay::desktop::PopupKind;
 use smithay::input::pointer::MotionEvent;
 use smithay::reexports::rustix::fs::{memfd_create, open, MemfdFlags, Mode, OFlags};
 use smithay::reexports::rustix::io::{fcntl_dupfd_cloexec, fcntl_getfd, fcntl_setfd, FdFlags};
-use smithay::reexports::rustix::net::sockopt::socket_peercred;
 use smithay::reexports::wayland_server::backend::{ClientId, Credentials};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
@@ -265,6 +264,7 @@ static RECEIVED_SERIAL: Mutex<u32> = Mutex::new(0);
 static RECEIVED_PLACEMENT: Mutex<Option<Placement>> = Mutex::new(None);
 static RECEIVED_X11: Mutex<Option<SatelliteHandover>> = Mutex::new(None);
 /// The credentials of apps carried over: libwayland only knows the replay's connection's.
+#[allow(clippy::type_complexity)]
 static CREDENTIALS: Mutex<Option<HashMap<ClientId, (i32, u32, u32)>>> = Mutex::new(None);
 /// The thread bento runs on, the only one whose panics end it.
 static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
@@ -468,6 +468,21 @@ fn app_name(credentials: Option<(i32, u32, u32)>) -> String {
     }
 }
 
+/// The process, user and group at the other end of `socket`.
+fn peer_credentials(socket: BorrowedFd) -> Option<(i32, u32, u32)> {
+    #[cfg(target_os = "linux")]
+    {
+        let c = smithay::reexports::rustix::net::sockopt::socket_peercred(socket).ok()?;
+        Some((c.pid.as_raw_nonzero().get(), c.uid.as_raw(), c.gid.as_raw()))
+    }
+    // Only a restart asks, which is refused elsewhere.
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = socket;
+        None
+    }
+}
+
 /// Takes the apps out of `recorder`'s bento, with their sockets and records, for another bento to
 /// carry on with. Apps it can't carry, it leaves behind, to be disconnected.
 fn collect_clients(
@@ -489,12 +504,10 @@ fn collect_clients(
         };
         // An app bento connected through a socket pair, such as a portal on its service channel,
         // has bento's own credentials, which say nothing about the app.
-        let credentials = socket_peercred(socket)
-            .ok()
-            .filter(|_| !info.credentials_unknown)
-            .map(|c| (c.pid.as_raw_nonzero().get(), c.uid.as_raw(), c.gid.as_raw()));
+        let credentials = peer_credentials(socket).filter(|_| !info.credentials_unknown);
         let name = app_name(credentials);
-        let (record, fds) = match recorder.export(client) {
+        // SAFETY: the recorder only lists live clients.
+        let (record, fds) = match unsafe { recorder.export(client) } {
             Ok(export) => export,
             Err(err) => {
                 warn!("can't carry {name} over: {err}");
@@ -742,6 +755,11 @@ impl State {
     /// Checks what can be checked before anything changes, and returns the handover version
     /// `binary` gets.
     fn check_restart(&self, binary: &Path) -> anyhow::Result<u32> {
+        // It takes epoll, /proc and pidfds to carry the apps over.
+        ensure!(
+            cfg!(target_os = "linux"),
+            "restarting in place works only on Linux"
+        );
         ensure!(binary.is_absolute(), "the path must be absolute");
         ensure!(
             !self.niri.is_locked(),

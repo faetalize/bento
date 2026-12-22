@@ -1105,6 +1105,10 @@ impl Recorder {
     ///
     /// `display` must be a live `wl_display` that outlives bento's use of it.
     pub unsafe fn install(display: *mut libwayland::Display) -> Option<&'static Recorder> {
+        // Only a restart needs it, which is refused elsewhere.
+        if cfg!(not(target_os = "linux")) {
+            return None;
+        }
         let lib = libwayland::lib()?;
         let recorder: &'static Recorder = Box::leak(Box::new(Recorder {
             lib,
@@ -1142,7 +1146,11 @@ impl Recorder {
     }
 
     /// Starts recording what `client` asks.
-    pub fn track(&'static self, client: *mut Client, info: ClientInfo) {
+    ///
+    /// # Safety
+    ///
+    /// `client` must be live.
+    pub unsafe fn track(&'static self, client: *mut Client, info: ClientInfo) {
         self.clients
             .borrow_mut()
             .insert(client as usize, ClientLog::new(info));
@@ -1278,12 +1286,16 @@ impl Recorder {
     }
 
     /// The record of `client`, for a new bento to replay.
-    pub fn export(&self, client: *mut Client) -> Result<(Record, Vec<OwnedFd>), String> {
+    ///
+    /// # Safety
+    ///
+    /// `client` must be live.
+    pub unsafe fn export(&self, client: *mut Client) -> Result<(Record, Vec<OwnedFd>), String> {
         let mut clients = self.clients.borrow_mut();
         let log = clients
             .get_mut(&(client as usize))
             .ok_or_else(|| String::from("it isn't recorded"))?;
-        // SAFETY: the client is live: its log goes when it does.
+        // SAFETY: the caller vouches for the client.
         unsafe { log.export(self.lib, client) }
     }
 }

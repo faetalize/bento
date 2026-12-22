@@ -677,7 +677,7 @@ pub fn probe_outputs(
 
 fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
     let bytes = hex.as_bytes();
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err(String::from("the record's stream is cut short"));
     }
     bytes
@@ -961,12 +961,8 @@ pub fn swap_in(state: &mut State, app: Replayed) -> Result<(Client, Vec<Role>), 
             }
         }
         for &fd in &copies {
-            let Some(&(events, data)) = registrations.get(&fd) else {
-                continue;
-            };
-            let mut event = libc::epoll_event { events, u64: data };
-            if libc::epoll_ctl(epoll, libc::EPOLL_CTL_ADD, fd, &mut event) < 0 {
-                return Err(err(io::Error::last_os_error()));
+            if let Some(&(events, data)) = registrations.get(&fd) {
+                watch_again(epoll, fd, events, data)?;
             }
         }
     }
@@ -1085,6 +1081,23 @@ fn same_socket(fd: RawFd) -> Result<Vec<RawFd>, String> {
         }
     }
     Ok(copies)
+}
+
+/// Has an epoll instance watch `fd` again, whose open file is another one now.
+#[cfg(target_os = "linux")]
+fn watch_again(epoll: RawFd, fd: RawFd, events: u32, data: u64) -> Result<(), String> {
+    let mut event = libc::epoll_event { events, u64: data };
+    // SAFETY: only passes the event, which outlives the call.
+    if unsafe { libc::epoll_ctl(epoll, libc::EPOLL_CTL_ADD, fd, &mut event) } < 0 {
+        return Err(err(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Restarts are refused where there's no epoll.
+#[cfg(not(target_os = "linux"))]
+fn watch_again(_epoll: RawFd, _fd: RawFd, _events: u32, _data: u64) -> Result<(), String> {
+    Err(String::from("there's no epoll here"))
 }
 
 /// What an epoll instance watches: for each descriptor, its events and data.

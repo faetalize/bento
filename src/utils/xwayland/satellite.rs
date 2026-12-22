@@ -159,6 +159,7 @@ fn setup_from(state: &mut State, handover: SatelliteHandover) {
 
 /// Waits for a satellite that a previous bento started to exit, then watches the X11 sockets
 /// again, as the thread that started it would.
+#[cfg(target_os = "linux")]
 fn watch_exit(state: &mut State, pid: u32) {
     use smithay::reexports::rustix::process::{pidfd_open, Pid, PidfdFlags};
 
@@ -189,6 +190,10 @@ fn watch_exit(state: &mut State, pid: u32) {
         })
         .unwrap();
 }
+
+/// Restarts are refused where there are no pidfds.
+#[cfg(not(target_os = "linux"))]
+fn watch_exit(_state: &mut State, _pid: u32) {}
 
 fn test_ondemand(path: &str) -> bool {
     let _span = tracy_client::span!("satellite::test_ondemand");

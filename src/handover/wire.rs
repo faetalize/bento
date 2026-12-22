@@ -62,7 +62,7 @@ fn push_u32(bytes: &mut Vec<u8>, v: u32) {
 
 fn push_padded(bytes: &mut Vec<u8>, data: &[u8]) {
     bytes.extend_from_slice(data);
-    while bytes.len() % 4 != 0 {
+    while !bytes.len().is_multiple_of(4) {
         bytes.push(0);
     }
 }

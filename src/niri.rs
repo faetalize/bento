@@ -3310,7 +3310,8 @@ impl Niri {
         };
         if let Some(recorder) = self.recorder {
             match recorder.client_with_fd(fd) {
-                Some(wl_client) => recorder.track(wl_client, info),
+                // SAFETY: libwayland just named the client, which is live until it's dispatched.
+                Some(wl_client) => unsafe { recorder.track(wl_client, info) },
                 None => warn!("can't record a new app: libwayland doesn't know its socket"),
             }
         }
