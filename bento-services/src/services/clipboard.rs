@@ -14,16 +14,22 @@
 //!
 //! When the app that copied something goes, the clipboard would empty; this offers the newest
 //! thing kept in its place, so what was copied can still be pasted.
+//!
+//! When bento restarts in place, the session goes on but this program starts over. bento asks it
+//! to hand over first: it leaves the history in the runtime directory, which is in memory, for
+//! the user alone to read, and the next one takes it from there as it starts.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::Write as _;
 use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
-use std::path::PathBuf;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
 use gio::prelude::*;
+use serde_json::{json, Value};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
@@ -329,6 +335,119 @@ fn add(entries: &mut VecDeque<Entry>, id: u64, content: Content) -> Vec<Entry> {
     gone
 }
 
+/// The file a history is handed over in, in the directory of its pictures.
+const HANDED_OVER: &str = "clipboard-history.json";
+
+/// A history on its way from one run to the next.
+#[derive(Debug, Default, PartialEq)]
+struct History {
+    entries: VecDeque<Entry>,
+    next: u64,
+    /// Goes on from the last run's, as pictures are named by it.
+    generation: u64,
+}
+
+impl History {
+    fn to_json(&self) -> Value {
+        let entries: Vec<Value> = self
+            .entries
+            .iter()
+            .map(|entry| match &entry.content {
+                Content::Text(text) => json!({ "id": entry.id, "text": &**text }),
+                // Its bytes are in its file.
+                Content::Image { mime, path, .. } => json!({
+                    "id": entry.id, "image": path.file_name().map(|name| name.to_string_lossy()),
+                    "mime": mime,
+                }),
+                Content::Files { uris, kinds } => {
+                    let kinds: Vec<Value> = kinds
+                        .iter()
+                        .map(|(mime, bytes)| json!([mime, &**bytes]))
+                        .collect();
+                    json!({ "id": entry.id, "uris": uris, "kinds": kinds })
+                }
+            })
+            .collect();
+        json!({ "entries": entries, "next": self.next, "generation": self.generation })
+    }
+
+    /// What `value` says, without the entries it can't make sense of or whose picture is gone.
+    fn from_json(value: &Value, dir: &Path) -> Self {
+        let entry = |value: &Value| -> Option<Entry> {
+            let id = value["id"].as_u64()?;
+            let content = if let Some(text) = value["text"].as_str() {
+                Content::Text(Arc::from(text))
+            } else if let Some(name) = value["image"].as_str() {
+                let path = dir.join(Path::new(name).file_name()?);
+                Content::Image {
+                    mime: value["mime"].as_str()?.to_owned(),
+                    bytes: Arc::from(std::fs::read(&path).ok()?),
+                    path,
+                }
+            } else {
+                let uris = value["uris"].as_array()?;
+                let kinds = value["kinds"].as_array()?.iter().map(|kind| {
+                    let mime = FILES.iter().chain(TEXT).find(|mime| kind[0] == **mime)?;
+                    let bytes = kind[1].as_array()?.iter();
+                    let bytes: Option<Vec<u8>> = bytes
+                        .map(|byte| u8::try_from(byte.as_u64()?).ok())
+                        .collect();
+                    Some((*mime, Arc::from(bytes?)))
+                });
+                Content::Files {
+                    uris: uris
+                        .iter()
+                        .map(|uri| uri.as_str().map(String::from))
+                        .collect::<Option<_>>()?,
+                    kinds: kinds.collect::<Option<_>>()?,
+                }
+            };
+            Some(Entry { id, content })
+        };
+        let entries = value["entries"].as_array().into_iter().flatten();
+        Self {
+            entries: entries.filter_map(entry).collect(),
+            next: value["next"].as_u64().unwrap_or(0),
+            generation: value["generation"].as_u64().unwrap_or(0),
+        }
+    }
+
+    /// Leaves it in `dir` for the next run, for the user alone to read.
+    fn leave(&self, dir: &Path) -> std::io::Result<()> {
+        let path = dir.join(HANDED_OVER);
+        let _ = std::fs::remove_file(&path);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        file.write_all(self.to_json().to_string().as_bytes())
+    }
+
+    /// Takes what an earlier run left in `dir`, if it did, along with its pictures. Any other
+    /// pictures there aren't in a history anymore, and go.
+    fn take(dir: &Path) -> Self {
+        let history = std::fs::read(dir.join(HANDED_OVER))
+            .ok()
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .map(|value| Self::from_json(&value, dir))
+            .unwrap_or_default();
+        let kept = |file: &Path| {
+            history
+                .entries
+                .iter()
+                .any(|entry| matches!(&entry.content, Content::Image { path, .. } if path == file))
+        };
+        for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let ours = file.file_name().to_string_lossy().starts_with("clipboard-");
+            if ours && !kept(&file.path()) {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+        history
+    }
+}
+
 struct State {
     seat: Option<WlSeat>,
     manager: Option<ExtDataControlManagerV1>,
@@ -368,15 +487,8 @@ impl ClipboardService {
             inner: RefCell::new(None),
             on_change: Box::new(on_change),
         });
-        // Pictures from an earlier run aren't in this one's history.
-        if let Ok(files) = std::fs::read_dir(&dir) {
-            for file in files.flatten() {
-                if file.file_name().to_string_lossy().starts_with("clipboard-") {
-                    let _ = std::fs::remove_file(file.path());
-                }
-            }
-        }
-        match Self::connect(&this, dir) {
+        let history = History::take(&dir);
+        match Self::connect(&this, dir, history) {
             Ok(inner) => {
                 let fd = inner.connection.backend().poll_fd().as_raw_fd();
                 *this.inner.borrow_mut() = Some(inner);
@@ -385,6 +497,12 @@ impl ClipboardService {
                     match weak.upgrade() {
                         Some(this) if this.pump() => glib::ControlFlow::Continue,
                         _ => glib::ControlFlow::Break,
+                    }
+                });
+                // What a restart left the clipboard without, like a screenshot, comes back.
+                this.with(|state, _| {
+                    if !state.entries.is_empty() {
+                        state.refill_soon();
                     }
                 });
                 this.pump();
@@ -405,7 +523,7 @@ impl ClipboardService {
         this
     }
 
-    fn connect(this: &Rc<Self>, dir: PathBuf) -> Result<Inner, String> {
+    fn connect(this: &Rc<Self>, dir: PathBuf, history: History) -> Result<Inner, String> {
         let connection = Connection::connect_to_env().map_err(|err| err.to_string())?;
         let (globals, queue) =
             registry_queue_init::<State>(&connection).map_err(|err| err.to_string())?;
@@ -422,9 +540,9 @@ impl ClipboardService {
             manager: Some(manager),
             device: Some(device),
             source: None,
-            entries: VecDeque::new(),
-            next: 1,
-            generation: 0,
+            entries: history.entries,
+            next: history.next.max(1),
+            generation: history.generation,
             service: Rc::downgrade(this),
             dir,
             portal: false,
@@ -511,6 +629,20 @@ impl ClipboardService {
             }
         });
         self.changed();
+    }
+
+    /// Leaves the history for the next run, as bento restarts.
+    pub fn hand_over(&self) {
+        self.with(|state, _| {
+            let history = History {
+                entries: std::mem::take(&mut state.entries),
+                next: state.next,
+                generation: state.generation,
+            };
+            if let Err(err) = history.leave(&state.dir) {
+                eprintln!("bento-services: the clipboard's history is lost: {err}");
+            }
+        });
     }
 
     /// What was copied, read, unless another copy came meanwhile.
@@ -919,8 +1051,6 @@ impl Dispatch<ExtDataControlSourceV1, Content> for State {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
     fn mimes(list: &[&str]) -> Vec<String> {
@@ -1057,6 +1187,51 @@ mod tests {
         let entry = Entry { id: 1, content: a };
         let names: Vec<String> = entry.files().into_iter().map(|file| file.name).collect();
         assert_eq!(names, ["a b.mp4", "c.png"]);
+    }
+
+    #[test]
+    fn a_restart_keeps_the_history() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join(format!("bento-history-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let picture = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, name).unwrap();
+            Content::Image {
+                mime: String::from("image/png"),
+                bytes: Arc::from(name.as_bytes()),
+                path,
+            }
+        };
+        let contents = [
+            picture("clipboard-7.png"),
+            Content::Text(Arc::from("tëxt\n\"quoted\"")),
+            kept(NAUTILUS, nautilus("copy")).unwrap(),
+        ];
+        let entries = contents.into_iter().zip(1..);
+        let history = || History {
+            entries: entries
+                .clone()
+                .map(|(content, id)| Entry { id, content })
+                .collect(),
+            next: 4,
+            generation: 7,
+        };
+        picture("clipboard-3.png");
+
+        history().leave(&dir).unwrap();
+        let file = std::fs::metadata(dir.join(HANDED_OVER)).unwrap();
+        assert_eq!(file.permissions().mode() & 0o777, 0o600);
+        assert_eq!(History::take(&dir), history());
+        // The next run has it: only the picture in it is still there.
+        let files = std::fs::read_dir(&dir).unwrap();
+        let files: Vec<_> = files.map(|file| file.unwrap().file_name()).collect();
+        assert_eq!(files, ["clipboard-7.png"]);
+        // Nothing was left this time, so nothing comes back, and the picture goes.
+        assert_eq!(History::take(&dir), History::default());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     /// Against the session's own document portal: a key from it gives the files back once.

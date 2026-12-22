@@ -827,7 +827,7 @@ impl State {
         // pid, which the exec keeps, and a second bento-services would fight this one for its
         // names.
         self.niri.ipc_server = None;
-        self.niri.stop_data_program();
+        self.niri.hand_over_data_program();
         let this_exe = open(
             "/proc/self/exe",
             OFlags::PATH | OFlags::CLOEXEC,

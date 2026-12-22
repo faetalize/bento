@@ -9,7 +9,7 @@
 
 use std::io::{Read as _, Write as _};
 use std::process::{Child, ChildStdin};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bento_ipc::Event;
 use smithay::reexports::calloop::generic::Generic;
@@ -217,7 +217,35 @@ impl Niri {
         }
     }
 
-    pub(crate) fn stop_data_program(&mut self) {
+    /// Stops the data program for a restart, once it left what the next one goes on with, like
+    /// the clipboard's history.
+    pub(crate) fn hand_over_data_program(&mut self) {
+        // The restart waits for it.
+        const TIMEOUT: Duration = Duration::from_secs(1);
+        // Without bento's own shell, it has nothing to leave.
+        let asked = self
+            .data_program
+            .running
+            .as_ref()
+            .is_some_and(|running| !running.no_shell);
+        if asked {
+            self.data_command(&serde_json::json!({ "cmd": "hand-over" }));
+            let deadline = Instant::now() + TIMEOUT;
+            while let Some(running) = &mut self.data_program.running {
+                if !matches!(running.child.try_wait(), Ok(None)) {
+                    break;
+                }
+                if Instant::now() > deadline {
+                    warn!("bento-services didn't hand over the clipboard's history");
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        self.stop_data_program();
+    }
+
+    fn stop_data_program(&mut self) {
         if let Some(mut running) = self.data_program.running.take() {
             self.event_loop.remove(running.reader);
             let _ = running.child.kill();
