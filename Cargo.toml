@@ -35,10 +35,12 @@ git = "https://github.com/Smithay/smithay.git"
 rev = "57e69728632a5bff49a1f278d5fc1559e847e57e"
 default-features = false
 
+# Ahead of smithay, which it doesn't depend on: this revision supports libdisplay-info 0.4, and
+# taking smithay along needs changes in bento.
 [workspace.dependencies.smithay-drm-extras]
 # version = "0.1.0"
 git = "https://github.com/Smithay/smithay.git"
-rev = "57e69728632a5bff49a1f278d5fc1559e847e57e"
+rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
 # path = "../smithay/smithay-drm-extras"
 
 [package]
@@ -88,7 +90,7 @@ image = { version = "0.25.9", default-features = false, features = ["jpeg", "png
 input = { version = "0.10.0", features = ["libinput_1_21"] }
 keyframe = { version = "1.1.1", default-features = false }
 libc = "0.2.189"
-libdisplay-info = "0.3.0"
+libdisplay-info = "0.4.0"
 log = { version = "0.4", features = ["max_level_trace", "release_max_level_debug"] }
 miette = { version = "5.10.0", features = ["fancy-no-backtrace"] }
 niri-config = { version = "26.4.0", path = "niri-config" }
