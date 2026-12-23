@@ -217,6 +217,12 @@ impl MappedId {
         self.0
     }
 
+    /// The ID a window had before a restart carried it over.
+    pub fn restored(id: u64) -> MappedId {
+        MAPPED_ID_COUNTER.ensure_past(id);
+        MappedId(id)
+    }
+
     /// Converts the ID to a string that can be used as an identifier in
     /// ext_foreign_toplevel_handle_v1::identifier
     ///
@@ -363,6 +369,12 @@ impl Mapped {
 
     pub fn set_needs_configure(&mut self) {
         self.needs_configure = true;
+    }
+
+    /// Gives the window the ID it had before a restart carried it over, before anything else
+    /// learns its ID.
+    pub fn restore_id(&mut self, id: MappedId) {
+        self.id = id;
     }
 
     pub fn id(&self) -> MappedId {

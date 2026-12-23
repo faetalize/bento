@@ -135,6 +135,12 @@ impl WorkspaceId {
     pub fn specific(id: u64) -> Self {
         Self(id)
     }
+
+    /// The ID a workspace had before a restart.
+    pub fn restored(id: u64) -> Self {
+        WORKSPACE_ID_COUNTER.ensure_past(id);
+        Self(id)
+    }
 }
 
 niri_render_elements! {
@@ -354,6 +360,12 @@ impl<W: LayoutElement> Workspace<W> {
 
     pub fn id(&self) -> WorkspaceId {
         self.id
+    }
+
+    /// Gives the workspace the ID it had before a restart, before anything else learns its ID.
+    pub(super) fn restore_id(&mut self, id: WorkspaceId) {
+        self.id = id;
+        self.scrolling.restore_id(id.get());
     }
 
     pub fn name(&self) -> Option<&String> {

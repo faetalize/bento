@@ -146,6 +146,22 @@ Note that this windowed mode is mainly meant for development, so it is a bit bug
 If you get a black screen, or run bento on an NVIDIA GPU, in a virtual machine or on Asahi, see [niri's Getting Started](https://niri-wm.github.io/niri/Getting-Started.html).
 Its advice applies to bento, with `~/.config/bento/config.kdl` in place of niri's config path.
 
+### Updating without logging out
+
+After building or installing another version of bento, restart onto it from inside the session:
+
+```sh
+bento msg action restart /usr/local/bin/bento
+```
+
+Apps keep running, with their windows where they were, and the clipboard and its history stay.
+Open menus and other popups close.
+
+- The path must be absolute, and the binary can be anywhere.
+- The other build can be older or newer, as long as it can read what this one hands over. bento checks that first and carries on as it is if it can't, with the reason in its log.
+- It works on Linux, in a session bento got from logind. bento refuses while the screen is locked, or when it runs on libseat.
+- It's for restarts you ask for: apps don't outlive a crash of bento.
+
 ### Coming from niri
 
 bento reads niri's config format, but what belongs to niri's way of tiling isn't bento's: column widths, centering, tabbed columns, the tab indicator, the insert hint, window rules that size new windows, and binds to column actions like `focus-column-left`.

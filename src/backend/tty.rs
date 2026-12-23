@@ -33,7 +33,6 @@ use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::multigpu::gbm::GbmGlesBackend;
 use smithay::backend::renderer::multigpu::{GpuManager, MultiFrame, MultiRenderer};
 use smithay::backend::renderer::{DebugFlags, ImportDma, ImportEgl, RendererSuper};
-use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{self, UdevBackend, UdevEvent};
 use smithay::desktop::utils::OutputPresentationFeedback;
@@ -62,6 +61,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_
 use wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
 
 use super::{IpcOutputMap, RenderResult};
+use crate::backend::seat_session::SeatSession;
 use crate::backend::OutputId;
 use crate::frame_clock::FrameClock;
 use crate::niri::{Niri, RedrawState, State};
@@ -81,7 +81,7 @@ const SUPPORTED_COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Abgr8888
 
 pub struct Tty {
     config: Rc<RefCell<Config>>,
-    session: LibSeatSession,
+    session: SeatSession,
     udev_dispatcher: Dispatcher<'static, UdevBackend, State>,
     libinput: Libinput,
     gpu_manager: GpuManager<GbmGlesBackend<GlesRenderer, DeviceFd>>,
@@ -439,11 +439,18 @@ impl Tty {
     ) -> anyhow::Result<Self> {
         let _span = tracy_client::span!("Tty::new");
 
-        let (session, notifier) = LibSeatSession::new().context(
-            "Error creating a session. This might mean that you're trying to run niri on a TTY \
-             that is already busy, for example if you're running this inside tmux that had been \
-             originally started on a different TTY",
-        )?;
+        let (session, notifier) = match crate::handover::take_session() {
+            Some(handover) => SeatSession::resume(handover)
+                .context("error carrying on with the session the previous bento handed over")?,
+            None => SeatSession::new().context(
+                "Error creating a session. This might mean that you're trying to run niri on a \
+                 TTY that is already busy, for example if you're running this inside tmux that \
+                 had been originally started on a different TTY",
+            )?,
+        };
+        if let Some(session) = session.as_logind() {
+            crate::handover::set_live_session(session.clone());
+        }
         let seat_name = session.seat();
 
         let udev_backend =
@@ -535,6 +542,13 @@ impl Tty {
     }
 
     pub fn init(&mut self, niri: &mut Niri) {
+        self.init_devices(niri);
+        // Everything is open now: devices handed over by the previous bento that weren't opened
+        // again are gone.
+        self.session.release_unclaimed_devices();
+    }
+
+    fn init_devices(&mut self, niri: &mut Niri) {
         // If the session is inactive, skip initialization because we won't be able to do much with
         // the devices anyway. We'll get ActivateSession and add the devices there instead.
         //
@@ -793,7 +807,7 @@ impl Tty {
 
         let open_flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
         let fd = {
-            let _span = tracy_client::span!("LibSeatSession::open");
+            let _span = tracy_client::span!("SeatSession::open");
             self.session.open(path, open_flags)
         }?;
         let device_fd = DrmDeviceFd::new(DeviceFd::from(fd));
@@ -1855,6 +1869,10 @@ impl Tty {
         } else {
             niri.send_frame_callbacks(&output);
         }
+    }
+
+    pub fn seat_session(&self) -> &SeatSession {
+        &self.session
     }
 
     pub fn seat_name(&self) -> String {

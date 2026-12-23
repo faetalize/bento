@@ -19,6 +19,13 @@ impl IdCounter {
     pub fn next(&self) -> u64 {
         self.value.fetch_add(1, Ordering::Relaxed)
     }
+
+    /// Makes sure that IDs handed out from now on come after `id`, which something else, like a
+    /// restart carrying a window over, uses.
+    pub fn ensure_past(&self, id: u64) {
+        self.value
+            .fetch_max(id.saturating_add(1), Ordering::Relaxed);
+    }
 }
 
 impl Default for IdCounter {

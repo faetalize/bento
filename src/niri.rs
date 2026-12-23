@@ -269,6 +269,16 @@ pub struct Niri {
     ///
     /// This is `None` when creating `Niri` without a Wayland socket.
     pub socket_name: Option<OsString>,
+    /// Records what apps ask, so that a restart can carry them over.
+    pub recorder: Option<&'static crate::handover::recorder::Recorder>,
+    /// Windows a restart is carrying over, until they open, with where they were.
+    pub restoring_windows: HashMap<WlSurface, crate::handover::SavedWindow>,
+    /// The workspaces as they were before a restart, while it carries windows over.
+    pub restoring_workspaces: Vec<crate::layout::SavedMonitor>,
+    /// Apps a restart is replaying, until their sockets take over. They get no frame callbacks
+    /// or presentation feedback meanwhile: what bento sends the replay goes nowhere, and an app
+    /// waiting for a frame callback it never hears draws no more.
+    pub replaying: HashSet<ClientId>,
 
     pub start_time: Instant,
 
@@ -872,6 +882,14 @@ struct BindSources {
     shell_defaults: Option<Vec<Bind>>,
     shell_user: Option<Vec<Bind>>,
     shell_unbound: Option<Vec<niri_config::Action>>,
+}
+
+/// Whether `surface` belongs to an app a restart is replaying.
+fn is_replaying(replaying: &HashSet<ClientId>, surface: &WlSurface) -> bool {
+    !replaying.is_empty()
+        && surface
+            .client()
+            .is_some_and(|client| replaying.contains(&client.id()))
 }
 
 impl State {
@@ -2954,7 +2972,9 @@ impl Niri {
         wallpapers.update(&config_);
 
         let hotkey_overlay = HotkeyOverlay::new(config.clone(), mod_key);
-        let show_hotkey_overlay = !config_.hotkey_overlay.skip_at_startup;
+        // At the start of a session, which a restart carries on rather than starts.
+        let show_hotkey_overlay =
+            !config_.hotkey_overlay.skip_at_startup && !crate::handover::is_resumed();
 
         let exit_confirm_dialog = ExitConfirmDialog::new(animation_clock.clone(), config.clone());
 
@@ -2995,7 +3015,14 @@ impl Niri {
             .unwrap();
 
         let socket_name = create_wayland_socket.then(|| {
-            let socket_source = ListeningSocketSource::new_auto().unwrap();
+            // A restart keeps the name, which apps started later look for.
+            let socket_source = match crate::handover::socket_name() {
+                Some(name) => ListeningSocketSource::with_name(&name).unwrap_or_else(|err| {
+                    warn!("error taking the previous Wayland socket name {name}: {err}");
+                    ListeningSocketSource::new_auto().unwrap()
+                }),
+                None => ListeningSocketSource::new_auto().unwrap(),
+            };
             let socket_name = socket_source.socket_name().to_os_string();
             event_loop
                 .insert_source(socket_source, move |client, _, state| {
@@ -3059,6 +3086,15 @@ impl Niri {
             scheduler,
             stop_signal,
             socket_name,
+            restoring_windows: HashMap::new(),
+            restoring_workspaces: Vec::new(),
+            replaying: HashSet::new(),
+            // SAFETY: the display outlives the recorder's use of it: bento's.
+            recorder: unsafe {
+                crate::handover::recorder::Recorder::install(
+                    display_handle.backend_handle().display_ptr().cast(),
+                )
+            },
             display_handle,
             is_session_instance,
             start_time: Instant::now(),
@@ -3239,13 +3275,19 @@ impl Niri {
         niri
     }
 
-    pub fn insert_client(&mut self, client: NewClient) {
+    pub fn insert_client(&mut self, client: NewClient) -> Option<Client> {
         let NewClient {
             client,
             restricted,
             credentials_unknown,
             app_id,
         } = client;
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&client);
+        let info = crate::handover::recorder::ClientInfo {
+            restricted,
+            credentials_unknown,
+            app_id: app_id.clone(),
+        };
 
         let config = self.config.borrow();
         let allowed = |app_id: &String| config.clipboard.allow_control.contains(app_id);
@@ -3259,9 +3301,21 @@ impl Niri {
             shell: None,
         });
 
-        if let Err(err) = self.display_handle.insert_client(client, data) {
-            warn!("error inserting client: {err}");
+        let client = match self.display_handle.insert_client(client, data) {
+            Ok(client) => client,
+            Err(err) => {
+                warn!("error inserting client: {err}");
+                return None;
+            }
+        };
+        if let Some(recorder) = self.recorder {
+            match recorder.client_with_fd(fd) {
+                // SAFETY: libwayland just named the client, which is live until it's dispatched.
+                Some(wl_client) => unsafe { recorder.track(wl_client, info) },
+                None => warn!("can't record a new app: libwayland doesn't know its socket"),
+            }
         }
+        Some(client)
     }
 
     #[cfg(feature = "dbus")]
@@ -6562,8 +6616,12 @@ impl Niri {
         };
 
         let frame_callback_time = get_monotonic_time();
+        let replaying = &self.replaying;
 
         for mapped in self.layout.windows_for_output_mut(output) {
+            if is_replaying(replaying, mapped.toplevel().wl_surface()) {
+                continue;
+            }
             mapped.send_frame(
                 output,
                 frame_callback_time,
@@ -6573,6 +6631,9 @@ impl Niri {
         }
 
         for surface in layer_map_for_output(output).layers() {
+            if is_replaying(replaying, surface.wl_surface()) {
+                continue;
+            }
             surface.send_frame(
                 output,
                 frame_callback_time,
@@ -6633,8 +6694,12 @@ impl Niri {
         let output = &output;
 
         let frame_callback_time = get_monotonic_time();
+        let replaying = &self.replaying;
 
         self.layout.with_windows_mut(|mapped, _| {
+            if is_replaying(replaying, mapped.toplevel().wl_surface()) {
+                return;
+            }
             mapped.send_frame(
                 output,
                 frame_callback_time,
@@ -6645,6 +6710,9 @@ impl Niri {
 
         for (output, state) in self.output_state.iter() {
             for surface in layer_map_for_output(output).layers() {
+                if is_replaying(replaying, surface.wl_surface()) {
+                    continue;
+                }
                 surface.send_frame(
                     output,
                     frame_callback_time,
@@ -6723,6 +6791,9 @@ impl Niri {
         }
 
         for mapped in self.layout.windows_for_output(output) {
+            if is_replaying(&self.replaying, mapped.toplevel().wl_surface()) {
+                continue;
+            }
             mapped.window.take_presentation_feedback(
                 &mut feedback,
                 surface_primary_scanout_output,
@@ -6737,6 +6808,9 @@ impl Niri {
         }
 
         for surface in layer_map_for_output(output).layers() {
+            if is_replaying(&self.replaying, surface.wl_surface()) {
+                continue;
+            }
             surface.take_presentation_feedback(
                 &mut feedback,
                 surface_primary_scanout_output,

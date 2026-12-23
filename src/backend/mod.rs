@@ -12,6 +12,9 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use crate::niri::Niri;
 use crate::utils::id::IdCounter;
 
+pub mod logind;
+pub mod seat_session;
+
 pub mod tty;
 pub use tty::Tty;
 

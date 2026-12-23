@@ -41,6 +41,39 @@ use crate::utils::{
 
 static TILE_ENGINE_ID_COUNTER: IdCounter = IdCounter::new();
 
+/// What a window's tile had for the layout engine before a restart: the id the engine knows it
+/// by, and what the engine stored on it.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineTile {
+    pub id: Option<u64>,
+    pub data: Option<(String, serde_json::Value)>,
+}
+
+thread_local! {
+    /// What the next tile takes back, for a window a restart carried over.
+    static RESTORED: std::cell::RefCell<Option<EngineTile>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Gives the next tile what its window's tile had for the layout engine before a restart, so
+/// that the engine's state still names it and finds what it stored on it. The guard forgets it
+/// if no tile took it.
+pub fn restore_next_tile(tile: EngineTile) -> RestoredTile {
+    if let Some(id) = tile.id {
+        TILE_ENGINE_ID_COUNTER.ensure_past(id);
+    }
+    RESTORED.set(Some(tile));
+    RestoredTile
+}
+
+pub struct RestoredTile;
+
+impl Drop for RestoredTile {
+    fn drop(&mut self) {
+        RESTORED.set(None);
+    }
+}
+
 /// Where a tile that was just added to a tiling layout animates from, once the layout places it.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PendingMove {
@@ -241,6 +274,14 @@ pub(super) struct AlphaAnimation {
 }
 
 impl<W: LayoutElement> Tile<W> {
+    /// What the tile has for the layout engine, for a restart to carry over.
+    pub fn engine_tile(&self) -> EngineTile {
+        EngineTile {
+            id: Some(self.engine_id),
+            data: self.layout_data.clone(),
+        }
+    }
+
     pub fn new(
         window: W,
         view_size: Size<f64, Logical>,
@@ -248,6 +289,7 @@ impl<W: LayoutElement> Tile<W> {
         clock: Clock,
         options: Rc<Options>,
     ) -> Self {
+        let restored = RESTORED.take().unwrap_or_default();
         let rules = window.rules();
         let border_config = options.layout.border.merged_with(&rules.border);
         let focus_ring_config = options.layout.focus_ring.merged_with(&rules.focus_ring);
@@ -266,11 +308,11 @@ impl<W: LayoutElement> Tile<W> {
             restore_to_floating: false,
             floating_window_size: None,
             floating_pos: None,
-            engine_id: TILE_ENGINE_ID_COUNTER.next(),
+            engine_id: restored.id.unwrap_or_else(|| TILE_ENGINE_ID_COUNTER.next()),
             engine_workspace: None,
             tree_node: None,
             pending_move: None,
-            layout_data: None,
+            layout_data: restored.data,
             open_animation: None,
             resize_animation: None,
             move_x_animation: None,

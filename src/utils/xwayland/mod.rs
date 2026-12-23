@@ -30,6 +30,53 @@ impl Drop for Unlink {
     }
 }
 
+impl Unlink {
+    /// The path, which is no longer removed.
+    fn disarm(mut self) -> String {
+        std::mem::take(&mut self.0)
+    }
+}
+
+/// An X11 display taken apart, for a restart to hand to the next bento: its sockets, and the
+/// files that claim the display, which stay.
+#[derive(Debug)]
+pub struct X11Parts {
+    pub display_name: String,
+    pub abstract_fd: Option<OwnedFd>,
+    pub unix_fd: OwnedFd,
+    pub unix_path: String,
+    pub lock_path: String,
+}
+
+impl X11Connection {
+    fn into_parts(self) -> X11Parts {
+        let X11Connection {
+            display_name,
+            abstract_fd,
+            unix_fd,
+            _unix_guard,
+            _lock_guard,
+        } = self;
+        X11Parts {
+            display_name,
+            abstract_fd,
+            unix_fd,
+            unix_path: _unix_guard.disarm(),
+            lock_path: _lock_guard.disarm(),
+        }
+    }
+
+    fn from_parts(parts: X11Parts) -> Self {
+        Self {
+            display_name: parts.display_name,
+            abstract_fd: parts.abstract_fd,
+            unix_fd: parts.unix_fd,
+            _unix_guard: Unlink(parts.unix_path),
+            _lock_guard: Unlink(parts.lock_path),
+        }
+    }
+}
+
 // Adapted from Mutter code:
 // https://gitlab.gnome.org/GNOME/mutter/-/blob/48.3.1/src/wayland/meta-xwayland.c?ref_type=tags#L513
 fn ensure_x11_unix_dir() -> anyhow::Result<()> {

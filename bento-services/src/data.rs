@@ -582,6 +582,11 @@ pub fn run() -> glib::ExitCode {
                 "clipboard-copy" => clipboard.copy(command["id"].as_u64().unwrap_or(0)),
                 "clipboard-delete" => clipboard.delete(command["id"].as_u64().unwrap_or(0)),
                 "clipboard-clear" => clipboard.clear(),
+                // bento restarts, and starts this program again after.
+                "hand-over" => {
+                    clipboard.hand_over();
+                    std::process::exit(0);
+                }
                 "activate" => tray.activate(&item(), 0, 0),
                 "secondary" => tray.secondary_activate(&item(), 0, 0),
                 // The app's menu, for the shell to draw. An item without one is asked to show

@@ -236,6 +236,7 @@ pub struct SwitchAction {
 #[derive(knuffel::Decode, Debug, Clone, PartialEq)]
 pub enum Action {
     Quit(#[knuffel(property(name = "skip-confirmation"), default)] bool),
+    Restart(#[knuffel(argument)] String),
     ChangeVt(#[knuffel(argument)] u8),
     Suspend,
     PowerOffMonitors,

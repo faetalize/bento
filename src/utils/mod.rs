@@ -503,7 +503,8 @@ pub fn get_credentials_for_client(dh: &DisplayHandle, client: &Client) -> Option
         return None;
     }
 
-    client.get_credentials(dh).ok()
+    // libwayland knows an app carried over by a restart through the replay's connection.
+    crate::handover::credentials(&client.id()).or_else(|| client.get_credentials(dh).ok())
 }
 
 pub fn ensure_min_max_size(mut x: i32, min_size: i32, max_size: i32) -> i32 {

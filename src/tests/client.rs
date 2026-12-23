@@ -13,6 +13,11 @@ use single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSingle
 use smithay::reexports::wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
 use smithay::reexports::wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1};
 use smithay::reexports::wayland_protocols::wp::single_pixel_buffer;
+use smithay::reexports::wayland_protocols::wp::tablet::zv2::client::zwp_tablet_manager_v2::ZwpTabletManagerV2;
+use smithay::reexports::wayland_protocols::wp::tablet::zv2::client::zwp_tablet_pad_v2::ZwpTabletPadV2;
+use smithay::reexports::wayland_protocols::wp::tablet::zv2::client::zwp_tablet_seat_v2::{self, ZwpTabletSeatV2};
+use smithay::reexports::wayland_protocols::wp::tablet::zv2::client::zwp_tablet_tool_v2::ZwpTabletToolV2;
+use smithay::reexports::wayland_protocols::wp::tablet::zv2::client::zwp_tablet_v2::{self, ZwpTabletV2};
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
@@ -31,6 +36,10 @@ use wayland_client::globals::Global;
 use wayland_client::protocol::wl_buffer::{self, WlBuffer};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_compositor::WlCompositor;
+use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
+use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
+use wayland_client::protocol::wl_data_offer::WlDataOffer;
+use wayland_client::protocol::wl_data_source::{self, WlDataSource};
 use wayland_client::protocol::wl_display::WlDisplay;
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_output::{self, WlOutput};
@@ -66,6 +75,12 @@ pub struct State {
     pub spbm: Option<WpSinglePixelBufferManagerV1>,
     pub viewporter: Option<WpViewporter>,
     pub ksim: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
+    pub tablet_manager: Option<ZwpTabletManagerV2>,
+    pub data_device_manager: Option<WlDataDeviceManager>,
+    /// Data sources the server told were cancelled.
+    pub cancelled_sources: Vec<WlDataSource>,
+    /// The tablets the server announced and hasn't removed.
+    pub tablets: Vec<ZwpTabletV2>,
 
     pub windows: Vec<Window>,
     pub layers: Vec<LayerSurface>,
@@ -267,6 +282,10 @@ impl Client {
             spbm: None,
             viewporter: None,
             ksim: None,
+            tablet_manager: None,
+            data_device_manager: None,
+            cancelled_sources: Vec::new(),
+            tablets: Vec::new(),
             windows: Vec::new(),
             layers: Vec::new(),
         };
@@ -289,6 +308,27 @@ impl Client {
         if let Some(error) = self.connection.protocol_error() {
             panic!("{error}");
         }
+    }
+
+    /// Copies text to the clipboard, as the focused app, returning its data source.
+    pub fn copy_text(&mut self) -> WlDataSource {
+        let manager = self.state.data_device_manager.as_ref().unwrap();
+        let seat = self.state.seats.keys().next().unwrap();
+        let device = manager.get_data_device(seat, &self.qh, ());
+        let source = manager.create_data_source(&self.qh, ());
+        source.offer(String::from("text/plain"));
+        device.set_selection(Some(&source), 0);
+        self.connection.flush().unwrap();
+        source
+    }
+
+    /// Asks for the first seat's tablets, which `State::tablets` then lists.
+    pub fn tablet_seat(&mut self) -> ZwpTabletSeatV2 {
+        let manager = self.state.tablet_manager.as_ref().unwrap();
+        let seat = self.state.seats.keys().next().unwrap();
+        let tablet_seat = manager.get_tablet_seat(seat, &self.qh, ());
+        self.connection.flush().unwrap();
+        tablet_seat
     }
 
     pub fn send_sync(&self) -> Arc<SyncData> {
@@ -668,6 +708,12 @@ impl Dispatch<WlRegistry, ()> for State {
                         ZwpKeyboardShortcutsInhibitManagerV1::interface().version,
                     );
                     state.ksim = Some(registry.bind(name, version, qh, ()));
+                } else if interface == WlDataDeviceManager::interface().name {
+                    let version = min(version, WlDataDeviceManager::interface().version);
+                    state.data_device_manager = Some(registry.bind(name, version, qh, ()));
+                } else if interface == ZwpTabletManagerV2::interface().name {
+                    let version = min(version, ZwpTabletManagerV2::interface().version);
+                    state.tablet_manager = Some(registry.bind(name, version, qh, ()));
                 }
 
                 let global = Global {
@@ -856,6 +902,92 @@ impl Dispatch<ZwlrLayerShellV1, ()> for State {
 }
 
 wayland_client::delegate_noop!(State: ZwlrVirtualPointerManagerV1);
+wayland_client::delegate_noop!(State: ZwpTabletManagerV2);
+wayland_client::delegate_noop!(State: WlDataDeviceManager);
+wayland_client::delegate_noop!(State: ignore WlDataOffer);
+
+impl Dispatch<WlDataDevice, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &WlDataDevice,
+        _event: <WlDataDevice as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+    }
+
+    wayland_client::event_created_child!(State, WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
+    ]);
+}
+
+impl Dispatch<WlDataSource, ()> for State {
+    fn event(
+        state: &mut Self,
+        source: &WlDataSource,
+        event: <WlDataSource as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        if let wl_data_source::Event::Cancelled = event {
+            state.cancelled_sources.push(source.clone());
+        }
+    }
+}
+wayland_client::delegate_noop!(State: ignore ZwpTabletToolV2);
+
+impl Dispatch<ZwpTabletSeatV2, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ZwpTabletSeatV2,
+        _event: <ZwpTabletSeatV2 as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+    }
+
+    wayland_client::event_created_child!(State, ZwpTabletSeatV2, [
+        zwp_tablet_seat_v2::EVT_TABLET_ADDED_OPCODE => (ZwpTabletV2, ()),
+        zwp_tablet_seat_v2::EVT_TOOL_ADDED_OPCODE => (ZwpTabletToolV2, ()),
+        zwp_tablet_seat_v2::EVT_PAD_ADDED_OPCODE => (ZwpTabletPadV2, ()),
+    ]);
+}
+
+impl Dispatch<ZwpTabletV2, ()> for State {
+    fn event(
+        state: &mut Self,
+        tablet: &ZwpTabletV2,
+        event: <ZwpTabletV2 as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_tablet_v2::Event::Done => state.tablets.push(tablet.clone()),
+            zwp_tablet_v2::Event::Removed => {
+                state.tablets.retain(|t| t != tablet);
+                tablet.destroy();
+            }
+            _ => (),
+        }
+    }
+}
+
+impl Dispatch<ZwpTabletPadV2, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ZwpTabletPadV2,
+        _event: <ZwpTabletPadV2 as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        unreachable!("bento has no tablet pads")
+    }
+}
 wayland_client::delegate_noop!(State: ZwlrVirtualPointerV1);
 
 impl Dispatch<WlSurface, ()> for State {

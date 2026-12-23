@@ -14,6 +14,7 @@ pub mod data_program;
 pub mod dbus;
 pub mod frame_clock;
 pub mod handlers;
+pub mod handover;
 pub mod input;
 pub mod ipc;
 pub mod layer;
