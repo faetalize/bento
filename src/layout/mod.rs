@@ -31,7 +31,7 @@
 //! workspace just like any other. Then they come back, reconnect the second monitor, and now we
 //! don't want an unassuming workspace to end up on it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::rc::Rc;
 use std::time::Duration;
@@ -847,9 +847,27 @@ impl<W: LayoutElement> Layout<W> {
             .collect()
     }
 
+    /// Keeps the IDs in `saved` for the workspaces that had them before a restart. IDs count from
+    /// 1 again in a new bento, so the workspaces it starts with can have them, and a workspace
+    /// coming back would be taken for one of those, on whichever monitor that is.
+    fn reserve_workspace_ids(&mut self, saved: &[SavedMonitor]) {
+        let saved: HashSet<WorkspaceId> = saved
+            .iter()
+            .flat_map(|mon| &mon.workspaces)
+            .map(|ws| WorkspaceId::restored(ws.id))
+            .collect();
+        for ws in self.workspaces_mut() {
+            if saved.contains(&ws.id()) {
+                ws.restore_id(WorkspaceId::next());
+            }
+        }
+    }
+
     /// Gives the named workspaces the IDs they had before a restart, as `saved` has them: they
-    /// exist already, from the config.
+    /// exist already, from the config. Every other workspace gets out of the way of the IDs in
+    /// `saved`.
     pub fn restore_named_workspace_ids(&mut self, saved: &[SavedMonitor]) {
+        self.reserve_workspace_ids(saved);
         let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set else {
             return;
         };
@@ -2391,8 +2409,23 @@ impl<W: LayoutElement> Layout<W> {
         compute_overview_zoom(&self.options, progress)
     }
 
+    /// Gives each monitor's first workspace the ID of the one that `saved` has shown on the next
+    /// monitor. IDs start over in a restarted bento, so its workspaces can have the ones that
+    /// workspaces had before, but in tests both share a process, and the counter with it.
     #[cfg(test)]
-    fn verify_invariants(&self) {
+    pub fn clash_workspace_ids_for_test(&mut self, saved: &[SavedMonitor]) {
+        let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set else {
+            return;
+        };
+        let next = saved.iter().cycle().skip(1);
+        for (mon, saved) in monitors.iter_mut().zip(next) {
+            let shown = saved.workspaces[saved.active].id;
+            mon.workspaces[0].restore_id(WorkspaceId::specific(shown));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn verify_invariants(&self) {
         use std::collections::HashSet;
 
         use approx::assert_abs_diff_eq;

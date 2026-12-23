@@ -667,6 +667,10 @@ pub fn restore_apps_for_test(
         serial,
         placement,
     } = apps.0;
+    state
+        .niri
+        .layout
+        .clash_workspace_ids_for_test(&placement.monitors);
     restore(event_loop, state, apps, serial, placement).len()
 }
 

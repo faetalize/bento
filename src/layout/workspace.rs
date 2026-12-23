@@ -124,7 +124,7 @@ static WORKSPACE_ID_COUNTER: IdCounter = IdCounter::new();
 pub struct WorkspaceId(u64);
 
 impl WorkspaceId {
-    fn next() -> WorkspaceId {
+    pub(super) fn next() -> WorkspaceId {
         WorkspaceId(WORKSPACE_ID_COUNTER.next())
     }
 
@@ -362,7 +362,8 @@ impl<W: LayoutElement> Workspace<W> {
         self.id
     }
 
-    /// Gives the workspace the ID it had before a restart, before anything else learns its ID.
+    /// Gives the workspace another ID, like the one it had before a restart, before anything else
+    /// learns its ID.
     pub(super) fn restore_id(&mut self, id: WorkspaceId) {
         self.id = id;
         self.scrolling.restore_id(id.get());
