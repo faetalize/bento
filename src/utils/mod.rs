@@ -166,6 +166,13 @@ pub fn get_monotonic_time() -> Duration {
     Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
 }
 
+/// The time this thread has spent on the CPU. Limits on scripts are timed by it: a script stuck in
+/// a loop runs past its limit, while one that a busy machine keeps waiting doesn't.
+pub fn get_thread_time() -> Duration {
+    let ts = clock_gettime(ClockId::ThreadCPUTime);
+    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
 pub fn center(rect: Rectangle<i32, Logical>) -> Point<i32, Logical> {
     rect.loc + rect.size.downscale(2).to_point()
 }

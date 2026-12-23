@@ -872,7 +872,8 @@ node --test resources/layouts/
 ### Limits
 
 Engines run in a sandbox, so an engine from someone else can't do anything but arrange windows.
-They have no access to files, the network or other modules, and each call has a time limit and a memory limit.
+They have no access to files, the network or other modules, and each call has a memory limit and a time limit.
+The time limit is 250 ms of CPU time, so time a busy machine keeps bento waiting doesn't count.
 
 When an engine fails, bento keeps going:
 

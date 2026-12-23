@@ -21,18 +21,11 @@ use rquickjs::{CatchResultExt as _, Context, Function, Module, Persistent, Runti
 use super::modules::{ScriptLoader, Sources};
 use super::settings::Settings;
 use super::{ImageSource, Scene};
+use crate::utils::get_thread_time;
 
 const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
-/// How long a call may run, in the time bento's thread spends on the CPU: a script stuck in a
-/// loop runs past it, while one a busy machine keeps waiting doesn't.
+/// How long a call may run, in [`get_thread_time`].
 const CALL_TIME_LIMIT: Duration = Duration::from_millis(200);
-
-/// The time this thread has spent on the CPU, which calls are timed by.
-fn thread_time() -> Duration {
-    use smithay::reexports::rustix::time::{clock_gettime, ClockId};
-    let ts = clock_gettime(ClockId::ThreadCPUTime);
-    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
-}
 
 /// A loaded shell: its scene, and the script that drives it.
 pub struct Shell {
@@ -46,7 +39,7 @@ pub struct Shell {
     /// The time the host last moved the shell on to, which timers count from when it's ahead of
     /// the clock on the wall, as in tests.
     clock: Rc<Cell<Instant>>,
-    /// When the call that runs has to be done by, in [`thread_time`].
+    /// When the call that runs has to be done by, in [`get_thread_time`].
     deadline: Rc<Cell<Option<Duration>>>,
     /// Whether a call ran past its time and was cut off part way through.
     cut_off: Rc<Cell<bool>>,
@@ -167,7 +160,7 @@ impl Shell {
         let cut_off = Rc::new(Cell::new(false));
         let cut_off_ = cut_off.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || {
-            let over = deadline_.get().is_some_and(|d| d < thread_time());
+            let over = deadline_.get().is_some_and(|d| d < get_thread_time());
             if over {
                 cut_off_.set(true);
             }
@@ -183,7 +176,7 @@ impl Shell {
         let next_timer = Rc::new(Cell::new(0u32));
         let components: Rc<RefCell<Vec<(String, bool)>>> = Rc::default();
 
-        deadline.set(Some(thread_time() + CALL_TIME_LIMIT * 5));
+        deadline.set(Some(get_thread_time() + CALL_TIME_LIMIT * 5));
         let dispatch = context.with(|ctx| -> anyhow::Result<_> {
             let native = rquickjs::Object::new(ctx.clone())?;
             let js = |err: rquickjs::Error| anyhow!("{err}");
@@ -541,7 +534,7 @@ impl Shell {
         if self.cut_off.get() {
             return;
         }
-        self.deadline.set(Some(thread_time() + CALL_TIME_LIMIT));
+        self.deadline.set(Some(get_thread_time() + CALL_TIME_LIMIT));
         let res = self.context.with(|ctx| -> anyhow::Result<()> {
             let dispatch = self.dispatch.clone().restore(&ctx)?;
             dispatch

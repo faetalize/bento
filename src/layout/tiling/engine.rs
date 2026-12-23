@@ -10,7 +10,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{anyhow, Context as _};
 use niri_config::edit::{option_properties, option_values, pin_children, Document};
@@ -28,6 +28,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::json;
 
 use crate::layout::groups;
+use crate::utils::get_thread_time;
 
 /// The prelude's entry point, which imports the rest.
 const PRELUDE: &str = include_str!("../../../resources/layouts/prelude/index.js");
@@ -117,7 +118,7 @@ export default function create(bento) {
 }
 "#;
 
-/// Time a layout call may take before it's stopped.
+/// How long a layout call may run before it's stopped, in [`get_thread_time`].
 const CALL_TIME_LIMIT: Duration = Duration::from_millis(250);
 
 /// Memory the layout may use.
@@ -594,7 +595,8 @@ struct Engine {
     meta: LayoutMeta,
     /// Increases with every load; the instance of an older generation is gone.
     generation: u64,
-    deadline: Rc<Cell<Option<Instant>>>,
+    /// When the call that runs has to be done by, in [`get_thread_time`].
+    deadline: Rc<Cell<Option<Duration>>>,
     // Field order matters: the functions have to go before the context and runtime.
     handle: Persistent<Function<'static>>,
     save_all: Persistent<Function<'static>>,
@@ -637,18 +639,27 @@ impl Engine {
         }
         runtime.set_loader(PreludeResolver(resolver), loader);
 
-        let deadline: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+        let deadline: Rc<Cell<Option<Duration>>> = Rc::new(Cell::new(None));
         let deadline_ = deadline.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || {
             deadline_
                 .get()
-                .is_some_and(|deadline| deadline < Instant::now())
+                .is_some_and(|deadline| deadline < get_thread_time())
         })));
 
         let context = Context::full(&runtime).context("error creating the JS context")?;
 
-        deadline.set(Some(Instant::now() + CALL_TIME_LIMIT));
+        deadline.set(Some(get_thread_time() + CALL_TIME_LIMIT));
         let res = context.with(|ctx| -> anyhow::Result<_> {
+            // Keeps bento waiting, as a busy machine does, for tests.
+            #[cfg(test)]
+            ctx.globals().set(
+                "sleep",
+                Function::new(ctx.clone(), |ms: u32| {
+                    std::thread::sleep(Duration::from_millis(u64::from(ms)));
+                })?,
+            )?;
+
             let eval = |name: &str, source: &str| -> anyhow::Result<Object> {
                 let module = Module::declare(ctx.clone(), name, source)
                     .catch(&ctx)
@@ -727,7 +738,7 @@ impl Engine {
         &self,
         function: &Persistent<Function<'static>>,
     ) -> anyhow::Result<serde_json::Value> {
-        self.deadline.set(Some(Instant::now() + CALL_TIME_LIMIT));
+        self.deadline.set(Some(get_thread_time() + CALL_TIME_LIMIT));
         let res = self.context.with(|ctx| {
             let function = function.clone().restore(&ctx)?;
             function
@@ -751,7 +762,7 @@ impl Engine {
     }
 
     fn call(&self, event: &str) -> anyhow::Result<String> {
-        self.deadline.set(Some(Instant::now() + CALL_TIME_LIMIT));
+        self.deadline.set(Some(get_thread_time() + CALL_TIME_LIMIT));
         let res = self.context.with(|ctx| {
             let handle = self.handle.clone().restore(&ctx)?;
             handle
