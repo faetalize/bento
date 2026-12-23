@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 use niri_config::{Action, Config};
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+use smithay::utils::Rectangle;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::Proxy as _;
 
@@ -558,6 +559,118 @@ fn windows_come_back_where_they_were_under_niri() {
 #[test]
 fn windows_come_back_where_they_were_under_windows11() {
     windows_come_back_under("windows11");
+}
+
+/// Where everything is: each workspace with its monitor, whether it's shown and where its camera
+/// is, then its windows from left to right with their places.
+fn arrangement(f: &mut Fixture) -> Vec<String> {
+    let layout = &f.niri().layout;
+    let mut lines = Vec::new();
+    for (mon, idx, ws) in layout.workspaces() {
+        let mon = mon.unwrap();
+        let shown = mon.active_workspace_idx() == idx;
+        let (id, output, tiling) = (ws.id().get(), mon.output_name(), ws.scrolling());
+        let (camera, active) = (tiling.camera_target(), tiling.active_engine_id());
+        lines.push(format!(
+            "{output} workspace {idx}: id {id}, shown {shown}, camera {camera:?}, active {active:?}"
+        ));
+        let mut windows: Vec<_> = ws
+            .windows()
+            .map(|w| (tiling.canvas_rect(&w.window).unwrap(), w.id().get()))
+            .collect();
+        windows.sort_by(|(a, _), (b, _)| a.loc.x.total_cmp(&b.loc.x));
+        lines.extend(
+            windows
+                .iter()
+                .map(|(rect, id)| format!("  window {id} at {rect:?}")),
+        );
+    }
+    lines
+}
+
+/// Checks that the focused window is where the camera looks.
+fn check_focus_in_view(f: &mut Fixture) {
+    let layout = &f.niri().layout;
+    let window = &layout.focus().expect("a window has the focus").window;
+    let (_, _, ws) = layout
+        .workspaces()
+        .find(|(_, _, ws)| ws.has_window(window))
+        .unwrap();
+    let tiling = ws.scrolling();
+    let rect = tiling.canvas_rect(window).unwrap();
+    let view = Rectangle::new(tiling.camera_target(), tiling.view_size());
+    assert!(
+        view.overlaps(rect),
+        "the focused window is at {rect:?}, out of the view, {view:?}"
+    );
+}
+
+/// The engine's state with its workspaces and windows by ID. It lists them in the order it learned
+/// of them, which is by monitor after a restart, and says nothing about where they are.
+fn engine_state_by_id() -> serde_json::Value {
+    let mut state = crate::layout::tiling::engine::exposed_state().unwrap();
+    for list in ["workspaces", "windows"] {
+        if let Some(list) = state.get_mut(list).and_then(|list| list.as_array_mut()) {
+            list.sort_by_key(|item| item["id"].as_u64());
+        }
+    }
+    state
+}
+
+/// Opens windows on two monitors under `engine`, more of them on the first one's second workspace
+/// than fit the view, restarts, and checks that all of it is as it was, and that the layout, the
+/// engine and what's drawn agree.
+fn monitors_come_back_under(engine: &str) {
+    let outputs = [(1, (1920, 1080)), (2, (1280, 720))];
+    let mut f = Fixture::with_config(config_with_engine(engine));
+    for (n, size) in outputs {
+        f.add_output(n, size);
+    }
+    let id = f.add_client();
+    // The app on the second monitor comes back first, as the one that connected first.
+    f.niri_focus_output(2);
+    open_window(&mut f, id, "second monitor");
+    let id = f.add_client();
+    f.niri_focus_output(1);
+    open_window(&mut f, id, "a");
+    open_window(&mut f, id, "b");
+    act(&mut f, id, Action::MoveWindowToWorkspaceDown(true));
+    for title in ["c", "d", "e"] {
+        open_window(&mut f, id, title);
+    }
+    f.niri().layout.verify_invariants();
+    check_focus_in_view(&mut f);
+
+    let before = arrangement(&mut f);
+    let focused_before = focused(&mut f);
+    let engine_before = engine_state_by_id();
+
+    f.restart_server_with(config_with_engine(engine), &outputs);
+    f.double_roundtrip(id);
+    f.double_roundtrip(id);
+
+    let after = arrangement(&mut f);
+    assert!(after == before, "after: {after:#?}\nbefore: {before:#?}");
+    assert_eq!(focused(&mut f), focused_before);
+    let engine_after = engine_state_by_id();
+    assert_eq!(engine_after, engine_before);
+    f.niri().layout.verify_invariants();
+    check_focus_in_view(&mut f);
+}
+
+#[test]
+fn monitors_come_back_as_they_were() {
+    monitors_come_back_under("bento");
+}
+
+#[test]
+fn monitors_come_back_as_they_were_under_niri() {
+    monitors_come_back_under("niri");
+}
+
+#[test]
+fn monitors_come_back_as_they_were_under_windows11() {
+    monitors_come_back_under("windows11");
 }
 
 #[test]

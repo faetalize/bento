@@ -1861,6 +1861,75 @@ fn move_to_workspace_by_idx_does_not_leave_empty_workspaces() {
     assert!(monitors[0].workspaces[1].has_windows());
 }
 
+/// The workspaces that a restart saved for two outputs: one with `first`, one with `second`.
+fn saved_for_two_outputs(
+    layout: &Layout<TestWindow>,
+    first: Vec<u64>,
+    second: Vec<u64>,
+) -> Vec<SavedMonitor> {
+    layout
+        .monitors()
+        .zip([first, second])
+        .map(|(mon, ids)| SavedMonitor {
+            output: mon.output_name().clone(),
+            active: ids.len() - 1,
+            workspaces: ids
+                .into_iter()
+                .map(|id| SavedWorkspace {
+                    id,
+                    name: None,
+                    active: None,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// bento numbers its workspaces from 1 again when it restarts, so the empty ones it starts with
+/// can have the ID of one that's about to come back, on another monitor.
+#[test]
+fn a_restored_workspace_isnt_taken_for_a_new_one_with_its_id() {
+    let mut layout = check_ops([Op::AddOutput(1), Op::AddOutput(2)]);
+    let ids: Vec<u64> = layout
+        .workspaces()
+        .map(|(_, _, ws)| ws.id().get())
+        .collect();
+    let [on_first, on_second] = ids[..] else {
+        panic!("expected a workspace on each output, got {ids:?}");
+    };
+    // What's the second output's now was the first one's before the restart.
+    let saved = saved_for_two_outputs(&layout, vec![on_first, on_second], vec![1 << 40]);
+
+    layout.restore_named_workspace_ids(&saved);
+    let restored = layout.ensure_saved_workspace(&saved, on_second).unwrap();
+
+    let outputs: Vec<&str> = layout
+        .monitors()
+        .filter(|mon| mon.has_ws(restored))
+        .map(|mon| mon.output_name().as_str())
+        .collect();
+    assert_eq!(outputs, ["output1"]);
+}
+
+/// A workspace that opens while a restart brings the others back can't take the ID of one that
+/// isn't back yet.
+#[test]
+fn a_workspace_that_opens_during_a_restore_gets_an_id_of_its_own() {
+    let mut layout = check_ops([Op::AddOutput(1), Op::AddOutput(2)]);
+    // Far past what other tests, which share the counter, get to meanwhile.
+    let last = 1 << 40;
+    let saved = saved_for_two_outputs(&layout, vec![last], vec![last - 1]);
+
+    layout.restore_named_workspace_ids(&saved);
+    let MonitorSet::Normal { monitors, .. } = &mut layout.monitor_set else {
+        unreachable!()
+    };
+    monitors[1].add_workspace_bottom();
+
+    let opened = monitors[1].workspaces.last().unwrap().id().get();
+    assert!(opened > last, "{opened} can be a saved workspace's");
+}
+
 #[test]
 fn empty_workspaces_dont_move_back_to_original_output() {
     let ops = [
