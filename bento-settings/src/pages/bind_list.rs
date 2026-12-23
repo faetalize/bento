@@ -139,6 +139,7 @@ pub fn general_group(name: &str) -> &'static str {
     } else if matches!(
         name,
         "quit"
+            | "restart"
             | "suspend"
             | "change-vt"
             | "show-hotkey-overlay"
