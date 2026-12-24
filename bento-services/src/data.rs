@@ -2,22 +2,24 @@
 //! actions do, like a laptop's brightness keys.
 //!
 //! bento starts it and reads what it says from its stdout, a JSON object per line: the speaker's
-//! volume, the sound devices, the displays' brightness, the light or dark style, the weather, the
-//! network, the battery, notifications, the clipboard's history, the tray's items and whether files
-//! can be found, each as it changes, and the files it's asked to find. Pictures, like a
-//! notification's image or a tray icon an app draws itself, are written as PNG files under
-//! `$XDG_RUNTIME_DIR/bento-services` and named by their path. It takes commands on its stdin, a
-//! JSON object per line, like `{ "cmd": "volume", "value": 0.5 }`.
+//! volume, the sound devices, the displays' brightness, the keyboard's backlight, the light or dark
+//! style, the weather, the network, the battery, notifications, the clipboard's history, the tray's
+//! items and whether files can be found, each as it changes, and the files it's asked to find.
+//! Pictures, like a notification's image or a tray icon an app draws itself, are written as PNG
+//! files under `$XDG_RUNTIME_DIR/bento-services` and named by their path. It takes commands on its
+//! stdin, a JSON object per line, like `{ "cmd": "volume", "value": 0.5 }`.
 //!
 //! Without bento's own shell, bento starts it with `--no-shell`, and it does only what bento's
-//! actions need: the brightness, the sound devices and what plays. It says only what those
-//! actions changed, and takes nothing another shell has, like the notifications or the tray.
+//! actions need: the brightness, the keyboard's backlight, the sound devices and what plays. It
+//! says only what those actions changed, and takes nothing another shell has, like the
+//! notifications or the tray.
 
 use std::cell::RefCell;
 use std::io::{BufRead as _, Write as _};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use bento_brightness::keyboard::{KeyboardBacklight, KeyboardBacklightService};
 use bento_brightness::BrightnessService;
 use gtk::gdk;
 use gtk::prelude::*;
@@ -341,6 +343,17 @@ pub fn run() -> glib::ExitCode {
             .collect();
         say(&json!({ "type": "brightness", "displays": displays }));
     });
+    let keyboard = KeyboardBacklightService::start(
+        |light| {
+            say(&json!({
+                "type": "keyboard-backlight",
+                "available": light.is_some(),
+                "value": light.map_or(0., |light| light.value()),
+                "levels": light.map_or(0, |light| light.levels),
+            }));
+        },
+        say_keyboard_backlight,
+    );
     let weather = WeatherService::start(|weather| {
         let mut weather = weather.clone();
         weather["type"] = json!("weather");
@@ -498,6 +511,12 @@ pub fn run() -> glib::ExitCode {
                     brightness.set(&text("id"), command["value"].as_f64().unwrap_or(f64::NAN))
                 }
                 "brightness-refresh" => brightness.refresh(),
+                // From the shell, which shows it already, so no indicator hears of it.
+                "keyboard-backlight" => match command["on"].as_bool() {
+                    Some(on) => keyboard.switch(on),
+                    None => keyboard.set(command["value"].as_f64().unwrap_or(f64::NAN)),
+                },
+                "keyboard-backlight-refresh" => keyboard.refresh(),
                 "theme" => {
                     if let Some(theme) = &theme {
                         let dark = command["dark"].as_bool().unwrap_or(false);
@@ -609,7 +628,7 @@ pub fn run() -> glib::ExitCode {
                 "reboot" => power::reboot(),
                 "power-off" => power::power_off(),
                 other => {
-                    if !action_command(&command, &devices, &brightness, &media) {
+                    if !action_command(&command, &devices, &brightness, &keyboard, &media) {
                         eprintln!("bento-services: no command {other:?}");
                     }
                 }
@@ -629,11 +648,12 @@ pub fn run_no_shell() -> glib::ExitCode {
     // What they read is for the actions alone: another shell shows its own.
     let devices = DeviceService::start(|_| ());
     let brightness = BrightnessService::start(|_| ());
+    let keyboard = KeyboardBacklightService::start(|_| (), say_keyboard_backlight);
     let media = MediaService::start(|_| ());
     let receiver = commands();
     glib::spawn_future_local(async move {
         while let Ok(command) = receiver.recv().await {
-            if !action_command(&command, &devices, &brightness, &media) {
+            if !action_command(&command, &devices, &brightness, &keyboard, &media) {
                 let other = command["cmd"].as_str().unwrap_or_default();
                 eprintln!("bento-services --no-shell: no command {other:?}");
             }
@@ -661,12 +681,18 @@ fn commands() -> async_channel::Receiver<Value> {
     receiver
 }
 
+/// Says a key changed the keyboard's backlight, for shells to show it.
+fn say_keyboard_backlight(light: KeyboardBacklight) {
+    say(&json!({ "type": "keyboard-backlight-stepped", "value": light.value() }));
+}
+
 /// Does `command` if it's one of bento's own actions, like the brightness keys, and says what it
 /// changed, for bento to tell shells. Returns whether it was one.
 fn action_command(
     command: &Value,
     devices: &DeviceService,
     brightness: &Rc<BrightnessService>,
+    keyboard: &Rc<KeyboardBacklightService>,
     media: &MediaService,
 ) -> bool {
     let kind = match command["kind"].as_str() {
@@ -723,6 +749,16 @@ fn action_command(
                         "value": value,
                     }));
                 }
+            }
+        }
+        "keyboard-backlight-step" => {
+            if let Some(light) = keyboard.step(by) {
+                say_keyboard_backlight(light);
+            }
+        }
+        "keyboard-backlight-toggle" => {
+            if let Some(light) = keyboard.toggle() {
+                say_keyboard_backlight(light);
             }
         }
         "volume-step" | "mute-toggle" => {

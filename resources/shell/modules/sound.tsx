@@ -3,11 +3,13 @@
 // headset's knob.
 
 import {
-  Surface, after, bentoStyle, command, data, focusedOutput, notify, onAction, outputs, stored,
-  useModule, type AudioStream, type Meta, type PointerEvent, type SceneNode,
+  after, command, data, notify, onAction, stored, useModule, type AudioStream, type Meta,
+  type PointerEvent, type SceneNode,
 } from "bento";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { Button, DEPTH, Line, Note, Slider, Toggle, grows, growsWith } from "bento:modules/ui";
+import {
+  Button, INDICATOR_SLIDER, Indicator, IndicatorLevel, Line, Note, Slider, Toggle, indicate,
+} from "bento:modules/ui";
 import { openMenu, type MenuItem } from "bento:modules/menu";
 import { appById, appIcon } from "bento:modules/apps";
 
@@ -1112,22 +1114,10 @@ function CombinationPage(props: { id: string; fresh: boolean; width: number }) {
 // The on-screen indicator.
 // ------------------------------------------------------------------------------------------------
 
-// How long the indicator stays after the last change, in milliseconds.
-const STAYS = 1500;
-// How far above the bottom edge it shows, past bento's gaps.
-const ABOVE = 48;
-const HEIGHT = 44;
-
-/** The volume's level at the bottom middle of the focused output, for a moment after it
- * changes elsewhere. It grows out of nothing and shrinks back into nothing. */
+/** The volume's level, for a moment after it changes elsewhere. */
 export function VolumeIndicator() {
-  // Which list it shows a device of, while it shows.
-  const [showing, setShowing] = createSignal<Kind | null>(null);
-  let stop: (() => void) | null = null;
-  const stay = () => {
-    stop?.();
-    stop = after(STAYS, () => setShowing(null));
-  };
+  // Which list it shows a device of.
+  const [showing, setShowing] = createSignal<Kind>("outputs");
 
   // What the active devices were, to tell a change of volume from a change of device.
   const sound = (list: Device[]) => {
@@ -1147,42 +1137,20 @@ export function VolumeIndicator() {
     });
     if (!changed) return;
     setShowing(changed);
-    stay();
+    indicate("volume");
   });
 
-  const output = () => focusedOutput() ?? outputs()[0];
+  const device = () => activeDevice(showing());
   return (
-    <Show when={showing() && output()}>
-      <Surface
-        output={output()}
-        layer="overlay"
-        z={DEPTH.shell}
-        anchor={["bottom"]}
-        style={{ marginBottom: bentoStyle().gaps + ABOVE }}
-      >
-        <box
-          style={{
-            material: "glass", borderRadius: HEIGHT / 2, height: HEIGHT, padding: [0, 14, 0, 8],
-            flexDirection: "row", alignItems: "center", overflow: "hidden",
-          }}
-          {...grows(HEIGHT / 2, HEIGHT)}
-        >
-          <box style={{ flexDirection: "row", alignItems: "center", gap: 10 }} {...growsWith}>
-            <VolumeSlider kind={showing()!} width={220} onChange={stay} />
-            <box style={{ width: 40, flexDirection: "row", justifyContent: "end" }}>
-              <text
-                style={{
-                  fontWeight: 600, fontVariantNumeric: "tabular-nums",
-                  color: activeDevice(showing()!)?.muted ? "fg/0.5" : "fg",
-                }}
-              >
-                {`${Math.round((activeDevice(showing()!)?.volume ?? 0) * 100)}%`}
-              </text>
-            </box>
-          </box>
-        </box>
-      </Surface>
-    </Show>
+    <Indicator name="volume">
+      <IndicatorLevel value={device()?.volume ?? 0} off={device()?.muted}>
+        <VolumeSlider
+          kind={showing()}
+          width={INDICATOR_SLIDER}
+          onChange={() => indicate("volume")}
+        />
+      </IndicatorLevel>
+    </Indicator>
   );
 }
 

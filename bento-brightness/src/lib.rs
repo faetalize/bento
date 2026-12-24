@@ -4,6 +4,8 @@
 //! logind sets for the session. A monitor is asked over its cable, by DDC/CI, with `ddcutil`:
 //! each ask takes a moment, so they run one at a time for a display, and only the last of the
 //! values asked for while one runs is sent after it.
+//!
+//! [`keyboard`] is the same for a keyboard's backlight.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -12,6 +14,8 @@ use std::rc::Rc;
 
 use gio::prelude::*;
 use gio::{BusType, DBusCallFlags};
+
+pub mod keyboard;
 
 /// A display whose brightness can be set.
 #[derive(Debug, Clone, PartialEq)]
@@ -210,7 +214,7 @@ impl BrightnessService {
                         let _ = raw;
                         glib::timeout_future(std::time::Duration::from_millis(5)).await;
                     }
-                    How::Backlight(name) => set_backlight(name, raw).await,
+                    How::Backlight(name) => set_light("backlight", name, raw).await,
                     How::Ddc(bus) => {
                         let (bus, raw) = (bus.to_string(), raw.to_string());
                         let set = ["ddcutil", "setvcp", "10", &raw, "--bus", &bus, "--noverify"];
@@ -436,8 +440,9 @@ fn backlights() -> Vec<Display> {
         .collect()
 }
 
-/// Sets a backlight through logind, which lets the session's user do it.
-async fn set_backlight(name: &str, value: u32) {
+/// Sets the light `name` of `/sys/class/{class}`, a display's in `backlight` or a keyboard's in
+/// `leds`, through logind, which lets the session's user do it.
+async fn set_light(class: &str, name: &str, value: u32) {
     let bus = match gio::bus_get_future(BusType::System).await {
         Ok(bus) => bus,
         Err(err) => {
@@ -451,14 +456,14 @@ async fn set_backlight(name: &str, value: u32) {
             "/org/freedesktop/login1/session/auto",
             "org.freedesktop.login1.Session",
             "SetBrightness",
-            Some(&("backlight", name, value).to_variant()),
+            Some(&(class, name, value).to_variant()),
             None,
             DBusCallFlags::NONE,
             -1,
         )
         .await;
     if let Err(err) = reply {
-        eprintln!("Couldn't set the backlight {name}: {err}");
+        eprintln!("Couldn't set the light {name}: {err}");
     }
 }
 

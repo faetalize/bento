@@ -16,6 +16,9 @@ import { Toasts, notifications } from "bento:modules/notifications";
 import { NotificationCenter, QuickSettings } from "bento:modules/control-center";
 import { networkIcon } from "bento:modules/network";
 import { activeDevice, OutputSwitcher, VolumeIndicator, volumeIcon } from "bento:modules/sound";
+import { BrightnessIndicator } from "bento:modules/brightness";
+import { KeyboardBacklightIndicator, LockKeysIndicator } from "bento:modules/keyboard";
+import { TouchpadIndicator } from "bento:modules/touchpad";
 import { battery } from "bento:modules/power";
 import { OverviewButton } from "bento:modules/overview";
 import { TaskbarApps } from "bento:modules/taskbar";
@@ -63,6 +66,10 @@ export default function Windows() {
     <>
       <For each={outputs()}>{(output) => <Taskbar output={output} />}</For>
       <VolumeIndicator />
+      <BrightnessIndicator />
+      <KeyboardBacklightIndicator />
+      <LockKeysIndicator />
+      <TouchpadIndicator />
       <WorkspaceEditor />
     </>
   );

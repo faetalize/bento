@@ -129,10 +129,12 @@ pub fn general_group(name: &str) -> &'static str {
         "Sound & Media"
     } else if matches!(name, "spawn" | "spawn-sh") {
         "Launchers"
-    } else if matches!(
-        name,
-        "switch-layout" | "toggle-touchpad" | "toggle-keyboard-shortcuts-inhibit"
-    ) {
+    } else if has("keyboard-backlight")
+        || matches!(
+            name,
+            "switch-layout" | "toggle-touchpad" | "toggle-keyboard-shortcuts-inhibit"
+        )
+    {
         "Input"
     } else if has("window") {
         "Windows"

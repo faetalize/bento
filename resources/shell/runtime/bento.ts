@@ -181,6 +181,11 @@ const [overviewValue, setOverviewValue] = createSignal(false);
 export const overviewOpen = overviewValue;
 const [styleValue, setStyleValue] = createSignal<any>(read(native.style(), {}));
 
+const [touchpadValue, setTouchpadValue] = createSignal<any>(null);
+export const touchpad = touchpadValue;
+const [lockKeysValue, setLockKeysValue] = createSignal<any>(null);
+export const lockKeys = lockKeysValue;
+
 export const focusedOutput = createRoot(() =>
   createMemo(() => {
     for (const [output, list] of Object.entries(workspaceMap)) {
@@ -487,6 +492,7 @@ export function onAction(
 // The data program's state, as a store each, and its events.
 const DATA_EVENTS = new Set([
   "notification", "wifi-error", "bluetooth-error", "ready", "tray-menu", "files",
+  "brightness-stepped", "keyboard-backlight-stepped",
 ]);
 const dataStores = new Map<string, readonly [any, (value: any) => void, () => boolean]>();
 const dataListeners = new Map<string, Set<(event: any) => void>>();
@@ -1592,6 +1598,12 @@ function handle(event: any) {
       return;
     case "overview":
       setOverviewValue(Boolean(event.open));
+      return;
+    case "touchpad":
+      setTouchpadValue(event.touchpad ?? null);
+      return;
+    case "lock-keys":
+      setLockKeysValue({ caps: Boolean(event.caps), num: Boolean(event.num) });
       return;
     case "windows":
       setWindowList({ list: event.windows ?? [] });

@@ -189,7 +189,7 @@ After linking, niri itself can't run from that config if it uses anything specif
 
 ### The shell
 
-bento's shell is the desktop around the workspaces, which bento draws itself: a glass bar along the top of each monitor with the workspaces, the clock, the tray and the status icons, and the calendar, quick settings, notifications and the volume indicator that grow out of it.
+bento's shell is the desktop around the workspaces, which bento draws itself: a glass bar along the top of each monitor with the workspaces, the clock, the tray and the status icons, and the calendar, quick settings, notifications and the on-screen indicators that grow out of it.
 `shell-action "toggle-launcher"` opens its launcher; the default config binds it to <kbd>Super</kbd><kbd>D</kbd>.
 The default config turns it on:
 
@@ -221,8 +221,8 @@ Shells get the basics from Wayland protocols: `ext-workspace`, foreign-toplevel 
 
 To run one instead of bento's, name it with `shell` and leave out `built-in`, or remove the `shell` section and start it with `spawn-at-startup`.
 
-The volume, brightness and media keys still work then, so keep `bento-services` installed: bento runs it as `bento-services --no-shell` for them, which takes nothing the other shell has, like the notifications or the tray.
-To show what the keys changed, a shell subscribes to the `brightnessChanged` and `volumeChanged` events, see [The socket](#the-socket).
+The volume, brightness, keyboard backlight and media keys still work then, so keep `bento-services` installed: bento runs it as `bento-services --no-shell` for them, which takes nothing the other shell has, like the notifications or the tray.
+To show what the keys changed, a shell subscribes to the `brightnessChanged`, `keyboardBacklightChanged` and `volumeChanged` events, see [The socket](#the-socket).
 
 ### Settings
 
@@ -252,9 +252,11 @@ binds {
 }
 ```
 
-The volume, brightness and media keys run bento's own actions, `volume-up`, `volume-down`, `toggle-mute`, `toggle-mic-mute`, `brightness-up`, `brightness-down`, `media-play-pause`, `media-next`, `media-previous` and `media-stop`, which need nothing else installed; their default binds work on the lock screen too, and `allow-when-locked=true` does the same for a bind of your own: `Mod+P allow-when-locked=true { media-play-pause; }`.
+The volume, brightness, keyboard backlight and media keys run bento's own actions, `volume-up`, `volume-down`, `toggle-mute`, `toggle-mic-mute`, `brightness-up`, `brightness-down`, `keyboard-backlight-up`, `keyboard-backlight-down`, `toggle-keyboard-backlight`, `media-play-pause`, `media-next`, `media-previous` and `media-stop`, which need nothing else installed; their default binds work on the lock screen too, and `allow-when-locked=true` does the same for a bind of your own: `Mod+P allow-when-locked=true { media-play-pause; }`.
 The brightness keys change the focused monitor, or the laptop's panel where that monitor can't be set, and the media keys work the player that's playing, or the first, as the control center shows it.
 A volume or brightness key goes 5% at a time, and `step=10` changes it: `XF86AudioRaiseVolume { volume-up step=10; }`.
+The keyboard's backlight goes by its steps too, and by one of its levels at least, since most have only a few. `toggle-keyboard-backlight`, on `XF86KbdLightOnOff`, turns it off, and back on as bright as it was.
+`toggle-touchpad`, on `XF86TouchpadToggle`, turns the touchpad off and back on.
 
 ### Screenshots and recordings
 
@@ -505,8 +507,8 @@ location {
 The right island is the status, and opens into the control center, laid out like a phone's quick settings:
 
 - Along the top, buttons for a screenshot, a screen recording, bento's settings and the power menu (suspend, and restart, power off and log out, which ask for a second click).
-- The volume, and the brightness of that monitor (a laptop's backlight, and monitors over DDC/CI, which needs `ddcutil`). Their arrows open the sound page and every display's brightness.
-- Tiles for Wi-Fi (NetworkManager), Bluetooth (BlueZ), Do Not Disturb, the dark style, the power mode (power-profiles-daemon) and the microphone. A tile only shows when its service runs; a click switches it, and its arrow opens a page: Wi-Fi joins networks, asking for a new one's password, and a saved one's again when joining it fails, as when it changed (networks that sign in with a username are joined elsewhere, like nmcli), and Bluetooth connects devices and pairs nearby ones that need no code.
+- The volume, and the brightness of that monitor (a laptop's backlight, and monitors over DDC/CI, which needs `ddcutil`). Their arrows open the sound page and every display's brightness. Under them is the keyboard's backlight, where there's one, which stops at each of its levels; a click on its icon turns it off and back on.
+- Tiles for Wi-Fi (NetworkManager), Bluetooth (BlueZ), Do Not Disturb, the dark style, the power mode (power-profiles-daemon), the microphone and the touchpad. A tile only shows when its service runs, or its device is there; a click switches it, and its arrow opens a page: Wi-Fi joins networks, asking for a new one's password, and a saved one's again when joining it fails, as when it changed (networks that sign in with a username are joined elsewhere, like nmcli), and Bluetooth connects devices and pairs nearby ones that need no code.
 - What's playing, from any app that says so over MPRIS. Where the player lets it, a bar shows how far it's gone, and pressing or dragging along it goes elsewhere; a slider sets the player's own volume; and a click on the cover or the title brings its window to the front. Firefox doesn't say when the volume is changed on the page itself, so the slider can be behind then.
 - The notifications. A toast goes after a moment and its notification stays here until it's dismissed, unless the app marked it as transient. Each is a line of title and one of text, and one that's cut short has a button beside its close button that expands it, to read it in full, up to 1000 characters and 20 lines, where a toast only shows its beginning. At most four toasts show at once, and the count of the rest under them opens this. A toast's close button dismisses its notification, as does dragging it to the left or the right. With Do Not Disturb on, only critical notifications come as toasts.
 
@@ -526,7 +528,7 @@ The tray shows the status icons pinned to it, and the rest behind a chevron. A r
 
 A sound output can be pinned in the control center. While any are, the island has a button that switches to the next pinned output, and the shell's `switch-audio-output` does the same from a bind.
 
-When the volume changes elsewhere, by a volume key or a headset's knob, its level grows out of nothing at the bottom middle of the screen for a moment. Volume, brightness and media keys, and Print, work while a panel is open, since the shell only holds the keys it types with.
+What a key changes shows for a moment at the bottom middle of the screen, in an indicator that grows out of nothing: the volume, also when a headset's knob changes it; the brightness; the keyboard's backlight, also when the laptop changes it itself, where its driver says so; the touchpad turned off or on; and Caps Lock and Num Lock. Settings → Shell → Components hides the ones you don't want. Volume, brightness and media keys, and Print, work while a panel is open, since the shell only holds the keys it types with.
 
 The clipboard's button opens its history, and so does the shell's `toggle-clipboard`, on the current monitor, or, where the status island is hidden there, on the nearest one that shows it, and not at all when none does. It has what was copied, newest first, found by typing, and copied again with a click or Enter (Shift+Delete forgets one). Files copied, from a file manager or an app like waytator, are copied again as files, as the app offered them, though always as a copy, even if they were cut; they show their thumbnails where file managers made them, or their kind's icon, with their names, and several show the first and how many more, with a button to show each. Sandboxed apps, like Flatpaks, get them through the document portal, read only. It's kept for the session only, text in memory and pictures in the runtime directory, and what a password manager marks as secret isn't kept. When the app that copied something closes, its copy stays on the clipboard.
 
@@ -581,7 +583,7 @@ Requests:
 - `output` changes a monitor's configuration temporarily, `pickWindow` and `pickColor` let the user pick, `loadConfigFile` reloads the config, `focusWindow`, `focusWorkspace`, `setWindowUrgent` and `stopCast` do what they say.
 - `subscribe` takes the kinds of events to get, or all of them.
   A new subscriber first gets the current state as events like `monitorAdded` and `windowAdded`.
-  The events are `monitorAdded`, `monitorChanged`, `monitorRemoved`, the same for `workspace`, `window` and `group`, `focusChanged`, `engineChanged`, `engineStateChanged`, `keyboardLayoutsChanged`, `keyboardLayoutSwitched`, `overviewChanged`, `castsChanged`, `configLoaded`, `screenshotCaptured`, `touchpadToggled`, and `brightnessChanged` and `volumeChanged`, which say what the brightness and volume actions changed, for a shell to show.
+  The events are `monitorAdded`, `monitorChanged`, `monitorRemoved`, the same for `workspace`, `window` and `group`, `focusChanged`, `engineChanged`, `engineStateChanged`, `keyboardLayoutsChanged`, `keyboardLayoutSwitched`, `overviewChanged`, `castsChanged`, `configLoaded`, `screenshotCaptured`, `touchpadToggled`, and `brightnessChanged`, `keyboardBacklightChanged` and `volumeChanged`, which say what the brightness, keyboard backlight and volume actions changed, for a shell to show.
 
 `bento msg` is the command line for all of it, with readable output and raw JSON with `-j`.
 Its subcommands are named for the requests: `bento msg windows`, `bento msg engine-state`, `bento msg action focus-workspace 3`, `bento msg action -p focus=false move-window-to-workspace 2`, `bento msg subscribe windowAdded windowRemoved`.

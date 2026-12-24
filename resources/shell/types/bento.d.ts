@@ -517,6 +517,19 @@ declare module "bento" {
   /** Whether the overview is open. `action("toggle-overview")` opens and closes it. */
   export const overviewOpen: Accessor<boolean>;
 
+  export interface Touchpad {
+    /** Whether it's on. `action("toggle-touchpad")` turns it off and back on. */
+    on: boolean;
+    /** Whether bento's settings have it off, which `toggle-touchpad` doesn't change. */
+    offInConfig: boolean;
+  }
+
+  /** The touchpad, or `null` on a machine without one. */
+  export const touchpad: Accessor<Touchpad | null>;
+
+  /** Whether Caps Lock and Num Lock are on, or `null` until bento says. */
+  export const lockKeys: Accessor<{ caps: boolean; num: boolean } | null>;
+
   /** Whether `output` shows a fullscreen window. */
   export function fullscreen(output: OutputName): boolean;
 
@@ -1014,6 +1027,9 @@ declare module "bento" {
     /** The folders `folders` asked about that are there, in order. */
     folders: { folders: PlaceFolder[] };
     brightness: { displays: { id: string; label: string; value: number }[] };
+    /** The keyboard's backlight, if it has one: how bright it is, from 0, off, to 1, and how many
+     * levels it has besides off, often only a few. */
+    "keyboard-backlight": { available: boolean; value: number; levels: number };
     theme: { dark: boolean };
     weather:
       | { ok: false }
@@ -1061,6 +1077,10 @@ declare module "bento" {
     ready: {};
     /** An app's menu for its status icon, as `tray-menu` asks for it: empty when it has none. */
     "tray-menu": { id: string; menu: TrayMenuItem[] };
+    /** A key changed a display's brightness, or the keyboard's backlight, to `value`, from 0 to
+     * 1, for an indicator to show it. What the shell sets itself isn't told. */
+    "brightness-stepped": { id: string; label: string; value: number };
+    "keyboard-backlight-stepped": { value: number };
     /** The files that the search `id` found, the best first, 50 at most. */
     files: { id: number; files: FoundFile[] };
   }
@@ -1150,6 +1170,11 @@ declare module "bento" {
     "power-off": {};
     brightness: { id: string; value: number };
     "brightness-refresh": {};
+    /** Sets the keyboard's backlight, to the level nearest to `value`, or turns it off, or back on
+     * as bright as it was. */
+    "keyboard-backlight": { value: number } | { on: boolean };
+    /** Looks for the keyboard's backlight and reads how bright it is again. */
+    "keyboard-backlight-refresh": {};
     theme: { dark: boolean };
     weather: { latitude?: number; longitude?: number; fahrenheit?: boolean };
     "wifi-enable": { on: boolean };

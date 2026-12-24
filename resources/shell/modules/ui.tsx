@@ -1,9 +1,10 @@
-// bento's own widgets: buttons, sliders, switches, and islands of glass that open into panels.
+// bento's own widgets: buttons, sliders, switches, on-screen indicators, and islands of glass that
+// open into panels.
 // Every other stock module builds from them, so a `modules/ui.tsx` of one's own restyles them all.
 
 import {
-  Surface, after, css, outputs, paced, settling, useKeyboard, type Edge, type JSX, type KeyEvent,
-  type Offset, type TextProps,
+  Surface, after, bentoStyle, css, focusedOutput, outputs, paced, settling, useKeyboard,
+  type Edge, type JSX, type KeyEvent, type Offset, type TextProps,
 } from "bento";
 import { children, createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 
@@ -164,6 +165,8 @@ export interface SliderProps {
   value: number;
   width?: number;
   icon?: string;
+  /** How many steps it goes in, for what has only a few levels; without, it goes anywhere. */
+  steps?: number;
   onChange?: (value: number) => void;
   /** A click on the icon at its start. */
   onIcon?: () => void;
@@ -182,7 +185,8 @@ export function Slider(props: SliderProps) {
   );
   const value = () => set() ?? props.value;
   const put = (next: number) => {
-    const clamped = Math.min(Math.max(next, 0), 1);
+    const inside = Math.min(Math.max(next, 0), 1);
+    const clamped = props.steps ? Math.round(inside * props.steps) / props.steps : inside;
     if (clamped === value()) return;
     setSet(clamped);
     props.onChange?.(clamped);
@@ -202,7 +206,8 @@ export function Slider(props: SliderProps) {
         else at(event);
       }}
       onDrag={at}
-      onScroll={({ dx, dy }) => put(value() - Math.sign(dy || dx) * 0.05)}
+      onScroll={({ dx, dy }) =>
+        put(value() - Math.sign(dy || dx) * Math.max(0.05, 1 / (props.steps ?? Infinity)))}
     >
       <box
         style={{
@@ -622,6 +627,96 @@ export const growsWith = {
   enter: { opacity: 0, blur: 4, scale: 0 },
   exit: { opacity: 0, blur: 4, scale: 0 },
 };
+
+// ------------------------------------------------------------------------------------------------
+// On-screen indicators.
+// ------------------------------------------------------------------------------------------------
+
+// How long an indicator stays after the last change, in milliseconds.
+const STAYS = 1500;
+// How far above the bottom edge it shows, past bento's gaps.
+const ABOVE = 48;
+const INDICATOR = 44;
+
+const [indicating, setIndicating] = createSignal<string | null>(null);
+let going: (() => void) | null = null;
+
+/** Shows the `Indicator` of that name for a moment, in place of another that shows, or keeps it
+ * there for longer. */
+export function indicate(name: string) {
+  setIndicating(name);
+  going?.();
+  going = after(STAYS, () => setIndicating(null));
+}
+
+/** An on-screen indicator, for what a key or a switch changed: a pill of glass at the bottom
+ * middle of the focused output, for a moment after `indicate(name)`. It grows out of nothing and
+ * shrinks back into nothing. */
+export function Indicator(props: { name: string; children: JSX.Element }) {
+  const output = () => focusedOutput() ?? outputs()[0];
+  return (
+    <Show when={indicating() === props.name && output()}>
+      <Surface
+        output={output()}
+        layer="overlay"
+        z={DEPTH.shell}
+        anchor={["bottom"]}
+        style={{ marginBottom: bentoStyle().gaps + ABOVE }}
+      >
+        <box
+          style={{
+            material: "glass", borderRadius: INDICATOR / 2, height: INDICATOR,
+            padding: [0, 14, 0, 8], flexDirection: "row", alignItems: "center", overflow: "hidden",
+          }}
+          {...grows(INDICATOR / 2, INDICATOR)}
+        >
+          <box style={{ flexDirection: "row", alignItems: "center", gap: 10 }} {...growsWith}>
+            {props.children}
+          </box>
+        </box>
+      </Surface>
+    </Show>
+  );
+}
+
+/** What an indicator of a level holds: its slider, `INDICATOR_SLIDER` wide, and the level, from 0
+ * to 1, in percent, faint while it's `off`, as when muted. */
+export function IndicatorLevel(props: { value: number; off?: boolean; children: JSX.Element }) {
+  return (
+    <>
+      {props.children}
+      <box style={{ width: 40, flexDirection: "row", justifyContent: "end" }}>
+        <text
+          style={{
+            fontWeight: 600, fontVariantNumeric: "tabular-nums", color: props.off ? "fg/0.5" : "fg",
+          }}
+        >
+          {`${Math.round(props.value * 100)}%`}
+        </text>
+      </box>
+    </>
+  );
+}
+export const INDICATOR_SLIDER = 220;
+
+/** What an indicator of something switched on or off holds: its icon, lit like a slider's while
+ * it's on, and what it is now, like "Caps Lock On". */
+export function IndicatorSwitch(props: { icon: string; title: string; on: boolean }) {
+  return (
+    <>
+      <box
+        style={{
+          width: SLIDER_HEIGHT, height: SLIDER_HEIGHT, borderRadius: SLIDER_HEIGHT / 2,
+          alignItems: "center", justifyContent: "center", flexShrink: 0,
+          background: props.on ? ACTIVE : "fg/0.12", color: props.on ? "#ffffff" : "fg",
+        }}
+      >
+        <image icon={props.icon} size={16} />
+      </box>
+      <text style={{ fontWeight: 600 }}>{`${props.title} ${props.on ? "On" : "Off"}`}</text>
+    </>
+  );
+}
 
 // ------------------------------------------------------------------------------------------------
 // Flyouts.

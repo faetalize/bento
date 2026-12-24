@@ -272,11 +272,19 @@ impl State {
                     device,
                     self.niri.touchpad_disabled_by_toggle,
                 );
+
+                // bento's own shell has a control for a touchpad that's there.
+                if is_touchpad(device) {
+                    self.niri.queue_redraw_all();
+                }
             }
             InputEvent::DeviceRemoved { device } => {
                 self.niri.touch.remove(device);
                 self.niri.tablets.remove(device);
                 self.niri.devices.remove(device);
+                if is_touchpad(device) {
+                    self.niri.queue_redraw_all();
+                }
             }
             _ => (),
         }
@@ -1062,7 +1070,7 @@ impl State {
                 self.niri.touchpad_disabled_by_toggle = !self.niri.touchpad_disabled_by_toggle;
                 let config = self.niri.config.borrow();
                 for mut device in self.niri.devices.iter().cloned() {
-                    if device.config_tap_finger_count() > 0 {
+                    if is_touchpad(&device) {
                         apply_libinput_settings(
                             &config.input,
                             &mut device,
@@ -1070,10 +1078,20 @@ impl State {
                         );
                     }
                 }
+                drop(config);
+                // bento's own shell shows it.
+                self.niri.queue_redraw_all();
             }
             // The data program does these, whichever shell runs.
             Action::BrightnessUp(step) => self.niri.step_brightness(step_of(step)),
             Action::BrightnessDown(step) => self.niri.step_brightness(-step_of(step)),
+            Action::KeyboardBacklightUp(step) => {
+                self.niri.step_keyboard_backlight(step_of(step));
+            }
+            Action::KeyboardBacklightDown(step) => {
+                self.niri.step_keyboard_backlight(-step_of(step));
+            }
+            Action::ToggleKeyboardBacklight => self.niri.toggle_keyboard_backlight(),
             Action::VolumeUp(step) => self.niri.step_volume("output", step_of(step)),
             Action::VolumeDown(step) => self.niri.step_volume("output", -step_of(step)),
             Action::ToggleMute => self.niri.toggle_mute("output"),
@@ -4793,14 +4811,17 @@ fn bind_allowed_during_screenshot(bind: &Bind, pressed: bool) -> bool {
     }
 }
 
+/// Whether `device` is a touchpad: according to Mutter code, tapping is specific to them.
+pub fn is_touchpad(device: &input::Device) -> bool {
+    device.config_tap_finger_count() > 0
+}
+
 pub fn apply_libinput_settings(
     config: &niri_config::Input,
     device: &mut input::Device,
     touchpad_disabled_by_toggle: bool,
 ) {
-    // According to Mutter code, this setting is specific to touchpads.
-    let is_touchpad = device.config_tap_finger_count() > 0;
-    if is_touchpad {
+    if is_touchpad(device) {
         let c = &config.touchpad;
         let is_off = c.off || touchpad_disabled_by_toggle;
         let _ = device.config_send_events_set_mode(if is_off {
@@ -4893,7 +4914,7 @@ pub fn apply_libinput_settings(
     }
 
     let is_mouse = device.has_capability(input::DeviceCapability::Pointer)
-        && !is_touchpad
+        && !is_touchpad(device)
         && !is_trackball
         && !is_trackpoint;
     if is_mouse {

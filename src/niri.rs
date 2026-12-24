@@ -1835,6 +1835,11 @@ impl State {
         for mut keyboard in keyboards {
             keyboard.led_update(led_state.into());
         }
+
+        // bento's own shell shows Caps Lock and Num Lock changing.
+        if self.niri.scene.is_some() {
+            self.niri.queue_redraw_all();
+        }
     }
 
     /// Loads the configured keymap (xkb file, xkb config, or locale1's) onto the seat, replacing a
@@ -5474,6 +5479,21 @@ impl Niri {
         let windows = self.shell_windows();
         let settings_file = self.shell_settings_file();
         let current_output = self.current_output().map(|o| o.name());
+        let touchpad = self.devices.iter().any(crate::input::is_touchpad).then(|| {
+            let off_in_config = self.config.borrow().input.touchpad.off;
+            crate::scene::host::Touchpad {
+                on: !off_in_config && !self.touchpad_disabled_by_toggle,
+                off_in_config,
+            }
+        });
+        // A program typing with a keymap of its own has its own Caps Lock and Num Lock until the
+        // seat's keymap is back, with the ones from before.
+        let lock_keys = self
+            .virtual_keyboard_keymap
+            .is_none()
+            .then(|| self.seat.get_keyboard())
+            .flatten()
+            .map(|keyboard| keyboard.modifier_state());
         if self.scene.is_none() {
             // What the data program said before the shell was there.
             let mut scene = crate::scene::host::SceneHost::default();
@@ -5490,6 +5510,10 @@ impl Niri {
         scene.set_fullscreen(serde_json::Value::Object(fullscreen));
         scene.set_overview(overview);
         scene.set_current_output(current_output);
+        scene.set_touchpad(touchpad);
+        if let Some(mods) = lock_keys {
+            scene.set_lock_keys(mods.caps_lock, mods.num_lock);
+        }
         let moving = scene.advance_with(Instant::now(), slowdown, response);
         let activation = &mut self.activation_state;
         let commands = scene.commands(|| activation.create_external_token(None).0.to_string());
