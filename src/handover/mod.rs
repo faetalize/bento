@@ -8,8 +8,9 @@
 //!
 //! The handover travels as JSON in a memfd, named by `BENTO_HANDOVER_FD`. The previous image's
 //! binary stays open under `BENTO_HANDOVER_PREVIOUS_EXE`: when the new build panics, it hands
-//! everything back to the previous one instead of ending the session. An image that is itself a
-//! fall-back has nothing to fall back to, so two broken builds can't bounce between each other.
+//! everything back to the previous one instead of ending the session. That includes what it hasn't
+//! taken in yet, which goes back as it came. An image that is itself a fall-back has nothing to
+//! fall back to, so two broken builds can't bounce between each other.
 //!
 //! Builds whose handover formats differ convert between them: see [`format`]. Before the exec,
 //! the new build reads the very handover it's about to get, and when it can't, everything goes
@@ -28,8 +29,9 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
@@ -37,7 +39,6 @@ use std::time::Duration;
 use std::{env, process};
 
 use anyhow::{bail, ensure, Context};
-use bento_ipc::socket::SOCKET_PATH_ENV;
 use serde::{Deserialize, Serialize};
 use smithay::backend::input::InputTime;
 use smithay::desktop::PopupKind;
@@ -168,7 +169,7 @@ unsafe fn x11_from_inherited(x11: InheritedX11) -> SatelliteHandover {
 }
 
 /// Where the windows were, for a restart to put them back.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Placement {
     /// The layout engine's state, which a new instance of the same engine picks up.
@@ -256,13 +257,6 @@ static RECEIVED_VERSION: Mutex<u32> = Mutex::new(format::VERSION);
 static RECEIVED_SESSION: Mutex<Option<SessionHandover>> = Mutex::new(None);
 /// The previous image's binary, to fall back to.
 static PREVIOUS_EXE: Mutex<Option<OwnedFd>> = Mutex::new(None);
-/// The apps the previous image handed over, until this one replays them.
-static RECEIVED_CLIENTS: Mutex<Vec<Arriving>> = Mutex::new(Vec::new());
-/// The previous image's Wayland socket name and latest serial.
-static RECEIVED_SOCKET: Mutex<Option<String>> = Mutex::new(None);
-static RECEIVED_SERIAL: Mutex<u32> = Mutex::new(0);
-static RECEIVED_PLACEMENT: Mutex<Option<Placement>> = Mutex::new(None);
-static RECEIVED_X11: Mutex<Option<SatelliteHandover>> = Mutex::new(None);
 /// The credentials of apps carried over: libwayland only knows the replay's connection's.
 #[allow(clippy::type_complexity)]
 static CREDENTIALS: Mutex<Option<HashMap<ClientId, (i32, u32, u32)>>> = Mutex::new(None);
@@ -274,6 +268,25 @@ thread_local! {
     static LIVE_SESSION: RefCell<Option<LogindSession>> = const { RefCell::new(None) };
     /// The recorder of this image's apps, for handing them back after a panic.
     static LIVE_RECORDER: Cell<Option<&'static Recorder>> = const { Cell::new(None) };
+    /// The IPC socket this image made, for removing it after a panic.
+    static LIVE_IPC_SOCKET: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    /// What the previous image handed over for the apps, until they all carry on here.
+    static ARRIVAL: RefCell<Option<Arrival>> = const { RefCell::new(None) };
+    /// The X11 display the previous image handed over, until xwayland-satellite's setup takes it.
+    static RECEIVED_X11: RefCell<Option<SatelliteHandover>> = const { RefCell::new(None) };
+}
+
+/// The apps the previous image handed over, and what they need to carry on here.
+struct Arrival {
+    /// The apps whose own sockets haven't taken over from their replays' connections yet. Nothing
+    /// has read from those sockets or written to them, so these can still go back as they came.
+    clients: Vec<Rc<Arriving>>,
+    /// Where the windows were of the apps that carry on here already, by their libwayland client.
+    carried: HashMap<usize, Vec<SavedWindow>>,
+    /// The previous image's Wayland socket name and latest serial.
+    wayland_socket: Option<String>,
+    serial: u32,
+    placement: Placement,
 }
 
 /// Remembers how bento started, so that the next build starts the same way. Call it first thing,
@@ -326,27 +339,54 @@ pub fn receive() {
         }
     }
     // SAFETY: as for the session.
-    *RECEIVED_CLIENTS.lock().unwrap() = handover
+    let clients = handover
         .clients
         .into_iter()
-        .map(|app| unsafe { from_inherited(app) })
+        .map(|app| Rc::new(unsafe { from_inherited(app) }))
         .collect();
-    *RECEIVED_SOCKET.lock().unwrap() = handover.wayland_socket;
-    *RECEIVED_SERIAL.lock().unwrap() = handover.serial;
-    *RECEIVED_PLACEMENT.lock().unwrap() = Some(handover.placement);
-    // SAFETY: as for the session.
-    *RECEIVED_X11.lock().unwrap() = handover.x11.map(|x11| unsafe { x11_from_inherited(x11) });
+    let x11 = handover.x11.map(|x11| unsafe { x11_from_inherited(x11) });
+    set_arrival(
+        Arrival {
+            clients,
+            carried: HashMap::new(),
+            wayland_socket: handover.wayland_socket,
+            serial: handover.serial,
+            placement: handover.placement,
+        },
+        x11,
+    );
     info!("carrying on from the previous bento");
+}
+
+fn set_arrival(arrival: Arrival, x11: Option<SatelliteHandover>) {
+    ARRIVAL.set(Some(arrival));
+    RECEIVED_X11.set(x11);
 }
 
 /// The X11 display and xwayland-satellite the previous image handed over.
 pub fn take_satellite() -> Option<SatelliteHandover> {
-    RECEIVED_X11.lock().unwrap().take()
+    RECEIVED_X11.take()
 }
 
 /// The Wayland socket name the previous image used, for this one to take again.
 pub fn socket_name() -> Option<String> {
-    RECEIVED_SOCKET.lock().unwrap().clone()
+    ARRIVAL.with_borrow(|arrival| arrival.as_ref()?.wayland_socket.clone())
+}
+
+/// Notes that `app`'s own socket took over, as `client`: from now on, the recorder has what a
+/// panic hands back of it, except for where its windows were.
+fn carried_over(app: &Rc<Arriving>, client: *mut libwayland::Client) {
+    ARRIVAL.with_borrow_mut(|arrival| {
+        if let Some(arrival) = arrival {
+            arrival.clients.retain(|other| !Rc::ptr_eq(other, app));
+            arrival.carried.insert(client as usize, app.windows.clone());
+        }
+    });
+}
+
+/// Records the IPC socket this image made, for removing it after a panic.
+pub fn set_live_ipc_socket(path: PathBuf) {
+    LIVE_IPC_SOCKET.set(Some(path));
 }
 
 /// Records the recorder of this image's apps, for handing them back after a panic.
@@ -372,25 +412,28 @@ fn set_credentials(client: ClientId, credentials: (i32, u32, u32)) {
 /// Carries the apps the previous image handed over into this one. Call it once the backend has
 /// its monitors, before the event loop runs.
 pub fn restore_clients(event_loop: &mut calloop::EventLoop<'static, State>, state: &mut State) {
-    let arriving = std::mem::take(&mut *RECEIVED_CLIENTS.lock().unwrap());
-    let serial = *RECEIVED_SERIAL.lock().unwrap();
-    let placement = RECEIVED_PLACEMENT
-        .lock()
-        .unwrap()
-        .take()
-        .unwrap_or_default();
-    restore(event_loop, state, arriving, serial, placement);
+    restore(event_loop, state);
 }
 
 fn restore(
     event_loop: &mut calloop::EventLoop<'static, State>,
     state: &mut State,
-    arriving: Vec<Arriving>,
-    serial: u32,
-    placement: Placement,
 ) -> Vec<smithay::reexports::wayland_server::Client> {
+    // The arrival itself stays, for a panic to hand back what hasn't carried on here yet.
+    let arrival = ARRIVAL.with_borrow(|arrival| {
+        let arrival = arrival.as_ref()?;
+        Some((
+            arrival.clients.clone(),
+            arrival.serial,
+            arrival.placement.clone(),
+        ))
+    });
+    let Some((arriving, serial, placement)) = arrival else {
+        return Vec::new();
+    };
     let count = arriving.len();
     if count == 0 {
+        ARRIVAL.set(None);
         return Vec::new();
     }
     state
@@ -423,6 +466,10 @@ fn restore(
             Ok(app) => apps.push(app),
             Err(err) => warn!("couldn't carry an app over: {err}"),
         }
+        #[cfg(test)]
+        if let Some(hook) = AFTER_FIRST_SWAP.with(|hook| hook.borrow_mut().take()) {
+            hook(event_loop, state);
+        }
     }
 
     // Everything is there: put it back where it was.
@@ -453,6 +500,8 @@ fn restore(
         crate::layout::tiling::engine::reload_with_state(engine);
     }
     replay::catch_up(state, &apps);
+    // An app that couldn't be carried over is disconnected with this.
+    ARRIVAL.set(None);
     info!("carried {} of {count} apps over", apps.len());
     apps.into_iter().map(|(client, _)| client).collect()
 }
@@ -484,7 +533,8 @@ fn peer_credentials(socket: BorrowedFd) -> Option<(i32, u32, u32)> {
 }
 
 /// Takes the apps out of `recorder`'s bento, with their sockets and records, for another bento to
-/// carry on with. Apps it can't carry, it leaves behind, to be disconnected.
+/// carry on with. Apps it can't carry, it leaves behind, to be disconnected. A replay's connection
+/// isn't an app.
 fn collect_clients(
     recorder: &'static Recorder,
     windows: &mut HashMap<usize, Vec<SavedWindow>>,
@@ -492,6 +542,9 @@ fn collect_clients(
     let lib = recorder.lib();
     let mut apps = Vec::new();
     for client in recorder.clients() {
+        if recorder.is_replay(client) {
+            continue;
+        }
         // SAFETY: the recorder only lists live clients.
         let fd = unsafe {
             (lib.client_flush)(client);
@@ -617,6 +670,15 @@ type BeforeSwap = Box<dyn FnOnce(&mut calloop::EventLoop<'static, State>, &mut S
 #[cfg(test)]
 thread_local! {
     static BEFORE_SWAP: RefCell<Option<BeforeSwap>> = const { RefCell::new(None) };
+    static AFTER_FIRST_SWAP: RefCell<Option<BeforeSwap>> = const { RefCell::new(None) };
+}
+
+/// Has the next restore run `hook` once the first app's socket took over, before the others'.
+#[cfg(test)]
+pub fn after_first_swap_for_test(
+    hook: impl FnOnce(&mut calloop::EventLoop<'static, State>, &mut State) + 'static,
+) {
+    AFTER_FIRST_SWAP.with(|after| *after.borrow_mut() = Some(Box::new(hook)));
 }
 
 /// Has the next restore run `hook` once the apps are replayed, before their sockets take over.
@@ -638,6 +700,36 @@ impl AppsInTransit {
         for app in &mut self.0.apps {
             app.credentials = Some((pid, 0, 0));
         }
+    }
+
+    /// Has them arrive in this bento, as from the previous image.
+    pub fn arrive(self) {
+        let Departing {
+            apps,
+            serial,
+            placement,
+        } = self.0;
+        let arrival = Arrival {
+            clients: apps.into_iter().map(Rc::new).collect(),
+            carried: HashMap::new(),
+            wayland_socket: None,
+            serial,
+            placement,
+        };
+        set_arrival(arrival, None);
+    }
+
+    /// What a panic right now hands back to the previous build, as that build reads it.
+    pub fn after_panic() -> Self {
+        let memfd = write_handover(&handover_after_panic(None), format::VERSION).unwrap();
+        let (handover, _) = read_handover(&memfd).unwrap();
+        let clients = handover.clients.into_iter();
+        Self(Departing {
+            // SAFETY: the handover just recorded these descriptors, and nothing else owns them.
+            apps: clients.map(|app| unsafe { from_inherited(app) }).collect(),
+            serial: handover.serial,
+            placement: handover.placement,
+        })
     }
 }
 
@@ -662,16 +754,12 @@ pub fn restore_apps_for_test(
     state: &mut State,
     apps: AppsInTransit,
 ) -> usize {
-    let Departing {
-        apps,
-        serial,
-        placement,
-    } = apps.0;
     state
         .niri
         .layout
-        .clash_workspace_ids_for_test(&placement.monitors);
-    restore(event_loop, state, apps, serial, placement).len()
+        .clash_workspace_ids_for_test(&apps.0.placement.monitors);
+    apps.arrive();
+    restore(event_loop, state).len()
 }
 
 impl Niri {
@@ -1116,22 +1204,8 @@ fn fall_back_after_panic() {
     };
 
     error!("this build of bento panicked: handing back to the previous one");
-    let recorder = LIVE_RECORDER.try_with(Cell::get).ok().flatten();
-    // bento's state may be mid-change: the apps go back, but not where their windows were.
-    let clients = recorder
-        .map(|recorder| collect_clients(recorder, &mut HashMap::new()))
-        .unwrap_or_default();
-    let wayland_socket = env::var("WAYLAND_DISPLAY").ok();
-    let serial = u32::from(SERIAL_COUNTER.next_serial());
     remove_files_named_for_this_image();
-    let handover = Handover::new(
-        session,
-        clients,
-        wayland_socket,
-        serial,
-        Placement::default(),
-        None,
-    );
+    let handover = handover_after_panic(session);
     // In the version this image got, which the previous build reads.
     let version = RECEIVED_VERSION
         .try_lock()
@@ -1149,16 +1223,70 @@ fn fall_back_after_panic() {
     }
 }
 
+/// Gathers what goes back to the previous build after a panic: `session`, and the apps.
+///
+/// Until the apps have all carried on here, those that haven't go back as they came, and the
+/// windows go back where they were.
+fn handover_after_panic(session: Option<SessionHandover>) -> Handover {
+    let mut arrival = ARRIVAL
+        .try_with(|arrival| arrival.try_borrow_mut().ok()?.take())
+        .ok()
+        .flatten();
+    let recorder = LIVE_RECORDER.try_with(Cell::get).ok().flatten();
+    let mut windows = arrival
+        .as_mut()
+        .map(|arrival| std::mem::take(&mut arrival.carried))
+        .unwrap_or_default();
+    let mut clients = recorder
+        .map(|recorder| collect_clients(recorder, &mut windows))
+        .unwrap_or_default();
+    let mut serial = u32::from(SERIAL_COUNTER.next_serial());
+    let (wayland_socket, placement) = match arrival {
+        Some(arrival) => {
+            clients.extend(arrival.clients.into_iter().filter_map(give_back));
+            // This image's serials go past the previous one's only as it restores the apps.
+            if arrival.serial.wrapping_sub(serial) as i32 > 0 {
+                serial = arrival.serial;
+            }
+            (arrival.wayland_socket, arrival.placement)
+        }
+        // bento's state may be mid-change: the apps go back, but not where their windows were.
+        None => (env::var("WAYLAND_DISPLAY").ok(), Placement::default()),
+    };
+    let x11 = RECEIVED_X11
+        .try_with(|x11| x11.try_borrow_mut().ok()?.take())
+        .ok()
+        .flatten();
+    Handover::new(session, clients, wayland_socket, serial, placement, x11)
+}
+
+/// Takes back an app that hasn't carried on here. Its replay may be using it: then this is a copy.
+fn give_back(app: Rc<Arriving>) -> Option<Arriving> {
+    // Copies only when it has to: before bento raises its limit on descriptors, there may not be
+    // room for them.
+    match Rc::try_unwrap(app) {
+        Ok(app) => Some(app),
+        Err(app) => match app.try_clone() {
+            Ok(app) => Some(app),
+            Err(err) => {
+                error!("can't hand {} back: {err}", app_name(app.credentials));
+                None
+            }
+        },
+    }
+}
+
 /// Removes the IPC socket and the X11 lock files this image made, which would stand in the next
-/// image's way. A planned restart drops their owners instead; after a panic, they're found from
-/// the environment, and checked to be this image's own.
+/// image's way. A planned restart drops their owners instead; after a panic, the lock files are
+/// found from the environment, and checked to be this image's own.
 fn remove_files_named_for_this_image() {
     let pid = process::id();
-    if let Some(path) = env::var_os(SOCKET_PATH_ENV) {
-        let name = Path::new(&path).file_name().unwrap_or_default();
-        if name.to_string_lossy().ends_with(&format!(".{pid}.sock")) {
-            let _ = fs::remove_file(&path);
-        }
+    let ipc_socket = LIVE_IPC_SOCKET
+        .try_with(|path| path.try_borrow_mut().ok()?.take())
+        .ok()
+        .flatten();
+    if let Some(path) = ipc_socket {
+        let _ = fs::remove_file(path);
     }
     if let Some(display) = env::var("DISPLAY").ok().and_then(|d| {
         d.strip_prefix(':')
@@ -1248,6 +1376,81 @@ mod tests {
         assert!(read.session.is_none());
         // Reading leaves it as it was, for handing it on.
         assert_eq!(read_handover(&memfd).unwrap().1, format::VERSION);
+    }
+
+    /// A build that panics before it took anything in hands back all it got: the apps, and what
+    /// came with them.
+    #[test]
+    fn an_early_panic_hands_everything_back() {
+        let null = || OwnedFd::from(File::open("/dev/null").unwrap());
+        let mut arriving = sample(format::VERSION);
+        arriving["session"] = Value::Null;
+        let handover: Handover = serde_json::from_value(arriving.clone()).unwrap();
+        // The sample's descriptors are made up.
+        let clients: Vec<Rc<Arriving>> = handover
+            .clients
+            .into_iter()
+            .map(|app| {
+                Rc::new(Arriving {
+                    socket: null(),
+                    fds: app.fds.iter().map(|_| null()).collect(),
+                    credentials: app.credentials,
+                    info: app.info,
+                    record: app.record,
+                    windows: app.windows,
+                })
+            })
+            .collect();
+        let x11 = handover.x11.map(|x11| SatelliteHandover {
+            x11: X11Parts {
+                display_name: x11.display_name,
+                abstract_fd: x11.abstract_fd.map(|_| null()),
+                unix_fd: null(),
+                unix_path: x11.unix_path,
+                lock_path: x11.lock_path,
+            },
+            running: x11.running,
+        });
+        assert!(!clients.is_empty() && x11.is_some());
+        set_arrival(
+            Arrival {
+                clients,
+                carried: HashMap::new(),
+                wayland_socket: handover.wayland_socket,
+                serial: handover.serial,
+                placement: handover.placement,
+            },
+            x11,
+        );
+
+        let mut back = serde_json::to_value(handover_after_panic(None)).unwrap();
+        // All but the descriptors' numbers, which are this process's.
+        for handover in [&mut arriving, &mut back] {
+            for app in handover["clients"].as_array_mut().unwrap() {
+                app["socket"].take();
+                app["fds"] = app["fds"].as_array().unwrap().len().into();
+            }
+            if !handover["x11"].is_null() {
+                handover["x11"]["unix_fd"].take();
+                handover["x11"]["abstract_fd"].take();
+            }
+        }
+        assert_eq!(back, arriving);
+    }
+
+    /// The IPC socket is named after bento's pid, which the previous build has too, so one left
+    /// behind would keep that build from making its own.
+    #[test]
+    fn a_panic_leaves_no_ipc_socket_behind() {
+        let event_loop = calloop::EventLoop::<State>::try_new().unwrap();
+        let name = std::ffi::OsStr::new("handover-test");
+        let server = crate::ipc::server::IpcServer::start(&event_loop.handle(), Some(name));
+        let server = server.unwrap();
+        let path = server.socket_path.clone().unwrap();
+        assert!(path.exists());
+
+        remove_files_named_for_this_image();
+        assert!(!path.exists());
     }
 
     #[test]

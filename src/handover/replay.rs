@@ -20,6 +20,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use calloop::generic::Generic;
@@ -53,12 +54,31 @@ pub struct Arriving {
     pub windows: Vec<super::SavedWindow>,
 }
 
+impl Arriving {
+    /// A copy, whose descriptors are the same open files.
+    pub fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            socket: self.socket.try_clone()?,
+            fds: self
+                .fds
+                .iter()
+                .map(OwnedFd::try_clone)
+                .collect::<io::Result<_>>()?,
+            credentials: self.credentials,
+            info: self.info.clone(),
+            record: self.record.clone(),
+            windows: self.windows.clone(),
+        })
+    }
+}
+
 /// An app whose record was replayed, waiting for its socket to take over.
 pub struct Replayed {
     /// The app's name, for the log.
     name: String,
     feed: UnixStream,
-    socket: OwnedFd,
+    /// The app as it arrived, with its socket.
+    arriving: Rc<Arriving>,
     client: Client,
     wl_client: *mut libwayland::Client,
     /// Stand-ins, with the interfaces they were made with.
@@ -393,7 +413,7 @@ impl Replay<'_> {
 pub fn replay(
     event_loop: &mut EventLoop<'static, State>,
     state: &mut State,
-    arriving: Arriving,
+    arriving: Rc<Arriving>,
     new_outputs: &HashMap<String, u32>,
 ) -> Result<Replayed, String> {
     let lib = libwayland::lib().ok_or("libwayland-server can't be reached")?;
@@ -402,13 +422,13 @@ pub fn replay(
         .recorder
         .ok_or("this bento doesn't record its apps")?;
     let Arriving {
-        socket,
+        socket: _,
         fds,
         credentials,
         info,
         record,
         windows,
-    } = arriving;
+    } = &*arriving;
     let outputs = record.outputs.clone();
 
     let (feed, theirs) = UnixStream::pair().map_err(err)?;
@@ -426,7 +446,7 @@ pub fn replay(
     state.niri.replaying.insert(client.id());
     // From the start: windows take their app's process when they appear, during the replay.
     // libwayland knows only the replay's connection, whose other end is bento.
-    if let Some(credentials) = credentials {
+    if let Some(credentials) = *credentials {
         super::set_credentials(client.id(), credentials);
     }
     let wl_client = recorder
@@ -434,7 +454,7 @@ pub fn replay(
         .ok_or("libwayland lost the connection")?;
     recorder.hold_announcements(wl_client);
 
-    let stand_ins = make_stand_ins(lib, recorder, wl_client, &record)?;
+    let stand_ins = make_stand_ins(lib, recorder, wl_client, record)?;
 
     let mut replay = Replay {
         event_loop,
@@ -455,7 +475,7 @@ pub fn replay(
         marker_answered: false,
     };
     let stream = decode_hex(&record.stream)?;
-    let mut fds = fds.into_iter();
+    let mut fds = fds.as_slice();
     let mut offset = 0;
     for (index, request) in record.requests.iter().enumerate() {
         let len = request.len as usize;
@@ -464,7 +484,8 @@ pub fn replay(
             .ok_or("the record ends early")?
             .to_vec();
         offset += len;
-        let request_fds: Vec<OwnedFd> = fds.by_ref().take(request.fds as usize).collect();
+        let (request_fds, rest) = fds.split_at(fds.len().min(request.fds as usize));
+        fds = rest;
 
         for &(id, _) in &request.creates {
             replay.make_room(id)?;
@@ -503,7 +524,7 @@ pub fn replay(
         }
 
         for _ in 0..request.times.max(1) {
-            replay.send(&message, &request_fds)?;
+            replay.send(&message, request_fds)?;
         }
         for (id, interface) in &request.creates {
             replay.interfaces.insert(*id, interface.clone());
@@ -578,11 +599,11 @@ pub fn replay(
 
     let drain = drain_until_swap(replay.state, &replay.feed)?;
     Ok(Replayed {
-        name: super::app_name(credentials),
+        name: super::app_name(*credentials),
         drain,
         unclaimed,
         feed: replay.feed,
-        socket,
+        arriving,
         client: replay.client,
         wl_client,
         stand_ins,
@@ -956,7 +977,7 @@ pub fn swap_in(state: &mut State, app: Replayed) -> Result<(Client, Vec<Role>), 
         let copies = same_socket(conn)?;
         let registrations = epoll_registrations(epoll)?;
         for &fd in std::iter::once(&conn).chain(&copies) {
-            if libc::dup2(app.socket.as_raw_fd(), fd) < 0 {
+            if libc::dup2(app.arriving.socket.as_raw_fd(), fd) < 0 {
                 return Err(err(io::Error::last_os_error()));
             }
         }
@@ -966,7 +987,6 @@ pub fn swap_in(state: &mut State, app: Replayed) -> Result<(Client, Vec<Role>), 
             }
         }
     }
-    drop(app.socket);
     state.niri.replaying.remove(&app.client.id());
     let held = match state.niri.recorder {
         Some(recorder) => {
@@ -975,6 +995,8 @@ pub fn swap_in(state: &mut State, app: Replayed) -> Result<(Client, Vec<Role>), 
         }
         None => Vec::new(),
     };
+    super::carried_over(&app.arriving, app.wl_client);
+    drop(app.arriving);
 
     // SAFETY: the stand-ins are live, and get events their interfaces declare, without
     // arguments. The client is live.

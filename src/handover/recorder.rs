@@ -441,7 +441,7 @@ pub struct ClientInfo {
 }
 
 /// A request to replay.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub target: u32,
@@ -459,7 +459,7 @@ pub struct Request {
 }
 
 /// An interface, to make stand-ins of.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InterfaceDesc {
     pub name: String,
@@ -471,7 +471,7 @@ pub struct InterfaceDesc {
 }
 
 /// An object bento made for the app, which a stand-in takes the place of.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StandIn {
     pub id: u32,
@@ -480,7 +480,7 @@ pub struct StandIn {
 }
 
 /// An app's record, ready for a new bento to replay.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
     pub requests: Vec<Request>,
@@ -1235,6 +1235,14 @@ impl Recorder {
         if let Some(log) = clients.get_mut(&(client as usize)) {
             log.held = Some(Held::default());
         }
+    }
+
+    /// Whether `client` is a replay's connection, which its app's socket hasn't taken over yet.
+    pub fn is_replay(&self, client: *mut Client) -> bool {
+        let clients = self.clients.borrow();
+        clients
+            .get(&(client as usize))
+            .is_some_and(|log| log.held.is_some())
     }
 
     /// Stops holding announcements for `client`, and returns them, oldest first.
