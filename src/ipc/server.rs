@@ -95,6 +95,7 @@ impl IpcServer {
             socket_path.push(socket_name);
 
             let listener = UnixListener::bind(&socket_path).context("error binding socket")?;
+            crate::handover::set_live_ipc_socket(socket_path.clone());
             listener
                 .set_nonblocking(true)
                 .context("error setting socket to non-blocking")?;

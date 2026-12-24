@@ -87,11 +87,33 @@ impl Fixture {
     ) -> usize {
         let mut apps = self.state.server.state.hand_over_apps_for_test();
         adjust(&mut apps);
+        self.start_server_with(config, outputs, apps)
+    }
+
+    /// Puts a new bento in the place of the server, whose clients `apps` came from it or from a
+    /// build it handed over to. Returns how many the new one carries on with.
+    pub fn restart_server_to(
+        &mut self,
+        apps: crate::handover::AppsInTransit,
+        outputs: &[(u8, (u16, u16))],
+    ) -> usize {
+        self.start_server_with(Config::default(), outputs, apps)
+    }
+
+    fn start_server_with(
+        &mut self,
+        config: Config,
+        outputs: &[(u8, (u16, u16))],
+        apps: crate::handover::AppsInTransit,
+    ) -> usize {
         self.handle.remove(self.server_source);
         let old = std::mem::replace(&mut self.state.server, Server::new(config));
         drop(old);
 
         let server = &mut self.state.server;
+        if let Some(recorder) = server.state.niri.recorder {
+            crate::handover::set_live_recorder(recorder);
+        }
         for &(n, size) in outputs {
             server
                 .state

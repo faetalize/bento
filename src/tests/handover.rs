@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::panic::AssertUnwindSafe;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use niri_config::{Action, Config};
@@ -9,6 +12,8 @@ use wayland_client::Proxy as _;
 
 use super::client::{ClientId, KeyboardEvent, LayerConfigureProps};
 use super::*;
+use crate::handover::AppsInTransit;
+use crate::niri::State;
 
 /// Titles of the windows in the server's layout.
 fn titles(f: &mut Fixture) -> Vec<String> {
@@ -714,4 +719,56 @@ fn letting_go_of_the_focus_unmarks_the_focused_window() {
         .map(|(_, m)| m.id().get())
         .collect();
     assert_eq!(focused.len(), 1, "focused: {focused:?}");
+}
+
+/// Has an app with two windows and another with one, on two workspaces, go to a new build of bento
+/// that panics where `panic_at` has it, and carries on in the previous one.
+fn a_panic_hands_the_apps_back(panic_at: impl FnOnce(PanicHook)) {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let first = f.add_client();
+    let second = f.add_client();
+    open_window(&mut f, first, "a");
+    open_window(&mut f, first, "b");
+    act(&mut f, first, Action::FocusWorkspaceDown);
+    open_window(&mut f, second, "c");
+    let before = placement(&mut f);
+
+    let handed_back = Rc::new(RefCell::new(None));
+    let slot = handed_back.clone();
+    panic_at(Box::new(move |_, _| {
+        // bento's panic hook gathers this before anything unwinds.
+        *slot.borrow_mut() = Some(AppsInTransit::after_panic());
+        // Without the panic message, which would look like a failure.
+        std::panic::resume_unwind(Box::new("this build is broken"));
+    }));
+    let outputs = [(1, (1920, 1080))];
+    let restart = AssertUnwindSafe(|| f.restart_server(&outputs));
+    assert!(std::panic::catch_unwind(restart).is_err());
+
+    let handed_back = handed_back.take().unwrap();
+    assert_eq!(f.restart_server_to(handed_back, &outputs), 2);
+    f.double_roundtrip(first);
+    f.double_roundtrip(second);
+    assert_eq!(titles(&mut f), ["a", "b", "c"]);
+    assert_eq!(placement(&mut f), before);
+
+    // They can go on to another build.
+    assert_eq!(f.restart_server(&outputs), 2);
+    f.double_roundtrip(first);
+    f.double_roundtrip(second);
+    assert_eq!(placement(&mut f), before);
+}
+
+type PanicHook = Box<dyn FnOnce(&mut calloop::EventLoop<'static, State>, &mut State)>;
+
+/// The replays' connections stand for the apps then, whose own sockets nothing uses yet.
+#[test]
+fn apps_go_back_when_the_new_bento_panics_before_they_take_over() {
+    a_panic_hands_the_apps_back(|hook| crate::handover::before_swap_for_test(hook));
+}
+
+#[test]
+fn apps_go_back_when_the_new_bento_panics_as_they_take_over() {
+    a_panic_hands_the_apps_back(|hook| crate::handover::after_first_swap_for_test(hook));
 }
