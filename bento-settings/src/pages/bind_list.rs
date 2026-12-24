@@ -803,6 +803,7 @@ mod tests {
                     args: Vec::new(),
                 })
                 .collect(),
+            important: false,
         }
     }
 

@@ -546,6 +546,12 @@ impl SceneHost {
             .unwrap_or_default()
     }
 
+    /// The actions the running shell declares, in the order they're declared.
+    pub fn declared_actions(&self) -> Vec<niri_ipc::LayoutEngineAction> {
+        let settings = self.settings.as_ref().map(|s| s.borrow());
+        settings.map(|s| s.actions()).unwrap_or_default()
+    }
+
     /// The binds the running shell's actions have by default.
     pub fn default_binds(&self) -> Vec<niri_config::binds::Bind> {
         let settings = self.settings.as_ref().map(|s| s.borrow());

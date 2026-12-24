@@ -48,23 +48,18 @@ pub fn category() -> Category {
             ),
         )
         .group(
-            Group::new("Binds Overlay")
-                .setting(
-                    Setting::switch("Show at Login", "hotkey-overlay.skip-at-startup", |c| {
-                        c.hotkey_overlay.skip_at_startup
-                    })
-                    .inverted()
-                    .keywords(&[
-                        "hotkey overlay",
-                        "keybinds",
-                        "shortcuts",
-                        "cheat sheet",
-                    ]),
-                )
-                .setting(
-                    Setting::planned("Hide Unbound", "hotkey-overlay.hide-not-bound")
-                        .keywords(&["hotkey overlay", "cheat sheet"]),
-                ),
+            Group::new("Binds Overlay").setting(
+                Setting::switch("Show at Login", "hotkey-overlay.skip-at-startup", |c| {
+                    c.hotkey_overlay.skip_at_startup
+                })
+                .inverted()
+                .keywords(&[
+                    "hotkey overlay",
+                    "keybinds",
+                    "shortcuts",
+                    "cheat sheet",
+                ]),
+            ),
         )
         .group(Group::custom(build).search_item(
             "binds.list",

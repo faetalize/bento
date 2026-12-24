@@ -760,6 +760,9 @@ declare module "bento" {
      * nothing pressed in between. It takes the key over from a bind in the config, the way an
      * engine's binds do, and a bind of its own in the config replaces it. */
     bind?: string;
+    /** Whether the hotkey overlay lists the action while it's bound, by its description's first
+     * sentence. For the few that someone new to the shell needs first; `false` if left out. */
+    important?: boolean;
   }
 
   /** What a module or shell says about itself. */

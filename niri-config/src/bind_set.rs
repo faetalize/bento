@@ -302,6 +302,7 @@ mod tests {
                 key: String::from("Mod+Ctrl+Shift+1"),
                 args: vec![LayoutEngineOptionValue::Number(1.)],
             }],
+            important: false,
         }];
         let binds = declared_binds(&declared, engine_action);
         assert_eq!(

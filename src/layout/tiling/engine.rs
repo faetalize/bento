@@ -167,6 +167,8 @@ struct ActionMeta {
     args: Vec<ArgMeta>,
     #[serde(default)]
     binds: Vec<LayoutEngineBind>,
+    #[serde(default)]
+    important: bool,
 }
 
 #[derive(Deserialize)]
@@ -216,6 +218,7 @@ fn deserialize_actions<'de, D: Deserializer<'de>>(
         description: action.description,
         args: action.args.into_iter().map(arg).collect(),
         binds: action.binds,
+        important: action.important,
     });
     Ok(actions.collect())
 }

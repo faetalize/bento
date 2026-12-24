@@ -54,21 +54,25 @@ export const meta = {
             description:
                 "Snap the focused window to the left half. From the right half it goes back to its own size, and from the left half to the monitor on the left.",
             bind: "Mod+Left",
+            important: true,
         },
         "snap-right": {
             description:
                 "Snap the focused window to the right half. From the left half it goes back to its own size, and from the right half to the monitor on the right.",
             bind: "Mod+Right",
+            important: true,
         },
         "snap-up": {
             description:
                 "Maximize the focused window, or snap it from a half to the top quarter of that side.",
             bind: "Mod+Up",
+            important: true,
         },
         "snap-down": {
             description:
                 "Restore a maximized window, snap a half to its bottom quarter, or minimize the focused window.",
             bind: "Mod+Down",
+            important: true,
         },
         "switch-windows": {
             description:

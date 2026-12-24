@@ -82,7 +82,8 @@ export function checkSettings(what, specs, types = VALUE_TYPES) {
 /**
  * Checks actions declared by name, and returns them as bento reads them, with the keys each is
  * bound to by default as `binds`: a list of `{ key, args }`, from `bind`, which is a key, or a
- * list of keys and of keys with the arguments they run the action with.
+ * list of keys and of keys with the arguments they run the action with, and with `important`,
+ * whether the hotkey overlay lists it.
  */
 export function checkActions(actions, types = ARG_TYPES) {
     if (actions === undefined || actions === null) {
@@ -91,12 +92,19 @@ export function checkActions(actions, types = ARG_TYPES) {
     if (typeof actions !== "object" || Array.isArray(actions)) {
         throw new Error("actions are declared as an object, by name");
     }
-    return Object.entries(actions).map(([name, spec]) => ({
-        name,
-        description: text(spec?.description),
-        args: checkArgs(name, spec?.args, types),
-        binds: checkBinds(name, spec?.bind),
-    }));
+    return Object.entries(actions).map(([name, spec]) => {
+        const important = spec?.important ?? false;
+        if (typeof important !== "boolean") {
+            throw new Error(`\`important\` of action ${name} must be a boolean`);
+        }
+        return {
+            name,
+            description: text(spec?.description),
+            args: checkArgs(name, spec?.args, types),
+            binds: checkBinds(name, spec?.bind),
+            important,
+        };
+    });
 }
 
 /** Checks the keys action `name` is bound to by default, as `bind` gives them. */

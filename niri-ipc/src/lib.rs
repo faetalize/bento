@@ -1272,6 +1272,9 @@ pub struct LayoutEngineAction {
     /// arguments it runs the action with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub binds: Vec<LayoutEngineBind>,
+    /// Whether the hotkey overlay lists it while it's bound.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub important: bool,
 }
 
 /// A key an action is bound to by default.

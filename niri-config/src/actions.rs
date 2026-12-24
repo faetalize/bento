@@ -9,6 +9,8 @@ use niri_ipc::{
     LayoutEngineActionArgType as Type, LayoutEngineOptionValue as Value,
 };
 
+use crate::binds::Action;
+
 /// Every action bento has, as configs bind it.
 pub fn native_actions() -> Vec<Declaration> {
     let focus = || property("focus", true, "Whether to follow the window there.");
@@ -17,7 +19,7 @@ pub fn native_actions() -> Vec<Declaration> {
     let size = |what| required("change", Type::Size, what);
 
     vec![
-        action(
+        important(action(
             "quit",
             "Exit bento.",
             vec![property(
@@ -25,7 +27,7 @@ pub fn native_actions() -> Vec<Declaration> {
                 false,
                 "Exit without asking first.",
             )],
-        ),
+        )),
         action(
             "restart",
             "Restart bento as another build of it, which carries on with the session and the \
@@ -85,11 +87,11 @@ pub fn native_actions() -> Vec<Declaration> {
             "Let the focused window take bento's binds, or stop letting it.",
             vec![],
         ),
-        action(
+        important(action(
             "show-hotkey-overlay",
             "Show the important binds.",
             vec![],
-        ),
+        )),
         action(
             "reload-shell",
             "Start bento's own shell over, which lets go of the keyboard if it holds it.",
@@ -199,7 +201,7 @@ pub fn native_actions() -> Vec<Declaration> {
             }],
         ),
         // Windows.
-        action("close-window", "Close the focused window.", vec![]),
+        important(action("close-window", "Close the focused window.", vec![])),
         action(
             "fullscreen-window",
             "Make the focused window fullscreen, or not.",
@@ -346,16 +348,16 @@ pub fn native_actions() -> Vec<Declaration> {
             vec![],
         ),
         // Workspaces.
-        action(
+        important(action(
             "focus-workspace-down",
             "Switch to the workspace below.",
             vec![],
-        ),
-        action(
+        )),
+        important(action(
             "focus-workspace-up",
             "Switch to the workspace above.",
             vec![],
-        ),
+        )),
         action(
             "focus-workspace",
             "Switch to a workspace.",
@@ -366,16 +368,16 @@ pub fn native_actions() -> Vec<Declaration> {
             "Switch back to the workspace you were on.",
             vec![],
         ),
-        action(
+        important(action(
             "move-window-to-workspace-down",
             "Move the focused window to the workspace below.",
             vec![focus()],
-        ),
-        action(
+        )),
+        important(action(
             "move-window-to-workspace-up",
             "Move the focused window to the workspace above.",
             vec![focus()],
-        ),
+        )),
         action(
             "move-window-to-workspace",
             "Move the focused window to a workspace.",
@@ -501,7 +503,7 @@ pub fn native_actions() -> Vec<Declaration> {
             vec![monitor()],
         ),
         // The overview.
-        action("toggle-overview", "Open or close the overview.", vec![]),
+        important(action("toggle-overview", "Open or close the overview.", vec![])),
         action("open-overview", "Open the overview.", vec![]),
         action("close-overview", "Close the overview.", vec![]),
         // Debugging bento itself.
@@ -529,7 +531,30 @@ fn action(name: &str, description: &str, args: Vec<Arg>) -> Declaration {
         description: Some(String::from(description)),
         args,
         binds: Vec::new(),
+        important: false,
     }
+}
+
+/// `action`, listed by the hotkey overlay while it's bound.
+fn important(action: Declaration) -> Declaration {
+    Declaration {
+        important: true,
+        ..action
+    }
+}
+
+/// The name bento's own `action` is declared by. It's the variant's, which is where configs' names
+/// for actions come from too, so there's no second list of names to keep up.
+pub fn native_name(action: &Action) -> String {
+    let variant = format!("{action:?}");
+    let mut name = String::new();
+    for c in variant.chars().take_while(|c| c.is_ascii_alphanumeric()) {
+        if c.is_ascii_uppercase() && !name.is_empty() {
+            name.push('-');
+        }
+        name.push(c.to_ascii_lowercase());
+    }
+    name
 }
 
 /// A positional argument that must be given.
@@ -595,6 +620,20 @@ mod tests {
             if let Err(err) = Config::parse_mem(&text) {
                 panic!("{text}: {:?}", miette::Report::new(err));
             }
+        }
+    }
+
+    #[test]
+    fn a_bound_action_has_the_name_it_is_declared_by() {
+        for action in native_actions() {
+            // Its binds run the shell's action, which is the shell's to declare.
+            if action.name == "shell-action" {
+                continue;
+            }
+            let text = format!("binds {{\n    Mod+A {{ {}; }}\n}}", example(&action));
+            let config = Config::parse_mem(&text).unwrap();
+            let bound = crate::bind_set::action_of(&config.binds.0[0]).unwrap();
+            assert_eq!(native_name(bound), action.name);
         }
     }
 
