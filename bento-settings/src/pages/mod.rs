@@ -23,6 +23,7 @@ mod layouts;
 mod location;
 mod migrate;
 mod multitasking;
+mod notifications;
 mod placements;
 mod planned;
 mod power;
@@ -71,7 +72,7 @@ pub fn sections() -> Vec<Section> {
             "General",
             vec![
                 apps(),
-                planned::notifications(),
+                notifications::category(),
                 location::category(),
                 system::category(),
                 about::category(),

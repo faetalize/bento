@@ -104,6 +104,8 @@ The rest are optional: without one, what it's for is left out.
 | ---- | --- |
 | [xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite) | X11 apps |
 | PipeWire's PulseAudio server, or PulseAudio | The volume and its keys, the sound devices, the apps' own volumes and the volume indicator |
+| `paplay`, from PulseAudio's tools, or PipeWire's `pw-play` | Notification sounds |
+| A sound theme, like sound-theme-freedesktop | The sounds apps pick for their notifications by name |
 | PipeWire's `pw-metadata`, with WirePlumber | Telling which apps are kept on a device, and making one follow the default again |
 | PipeWire's combine-stream module | Combined outputs |
 | PipeWire's filter-chain module | The equalizer, and combined outputs' lows and highs and delays |
@@ -531,6 +533,14 @@ When the volume changes elsewhere, by a volume key or a headset's knob, its leve
 The clipboard's button opens its history, and so does the shell's `toggle-clipboard`, on the current monitor, or, where the status island is hidden there, on the nearest one that shows it, and not at all when none does. It has what was copied, newest first, found by typing, and copied again with a click or Enter (Shift+Delete forgets one). Files copied, from a file manager or an app like waytator, are copied again as files, as the app offered them, though always as a copy, even if they were cut; they show their thumbnails where file managers made them, or their kind's icon, with their names, and several show the first and how many more, with a button to show each. Sandboxed apps, like Flatpaks, get them through the document portal, read only. It's kept for the session only, text in memory and pictures in the runtime directory, and what a password manager marks as secret isn't kept. When the app that copied something closes, its copy stays on the clipboard.
 
 Notifications show their actions as buttons, and a click on one does its default action. The app gets an activation token with it, so it can bring its window forward.
+
+A notification comes with a sound, a more urgent one when it's critical and none when it's low. An app can pick another, by its name in the sound theme (`sound-name`) or as a file (`sound-file`), or ask for silence (`suppress-sound`); one that can't be found or played leaves bento's own. The theme is GNOME's `org.gnome.desktop.sound theme-name`, and `freedesktop` for what it doesn't have. With Do Not Disturb on, only critical notifications sound, as only they show. One sound plays at a time, a critical one cutting in on the others, and a notification that keeps changing, like a download's, doesn't sound again for each change. Settings → Notifications turns the sounds off, which is this in the shell's settings:
+
+```kdl
+notifications {
+    play-sounds false
+}
+```
 
 The shell's `edit-workspace` opens an editor for the focused workspace: it's renamed as you type, and the editor's buttons take its name away and put back the one it had. These have no binds by default; Settings → Binds gives them some.
 

@@ -3,7 +3,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 use gio::{
@@ -12,6 +14,8 @@ use gio::{
 };
 use glib::{Variant, VariantDict};
 use gtk::gdk;
+
+use super::sounds::{Own, Sound, SoundPlayer};
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
@@ -65,7 +69,12 @@ const CAPABILITIES: &[&str] = &[
     "actions",
     "icon-static",
     "persistence",
+    "sound",
 ];
+
+/// How long after a notification came its sound can still be asked for. A shell loaded again is
+/// told the notifications there are as if they just came, and they aren't news by then.
+const NEWS: Duration = Duration::from_secs(3);
 
 /// Why a notification closed, as the spec numbers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +121,10 @@ pub enum Event {
 struct Shown {
     /// Whether it stays after one of its actions is invoked.
     resident: bool,
+    /// Its sound, until it's played.
+    sound: Option<Sound>,
+    critical: bool,
+    came: Instant,
 }
 
 /// The notification server. It owns `org.freedesktop.Notifications` unless another program
@@ -122,17 +135,20 @@ pub struct Notifications {
     registration: RefCell<Option<RegistrationId>>,
     shown: RefCell<HashMap<u32, Shown>>,
     next_id: Cell<u32>,
+    player: Rc<SoundPlayer>,
     on_event: Box<dyn Fn(&Event)>,
 }
 
 impl Notifications {
-    pub fn start(on_event: impl Fn(&Event) + 'static) -> Rc<Self> {
+    /// Starts serving. Sounds of bento's own are written in `dir` to play them.
+    pub fn start(dir: PathBuf, on_event: impl Fn(&Event) + 'static) -> Rc<Self> {
         let this = Rc::new(Self {
             owner: Cell::default(),
             connection: RefCell::default(),
             registration: RefCell::default(),
             shown: RefCell::default(),
             next_id: Cell::new(1),
+            player: SoundPlayer::new(dir),
             on_event: Box::new(on_event),
         });
 
@@ -167,6 +183,22 @@ impl Notifications {
     /// Closes a notification whose time ran out.
     pub fn expire(&self, id: u32) {
         self.close(id, Reason::Expired);
+    }
+
+    /// Plays the sound a notification that just came has, if it has one, once. The shell says when,
+    /// since it's what knows of Do Not Disturb and whether the user wants sounds.
+    pub fn play_sound(&self, id: u32) {
+        let sound = self.shown.borrow_mut().get_mut(&id).and_then(|shown| {
+            let news = shown.came.elapsed() < NEWS;
+            shown
+                .sound
+                .take()
+                .filter(|_| news)
+                .map(|sound| (sound, shown.critical))
+        });
+        if let Some((sound, critical)) = sound {
+            self.player.play(id, &sound, critical);
+        }
     }
 
     /// Tells the app that the user picked one of a notification's actions, and closes it unless
@@ -308,6 +340,9 @@ impl Notifications {
                 id,
                 Shown {
                     resident: hints.resident,
+                    sound: hints.sound,
+                    critical: hints.urgency == 2,
+                    came: Instant::now(),
                 },
             )
             .is_some();
@@ -333,6 +368,8 @@ impl Notifications {
         if self.shown.borrow_mut().remove(&id).is_none() {
             return;
         }
+        // An app's own can be long, like a call ringing.
+        self.player.stop(id);
         self.emit("NotificationClosed", &(id, reason as u32).to_variant());
         (self.on_event)(&Event::Closed(id));
     }
@@ -360,6 +397,8 @@ struct Hints {
     resident: bool,
     transient: bool,
     image: Option<Image>,
+    /// None when it's silent.
+    sound: Option<Sound>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -385,11 +424,26 @@ impl Hints {
             .and_then(|value| Pixels::parse(&value))
             .map(Image::Pixels);
 
+        let urgency = lookup("urgency")
+            .and_then(|value| value.get::<u8>())
+            .unwrap_or(1)
+            .min(2);
+        let text = |key: &str| {
+            lookup(key)
+                .and_then(|value| value.get::<String>())
+                .filter(|text| !text.is_empty())
+        };
+        let suppressed = lookup("suppress-sound")
+            .and_then(|value| value.get::<bool>())
+            .unwrap_or(false);
+        let sound = Sound {
+            name: text("sound-name"),
+            file: text("sound-file").and_then(|file| local_path(&file)),
+            own: Own::for_urgency(urgency),
+        };
+
         Self {
-            urgency: lookup("urgency")
-                .and_then(|value| value.get::<u8>())
-                .unwrap_or(1)
-                .min(2),
+            urgency,
             resident: lookup("resident")
                 .and_then(|value| value.get::<bool>())
                 .unwrap_or(false),
@@ -397,6 +451,7 @@ impl Hints {
                 .and_then(|value| value.get::<bool>())
                 .unwrap_or(false),
             image: pixels.or(path).or(icon),
+            sound: (!suppressed && sound != Sound::default()).then_some(sound),
         }
     }
 }
@@ -443,6 +498,15 @@ impl Pixels {
         let bytes = glib::Bytes::from_owned(self.data);
         let texture = gdk::MemoryTexture::new(self.width, self.height, format, &bytes, self.stride);
         texture.upcast()
+    }
+}
+
+/// The path that `file`, a path or a `file://` URI, names, if it's a whole one.
+fn local_path(file: &str) -> Option<PathBuf> {
+    if file.starts_with("file://") {
+        gio::File::for_uri(file).path()
+    } else {
+        file.starts_with('/').then(|| PathBuf::from(file))
     }
 }
 
@@ -500,6 +564,10 @@ mod tests {
                 resident: false,
                 transient: false,
                 image: None,
+                sound: Some(Sound {
+                    own: Some(Own::Normal),
+                    ..Sound::default()
+                }),
             }
         );
     }
@@ -516,6 +584,36 @@ mod tests {
             (2, true, true)
         );
         assert_eq!(hints(&[("urgency", 9u8.to_variant())]).urgency, 2);
+    }
+
+    #[test]
+    fn a_sound_is_the_apps_own_over_the_urgencys_unless_its_suppressed() {
+        let urgency = |urgency: u8| ("urgency", urgency.to_variant());
+        assert_eq!(hints(&[urgency(0)]).sound, None);
+        let critical = hints(&[urgency(2)]).sound.unwrap();
+        assert_eq!(critical.own, Some(Own::Critical));
+
+        // An app's own plays for a low one too.
+        let named = hints(&[urgency(0), ("sound-name", "bell".to_variant())]).sound;
+        let named = named.unwrap();
+        assert_eq!((named.name.as_deref(), named.own), (Some("bell"), None));
+
+        let file = |file: &str| {
+            let sound = hints(&[("sound-file", file.to_variant())]).sound.unwrap();
+            // bento's own stays, for a file that can't be played.
+            assert_eq!(sound.own, Some(Own::Normal));
+            sound.file
+        };
+        assert_eq!(file("/a b.oga"), Some(PathBuf::from("/a b.oga")));
+        assert_eq!(file("file:///a%20b.oga"), Some(PathBuf::from("/a b.oga")));
+        assert_eq!(file("b.oga"), None);
+
+        let suppressed = hints(&[
+            urgency(2),
+            ("sound-name", "bell".to_variant()),
+            ("suppress-sound", true.to_variant()),
+        ]);
+        assert_eq!(suppressed.sound, None);
     }
 
     #[test]

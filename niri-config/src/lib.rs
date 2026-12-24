@@ -88,6 +88,7 @@ pub const SETTINGS_PAGES: &[&str] = &[
     "keyboard",
     "mouse",
     "touchpad",
+    "notifications",
     "location",
     "system",
 ];
