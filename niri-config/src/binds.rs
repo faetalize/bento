@@ -247,6 +247,9 @@ pub enum Action {
     ToggleTouchpad,
     BrightnessUp(#[knuffel(property(name = "step"))] Option<u8>),
     BrightnessDown(#[knuffel(property(name = "step"))] Option<u8>),
+    KeyboardBacklightUp(#[knuffel(property(name = "step"))] Option<u8>),
+    KeyboardBacklightDown(#[knuffel(property(name = "step"))] Option<u8>),
+    ToggleKeyboardBacklight,
     VolumeUp(#[knuffel(property(name = "step"))] Option<u8>),
     VolumeDown(#[knuffel(property(name = "step"))] Option<u8>),
     ToggleMute,
@@ -462,6 +465,9 @@ impl Action {
             self,
             Action::BrightnessUp(_)
                 | Action::BrightnessDown(_)
+                | Action::KeyboardBacklightUp(_)
+                | Action::KeyboardBacklightDown(_)
+                | Action::ToggleKeyboardBacklight
                 | Action::VolumeUp(_)
                 | Action::VolumeDown(_)
                 | Action::ToggleMute
@@ -637,6 +643,9 @@ impl From<niri_ipc::Action> for Action {
             niri_ipc::Action::ToggleTouchpad {} => Self::ToggleTouchpad,
             niri_ipc::Action::BrightnessUp { step } => Self::BrightnessUp(step),
             niri_ipc::Action::BrightnessDown { step } => Self::BrightnessDown(step),
+            niri_ipc::Action::KeyboardBacklightUp { step } => Self::KeyboardBacklightUp(step),
+            niri_ipc::Action::KeyboardBacklightDown { step } => Self::KeyboardBacklightDown(step),
+            niri_ipc::Action::ToggleKeyboardBacklight {} => Self::ToggleKeyboardBacklight,
             niri_ipc::Action::VolumeUp { step } => Self::VolumeUp(step),
             niri_ipc::Action::VolumeDown { step } => Self::VolumeDown(step),
             niri_ipc::Action::ToggleMute {} => Self::ToggleMute,

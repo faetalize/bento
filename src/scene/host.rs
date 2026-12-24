@@ -248,6 +248,15 @@ fn changed(old: &[Item], new: &[Item], scale: f64, loaded: bool) -> Vec<Rectangl
 /// When each of the shell's files last changed.
 type Mtimes = Vec<(std::path::PathBuf, Option<SystemTime>)>;
 
+/// The touchpad, as the shell hears of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Touchpad {
+    /// Whether it's on: neither off in the config nor turned off with `toggle-touchpad`.
+    pub on: bool,
+    /// Whether it's off in the config, which `toggle-touchpad` doesn't change.
+    pub off_in_config: bool,
+}
+
 #[derive(Default)]
 pub struct SceneHost {
     shell: Option<Shell>,
@@ -279,6 +288,8 @@ pub struct SceneHost {
     sent_windows: Option<serde_json::Value>,
     sent_current_output: Option<serde_json::Value>,
     sent_output_places: Option<serde_json::Value>,
+    sent_touchpad: Option<Option<Touchpad>>,
+    sent_lock_keys: Option<(bool, bool)>,
     /// The notifications showing, by id, to tell a shell loaded again.
     notifications: Vec<serde_json::Value>,
     known_outputs: Vec<String>,
@@ -389,6 +400,8 @@ impl SceneHost {
                     self.sent_windows = None;
                     self.sent_current_output = None;
                     self.sent_output_places = None;
+                    self.sent_touchpad = None;
+                    self.sent_lock_keys = None;
                     self.generation += 1;
                     settings.borrow().warn_problems();
                 }
@@ -511,6 +524,14 @@ impl SceneHost {
         }
         if let Some(shell) = &self.shell {
             shell.send(&data);
+        }
+    }
+
+    /// An event the data program said: hands it to the shell, and doesn't keep it for a shell
+    /// loaded again, to which it'd be news of something long past.
+    pub fn data_event(&self, event: &serde_json::Value) {
+        if let Some(shell) = &self.shell {
+            shell.send(event);
         }
     }
 
@@ -828,6 +849,32 @@ impl SceneHost {
             shell.send(&serde_json::json!({ "type": "overview", "open": open }));
         }
         self.sent_overview = Some(open);
+    }
+
+    /// Tells the shell of the touchpad, when that changes: whether it's on and whether the config
+    /// has it off, or nothing without one.
+    pub fn set_touchpad(&mut self, touchpad: Option<Touchpad>) {
+        if self.sent_touchpad == Some(touchpad) {
+            return;
+        }
+        if let Some(shell) = &self.shell {
+            let touchpad = touchpad.map(|touchpad| {
+                serde_json::json!({ "on": touchpad.on, "offInConfig": touchpad.off_in_config })
+            });
+            shell.send(&serde_json::json!({ "type": "touchpad", "touchpad": touchpad }));
+        }
+        self.sent_touchpad = Some(touchpad);
+    }
+
+    /// Tells the shell whether Caps Lock and Num Lock are on, when that changes.
+    pub fn set_lock_keys(&mut self, caps: bool, num: bool) {
+        if self.sent_lock_keys == Some((caps, num)) {
+            return;
+        }
+        if let Some(shell) = &self.shell {
+            shell.send(&serde_json::json!({ "type": "lock-keys", "caps": caps, "num": num }));
+        }
+        self.sent_lock_keys = Some((caps, num));
     }
 
     /// Runs one of the shell's own actions, as a bind asked, with the current output.
@@ -6029,6 +6076,122 @@ mod tests {
         assert!(!shows(&host, "DP-1", "50%"));
     }
 
+    const KEYBOARD_LIGHT: &str =
+        r#"{"type":"keyboard-backlight","available":true,"value":0.5,"levels":2}"#;
+
+    /// Goes on for long enough that an indicator is all there, and not gone yet.
+    fn while_it_shows(host: &mut SceneHost, now: &mut Instant) {
+        for _ in 0..50 {
+            frame(host, now);
+        }
+    }
+
+    #[test]
+    fn what_keys_change_shows_at_the_bottom_for_a_moment() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        let on = Touchpad {
+            on: true,
+            off_in_config: false,
+        };
+        let off = Touchpad { on: false, ..on };
+        // How everything is at first isn't a change.
+        host.set_touchpad(None);
+        host.set_touchpad(Some(on));
+        host.set_lock_keys(false, true);
+        host.data_line(KEYBOARD_LIGHT);
+        host.data_line(
+            r#"{"type":"brightness","displays":[{"id":"DP-1","label":"Monitor","value":0.3}]}"#,
+        );
+        while_it_shows(&mut host, &mut now);
+        for text in ["Touchpad On", "Num Lock On", "50%", "30%"] {
+            assert!(!shows(&host, "DP-1", text), "{text}");
+        }
+
+        let mut shown = |host: &mut SceneHost, text: &str| {
+            while_it_shows(host, &mut now);
+            assert!(shows(host, "DP-1", text), "{text}");
+            let at = middle_of(host, "DP-1", text);
+            assert!(at[1] > 900., "{text} at {at:?}");
+            settle(host, &mut now);
+            assert!(!shows(host, "DP-1", text), "{text} goes");
+        };
+        let event = |host: &SceneHost, event: &str| {
+            host.data_event(&serde_json::from_str(event).unwrap());
+        };
+        event(
+            &host,
+            r#"{"type":"brightness-stepped","id":"DP-1","label":"Monitor","value":0.3}"#,
+        );
+        shown(&mut host, "30%");
+        event(
+            &host,
+            r#"{"type":"keyboard-backlight-stepped","value":0.5}"#,
+        );
+        shown(&mut host, "50%");
+        host.set_lock_keys(true, true);
+        shown(&mut host, "Caps Lock On");
+        host.set_lock_keys(true, false);
+        shown(&mut host, "Num Lock Off");
+        host.set_touchpad(Some(off));
+        shown(&mut host, "Touchpad Off");
+    }
+
+    #[test]
+    fn the_control_center_has_a_keyboards_backlight_and_a_touchpad_where_there_are() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        host.set_touchpad(None);
+        host.data_line(r#"{"type":"keyboard-backlight","available":false,"value":0.0,"levels":0}"#);
+        open_control_center(&mut host, &mut now);
+        assert!(!shows(&host, "DP-1", "keyboard-brightness-symbolic"));
+        assert!(!shows(&host, "DP-1", "Touchpad"));
+
+        // A keyboard plugged in and a touchpad come as they're there.
+        host.data_line(KEYBOARD_LIGHT);
+        let on = Touchpad {
+            on: true,
+            off_in_config: false,
+        };
+        host.set_touchpad(Some(on));
+        settle(&mut host, &mut now);
+        commands(&host);
+
+        // The slider goes from level to level, and its icon turns the light off.
+        let light = middle_of(&host, "DP-1", "keyboard-brightness-symbolic");
+        let track = light[0] - 14.;
+        click(&mut host, "DP-1", [track + 290., light[1]]);
+        assert_eq!(
+            commands(&host),
+            [serde_json::json!({ "cmd": "keyboard-backlight", "value": 1 })]
+        );
+        host.data_line(&KEYBOARD_LIGHT.replace("0.5", "1.0"));
+        settle(&mut host, &mut now);
+        click(&mut host, "DP-1", light);
+        assert_eq!(
+            commands(&host),
+            [serde_json::json!({ "cmd": "keyboard-backlight", "on": false })]
+        );
+
+        // The tile turns the touchpad off, and shows it itself rather than at the bottom.
+        host.take_actions();
+        let tile = middle_of(&host, "DP-1", "Touchpad");
+        click(&mut host, "DP-1", tile);
+        let actions = host.take_actions();
+        assert_eq!(actions.len(), 1, "{actions:?}");
+        assert_eq!(actions[0]["name"], "toggle-touchpad");
+        host.set_touchpad(Some(Touchpad { on: false, ..on }));
+        while_it_shows(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "touchpad-disabled-symbolic"));
+        assert!(!shows(&host, "DP-1", "Touchpad Off"));
+
+        // One that's off in the config is turned on in the settings.
+        host.set_touchpad(Some(Touchpad {
+            on: false,
+            off_in_config: true,
+        }));
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "Off in Settings"));
+    }
+
     /// Times what bento does on its main thread for the shell, frame by frame, through first and
     /// later uses of its panels, on the machine's GPU, and prints the frames that took long. It
     /// needs a GPU, so it's run by hand, with `--nocapture`.
@@ -6277,8 +6440,24 @@ mod tests {
             r#"{"type":"notification","event":"shown","id":42,"app":"Chat","summary":"Sam","body":"Lunch at noon? I found a place near the station.","actions":[["default",""],["reply","Reply"]],"urgency":1,"timeout":-1,"image":null,"appIcon":null,"transient":false}"#,
         );
         settle(&mut host, &mut now);
+        // A laptop's, for a machine that isn't one.
+        let touchpad = Touchpad {
+            on: true,
+            off_in_config: false,
+        };
+        host.set_touchpad(Some(touchpad));
+        host.set_lock_keys(false, true);
+        host.data_line(KEYBOARD_LIGHT);
         open_control_center(&mut host, &mut now);
         shot(&host, "control-center", [1480, 0, 440, 1000]);
+        host.set_touchpad(Some(Touchpad {
+            on: false,
+            ..touchpad
+        }));
+        settle(&mut host, &mut now);
+        shot(&host, "control-center-touchpad-off", [1480, 0, 440, 1000]);
+        host.set_touchpad(Some(touchpad));
+        settle(&mut host, &mut now);
         open_page(&mut host, &mut now, 0);
         host.data_line(SOUND);
         host.data_line(
@@ -6432,8 +6611,41 @@ mod tests {
         for _ in 0..50 {
             frame(&mut host, &mut now);
         }
-        shot(&host, "volume-level", [660, 960, 600, 120]);
+        const INDICATOR: [u32; 4] = [660, 960, 600, 120];
+        shot(&host, "volume-level", INDICATOR);
         settle(&mut host, &mut now);
+        for (name, event) in [
+            (
+                "brightness-level",
+                r#"{"type":"brightness-stepped","id":"DP-2","label":"Monitor Two","value":0.8}"#,
+            ),
+            (
+                "keyboard-backlight-level",
+                r#"{"type":"keyboard-backlight-stepped","value":0.5}"#,
+            ),
+        ] {
+            host.data_event(&serde_json::from_str(event).unwrap());
+            while_it_shows(&mut host, &mut now);
+            shot(&host, name, INDICATOR);
+            settle(&mut host, &mut now);
+        }
+        for (name, caps, num) in [
+            ("caps-lock-on", true, true),
+            ("caps-lock-off", false, true),
+            ("num-lock-off", false, false),
+            ("num-lock-on", false, true),
+        ] {
+            host.set_lock_keys(caps, num);
+            while_it_shows(&mut host, &mut now);
+            shot(&host, name, INDICATOR);
+            settle(&mut host, &mut now);
+        }
+        for (name, on) in [("touchpad-off", false), ("touchpad-on", true)] {
+            host.set_touchpad(Some(Touchpad { on, ..touchpad }));
+            while_it_shows(&mut host, &mut now);
+            shot(&host, name, INDICATOR);
+            settle(&mut host, &mut now);
+        }
 
         host.data_line(r#"{"type":"file-search","available":true}"#);
         host.shell_action("toggle-launcher", &[], Some(String::from("DP-1")));

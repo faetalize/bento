@@ -737,6 +737,13 @@ pub enum Event {
         /// How bright it is now, from 0 to 1.
         value: f64,
     },
+    /// The keyboard's backlight was changed with `keyboard-backlight-up`,
+    /// `keyboard-backlight-down` or `toggle-keyboard-backlight`, or by the keyboard itself, for a
+    /// shell to show it.
+    KeyboardBacklightChanged {
+        /// How bright it is now, from 0, off, to 1.
+        value: f64,
+    },
     /// The default sound output's or microphone's volume, or whether it's muted, was changed with
     /// `volume-up`, `volume-down`, `toggle-mute` or `toggle-mic-mute`, as by a keyboard's volume
     /// keys, for a shell to show it.
@@ -780,6 +787,7 @@ pub enum EventKind {
     ScreenshotCaptured,
     TouchpadToggled,
     BrightnessChanged,
+    KeyboardBacklightChanged,
     VolumeChanged,
 }
 
@@ -810,6 +818,7 @@ impl Event {
             Self::ScreenshotCaptured { .. } => EventKind::ScreenshotCaptured,
             Self::TouchpadToggled { .. } => EventKind::TouchpadToggled,
             Self::BrightnessChanged { .. } => EventKind::BrightnessChanged,
+            Self::KeyboardBacklightChanged { .. } => EventKind::KeyboardBacklightChanged,
             Self::VolumeChanged { .. } => EventKind::VolumeChanged,
         }
     }

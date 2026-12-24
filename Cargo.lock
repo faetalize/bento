@@ -523,6 +523,7 @@ version = "26.4.0"
 dependencies = [
  "gio",
  "glib",
+ "glib-unix",
 ]
 
 [[package]]

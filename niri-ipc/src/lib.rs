@@ -417,6 +417,21 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(long))]
         step: Option<u8>,
     },
+    /// Make the keyboard's backlight brighter.
+    KeyboardBacklightUp {
+        /// How much brighter, in percent of the whole range, and at least one level. 5 if left
+        /// out.
+        #[cfg_attr(feature = "clap", arg(long))]
+        step: Option<u8>,
+    },
+    /// Make the keyboard's backlight dimmer.
+    KeyboardBacklightDown {
+        /// How much dimmer, in percent of the whole range, and at least one level. 5 if left out.
+        #[cfg_attr(feature = "clap", arg(long))]
+        step: Option<u8>,
+    },
+    /// Turn the keyboard's backlight off, or back on as bright as it was.
+    ToggleKeyboardBacklight {},
     /// Turn the default sound output up, up to 100%, and unmute it.
     VolumeUp {
         /// How much louder, in percent. 5 if left out.

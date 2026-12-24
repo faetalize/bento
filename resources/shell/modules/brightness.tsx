@@ -1,8 +1,9 @@
-// The displays' brightness, set by ddcutil or the backlight through the data program.
+// The displays' brightness, set by ddcutil or the backlight through the data program, and the
+// on-screen indicator of it changed by a key.
 
-import { command, data } from "bento";
-import { For } from "solid-js";
-import { Slider } from "bento:modules/ui";
+import { command, data, onData } from "bento";
+import { createSignal, For } from "solid-js";
+import { INDICATOR_SLIDER, Indicator, IndicatorLevel, Slider, indicate } from "bento:modules/ui";
 
 export interface Display {
   id: string;
@@ -19,14 +20,43 @@ export const displayOf = (output: string) =>
 export const setBrightness = (id: string, value: number) => command("brightness", { id, value });
 
 /** A display's brightness, as a slider. */
-export function BrightnessSlider(props: { display: Display; width?: number }) {
+export function BrightnessSlider(props: {
+  display: Display;
+  width?: number;
+  onChange?: () => void;
+}) {
   return (
     <Slider
       width={props.width}
       icon="display-brightness-symbolic"
       value={props.display.value}
-      onChange={(value) => setBrightness(props.display.id, value)}
+      onChange={(value) => {
+        setBrightness(props.display.id, value);
+        props.onChange?.();
+      }}
     />
+  );
+}
+
+/** How bright a display is, for a moment after a key changes it. */
+export function BrightnessIndicator() {
+  // The display a key changed last.
+  const [changed, setChanged] = createSignal<Display>({ id: "", label: "", value: 0 });
+  onData("brightness-stepped", (display) => {
+    setChanged(display);
+    indicate("brightness");
+  });
+  const display = () => displays().find((one) => one.id === changed().id) ?? changed();
+  return (
+    <Indicator name="brightness">
+      <IndicatorLevel value={display().value}>
+        <BrightnessSlider
+          display={display()}
+          width={INDICATOR_SLIDER}
+          onChange={() => indicate("brightness")}
+        />
+      </IndicatorLevel>
+    </Indicator>
   );
 }
 

@@ -4,8 +4,8 @@
 //!
 //! bento keeps it running whatever shell runs. With bento's own shell it does all the shell shows.
 //! Without it, it's started with `--no-shell` and does only what bento's actions need, the
-//! brightness, the sound and what plays, so it takes nothing from another shell, like the
-//! notifications or the tray.
+//! brightness, the keyboard's backlight, the sound and what plays, so it takes nothing from
+//! another shell, like the notifications or the tray.
 
 use std::io::{Read as _, Write as _};
 use std::process::{Child, ChildStdin};
@@ -109,6 +109,16 @@ impl Niri {
             "serial": name.as_ref().and_then(|n| n.serial.as_ref()),
             "by": by,
         }));
+    }
+
+    /// Changes how bright the keyboard's backlight is by `by`, from -1 to 1.
+    pub fn step_keyboard_backlight(&mut self, by: f64) {
+        self.data_command(&serde_json::json!({ "cmd": "keyboard-backlight-step", "by": by }));
+    }
+
+    /// Turns the keyboard's backlight off, or back on.
+    pub fn toggle_keyboard_backlight(&mut self) {
+        self.data_command(&serde_json::json!({ "cmd": "keyboard-backlight-toggle" }));
     }
 
     /// Changes the volume of the default device of `kind`, `"output"` or `"input"`, by `by`.
@@ -277,8 +287,9 @@ impl Niri {
     }
 
     /// A line the data program said: what bento's actions changed goes to the IPC's subscribers,
-    /// and the rest to bento's own shell. Those are events rather than state, which the shell
-    /// keeps and hands a shell loaded again.
+    /// and the rest to bento's own shell, with the brightness and the keyboard's backlight that
+    /// changed, which its indicators show. Those are events rather than state, which the shell
+    /// keeps and hands a shell loaded again. The shell tells a changed volume from the devices.
     fn data_line(&mut self, line: &str) {
         let Ok(data) = serde_json::from_str::<serde_json::Value>(line) else {
             return;
@@ -287,6 +298,9 @@ impl Niri {
             Some("brightness-stepped") => Some(Event::BrightnessChanged {
                 display: data["id"].as_str().unwrap_or_default().to_owned(),
                 label: data["label"].as_str().unwrap_or_default().to_owned(),
+                value: data["value"].as_f64().unwrap_or_default(),
+            }),
+            Some("keyboard-backlight-stepped") => Some(Event::KeyboardBacklightChanged {
                 value: data["value"].as_f64().unwrap_or_default(),
             }),
             Some("volume-stepped") => Some(Event::VolumeChanged {
@@ -298,8 +312,12 @@ impl Niri {
             _ => None,
         };
         if let Some(event) = event {
+            let shown = !matches!(event, Event::VolumeChanged { .. });
             if let Some(server) = &mut self.ipc_server {
                 server.send_event(event);
+            }
+            if let Some(scene) = self.scene.as_mut().filter(|_| shown) {
+                scene.data_event(&data);
             }
             return;
         }

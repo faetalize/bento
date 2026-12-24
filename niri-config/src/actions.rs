@@ -61,6 +61,25 @@ pub fn native_actions() -> Vec<Declaration> {
             vec![step("How much dimmer, in percent of the whole range.")],
         ),
         action(
+            "keyboard-backlight-up",
+            "Make the keyboard's backlight brighter.",
+            vec![step(
+                "How much brighter, in percent of the whole range, and at least one level.",
+            )],
+        ),
+        action(
+            "keyboard-backlight-down",
+            "Make the keyboard's backlight dimmer.",
+            vec![step(
+                "How much dimmer, in percent of the whole range, and at least one level.",
+            )],
+        ),
+        action(
+            "toggle-keyboard-backlight",
+            "Turn the keyboard's backlight off, or back on as bright as it was.",
+            vec![],
+        ),
+        action(
             "volume-up",
             "Turn the sound output up, up to 100%, and unmute it.",
             vec![step("How much louder, in percent.")],

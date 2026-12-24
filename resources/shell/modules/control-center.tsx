@@ -2,9 +2,9 @@
 //
 // - along the top, the battery, and buttons for a screenshot, a screen recording, the settings
 //   and the power menu;
-// - the volume, and the brightness of the output's own display;
+// - the volume, the brightness of the output's own display, and the keyboard's backlight;
 // - tiles, two to a row, that switch Wi-Fi, Bluetooth, Do Not Disturb, the dark style, the power
-//   mode and the microphone, each only when there's something behind it;
+//   mode, the microphone and the touchpad, each only when there's something behind it;
 // - what's playing;
 // - the notifications.
 //
@@ -12,8 +12,8 @@
 // island holds the status icons and opens into it, and into the clipboard's history.
 
 import {
-  action, after, command, config, data, focusedOutput, nearestOutput, onAction, useModule,
-  useOutput, type JSX, type Meta,
+  action, after, command, config, data, focusedOutput, nearestOutput, onAction, touchpad,
+  useModule, useOutput, type JSX, type Meta,
 } from "bento";
 import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
 import {
@@ -30,6 +30,8 @@ import { WifiPage, networkIcon, setWifi, wifiState } from "bento:modules/network
 import { BluetoothPage, bluetoothState, setBluetooth } from "bento:modules/bluetooth";
 import { PowerPage, ProfilePage, battery, profileState } from "bento:modules/power";
 import { BrightnessSlider, DisplaysPage, displayOf } from "bento:modules/brightness";
+import { KeyboardBacklightSlider, keyboardBacklight } from "bento:modules/keyboard";
+import { switchTouchpad, touchpadState } from "bento:modules/touchpad";
 import { MediaCard } from "bento:modules/media";
 
 const WIDTH = 360;
@@ -167,13 +169,15 @@ export function NotificationCenter(props: { onUsed?: () => void }) {
 }
 
 /** Quick settings for output `output`: along the top, the battery, and buttons for a
- * screenshot, a screen recording, the settings and the power menu; the volume and the output's
- * brightness; the tiles; and what's playing, then what it holds. What has more to it opens a
+ * screenshot, a screen recording, the settings and the power menu; the volume, the output's
+ * brightness and the keyboard's backlight; the tiles; and what's playing, then what it holds. What has more to it opens a
  * page in its place. `onClose` closes what it's in. */
 export function QuickSettings(props: { output: string; onClose: () => void; children?: JSX.Element }) {
   const [page, setPage] = createSignal<Page | null>(null);
   // A monitor's own buttons change its brightness too.
   command("brightness-refresh", {});
+  // Something else can have changed the keyboard's backlight, or a keyboard been plugged in.
+  command("keyboard-backlight-refresh", {});
 
   const TILES: TileSpec[] = [
     {
@@ -225,6 +229,15 @@ export function QuickSettings(props: { output: string; onClose: () => void; chil
         };
       },
     },
+    {
+      icon: "input-touchpad-symbolic", title: "Touchpad",
+      onClick: () => {
+        // The settings app opens in front, for one that's off there.
+        if (touchpad()?.offInConfig) props.onClose();
+        switchTouchpad();
+      },
+      state: touchpadState,
+    },
   ];
   // The tiles there's something behind, two to a row.
   const rows = () => {
@@ -268,6 +281,9 @@ export function QuickSettings(props: { output: string; onClose: () => void; chil
             <BrightnessSlider display={display()!} width={SLIDER} />
             <More onClick={() => setPage("displays")} />
           </box>
+        </Show>
+        <Show when={keyboardBacklight()}>
+          <KeyboardBacklightSlider width={SLIDER} />
         </Show>
       </box>
       <box style={{ flexDirection: "column", gap: GAP }}>

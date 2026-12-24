@@ -1036,6 +1036,9 @@ fn describe_event(event: &Event) -> String {
         Event::BrightnessChanged { label, value, .. } => {
             format!("Brightness of {label}: {:.0}%", value * 100.)
         }
+        Event::KeyboardBacklightChanged { value } => {
+            format!("Keyboard backlight: {:.0}%", value * 100.)
+        }
         Event::VolumeChanged {
             device,
             volume,
