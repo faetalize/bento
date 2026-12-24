@@ -43,7 +43,9 @@ test("load checks the module and describes the engine", () => {
                             { name: "on", type: "monitor", default: "DP-1" },
                         ],
                         bind: ["Mod+G", { key: "Mod+Shift+G", args: [2, "DP-2"] }],
+                        important: true,
                     },
+                    stay: {},
                 },
                 settings: {
                     widths: { type: "size", list: true, default: [{ proportion: 0.5 }] },
@@ -70,6 +72,14 @@ test("load checks the module and describes the engine", () => {
         { key: "Mod+G", args: [] },
         { key: "Mod+Shift+G", args: [2, "DP-2"] },
     ]);
+    // An action that doesn't say isn't important.
+    assert.deepEqual(
+        meta.actions.map((a) => [a.name, a.important]),
+        [
+            ["go", true],
+            ["stay", false],
+        ],
+    );
     assert.deepEqual(
         meta.settings.map((o) => [o.name, o.type, o.list]),
         [
@@ -102,6 +112,7 @@ test("load refuses engines that don't fit", () => {
     // A default bind is a key, or a key with the arguments it runs the action with.
     assert.throws(load({ api: 2, name: "x", actions: { a: { bind: 3 } } }), /must be a key/);
     assert.throws(load({ api: 2, name: "x", actions: { a: { bind: [{ key: "Mod+A", args: [{}] }] } } }), /args of bind 1/);
+    assert.throws(load({ api: 2, name: "x", actions: { a: { important: "yes" } } }), /`important` of action a/);
 });
 
 // Events and objects.

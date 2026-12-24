@@ -47,6 +47,7 @@ export const meta = {
     "toggle-start-menu": {
       description: "Show or hide the start menu on the current monitor.",
       bind: "Mod",
+      important: true,
     },
   },
 } satisfies Meta;

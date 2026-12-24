@@ -281,6 +281,7 @@ pub struct CaptureCommand(#[knuffel(argument)] pub Option<String>);
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HotkeyOverlay {
     pub skip_at_startup: bool,
+    /// Read so that configs with it still load: the overlay only ever lists what's bound.
     pub hide_not_bound: bool,
 }
 

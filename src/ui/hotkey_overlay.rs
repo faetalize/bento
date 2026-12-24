@@ -5,8 +5,10 @@ use std::fmt::Write as _;
 use std::iter::zip;
 use std::rc::Rc;
 
+use niri_config::actions::native_name;
 use niri_config::bind_set::{declarer, Declarer};
-use niri_config::{Action, Bind, Config, Key, ModKey, Modifiers, Trigger};
+use niri_config::{Action, Bind, Key, ModKey, Modifiers, Trigger};
+use niri_ipc::LayoutEngineAction;
 use pangocairo::cairo::{self, ImageSurface};
 use pangocairo::pango::{AttrColor, AttrInt, AttrList, AttrString, FontDescription, Weight};
 use smithay::backend::renderer::element::Kind;
@@ -28,17 +30,15 @@ const BORDER: i32 = 4;
 const LINE_INTERVAL: i32 = 2;
 const TITLE: &str = "Important Hotkeys";
 
-/// The descriptions the engine and the shell declare for their actions, by who declares each and
-/// its name.
-pub type ActionDescriptions = HashMap<(Declarer, String), String>;
+/// The actions bento, the engine and the shell declare, in the order they're declared.
+pub type DeclaredActions = Vec<(Declarer, LayoutEngineAction)>;
 
 pub struct HotkeyOverlay {
     is_open: bool,
-    config: Rc<RefCell<Config>>,
     /// The binds in use, the user's and every declarer's defaults, as it was last shown with.
     binds: Vec<Bind>,
-    /// What the engine's and the shell's actions in `binds` are called.
-    descriptions: Rc<ActionDescriptions>,
+    /// What the actions in `binds` are declared as: their descriptions, and which are important.
+    declared: Rc<DeclaredActions>,
     mod_key: ModKey,
     buffers: RefCell<HashMap<WeakOutput, RenderedOverlay>>,
 }
@@ -48,23 +48,21 @@ pub struct RenderedOverlay {
 }
 
 impl HotkeyOverlay {
-    pub fn new(config: Rc<RefCell<Config>>, mod_key: ModKey) -> Self {
+    pub fn new(mod_key: ModKey) -> Self {
         Self {
             is_open: false,
-            config,
             binds: Vec::new(),
-            descriptions: Rc::default(),
+            declared: Rc::default(),
             mod_key,
             buffers: RefCell::new(HashMap::new()),
         }
     }
 
-    /// Shows it, for `binds`, the binds in use, with `descriptions` of the engine's and the
-    /// shell's actions.
-    pub fn show(&mut self, binds: Vec<Bind>, descriptions: Rc<ActionDescriptions>) -> bool {
-        if self.binds != binds || self.descriptions != descriptions {
+    /// Shows it, for `binds`, the binds in use, with the actions `declared`.
+    pub fn show(&mut self, binds: Vec<Bind>, declared: Rc<DeclaredActions>) -> bool {
+        if self.binds != binds || self.declared != declared {
             self.binds = binds;
-            self.descriptions = descriptions;
+            self.declared = declared;
             self.buffers.borrow_mut().clear();
         }
         if !self.is_open {
@@ -77,12 +75,12 @@ impl HotkeyOverlay {
 
     /// Shows `binds`, the binds in use now, if it's open and they changed, as when it opened at
     /// startup before the engine and the shell declared theirs. Returns whether it changed.
-    pub fn update(&mut self, binds: Vec<Bind>, descriptions: Rc<ActionDescriptions>) -> bool {
-        if !self.is_open || (self.binds == binds && self.descriptions == descriptions) {
+    pub fn update(&mut self, binds: Vec<Bind>, declared: Rc<DeclaredActions>) -> bool {
+        if !self.is_open || (self.binds == binds && self.declared == declared) {
             return false;
         }
         self.binds = binds;
-        self.descriptions = descriptions;
+        self.declared = declared;
         self.buffers.borrow_mut().clear();
         true
     }
@@ -137,15 +135,8 @@ impl HotkeyOverlay {
 
         let rendered = buffers.entry(weak).or_insert_with(|| {
             let renderer = renderer.as_gles_renderer();
-            render(
-                renderer,
-                &self.config.borrow(),
-                &self.binds,
-                &self.descriptions,
-                self.mod_key,
-                scale,
-            )
-            .unwrap_or_else(|_| RenderedOverlay { buffer: None })
+            render(renderer, &self.binds, &self.declared, self.mod_key, scale)
+                .unwrap_or_else(|_| RenderedOverlay { buffer: None })
         });
         let buffer = rendered.buffer.as_ref()?;
 
@@ -168,19 +159,17 @@ impl HotkeyOverlay {
     }
 
     pub fn a11y_text(&self) -> String {
-        let config = self.config.borrow();
-        let actions = collect_actions(&config, &self.binds);
+        let actions = collect_actions(&self.binds, &self.declared);
 
         let mut buf = String::new();
         writeln!(&mut buf, "{TITLE}").unwrap();
 
         for action in actions {
-            let Some((key, action)) = format_bind(&self.binds, action, &self.descriptions) else {
+            let Some((key, action)) = format_bind(&self.binds, action, &self.declared) else {
                 continue;
             };
 
-            let key = key.map(|key| key_name(true, self.mod_key, &key));
-            let key = key.as_deref().unwrap_or("not bound");
+            let key = key_name(true, self.mod_key, &key);
 
             let action = match pango::parse_markup(&action, '\0') {
                 Ok((_attrs, text, _accel)) => text,
@@ -204,11 +193,12 @@ fn bind_triggers(bind: &Bind, action: &Action) -> bool {
     bind.press_action() == Some(action) || bind.release_action() == Some(action)
 }
 
+/// The key and the title an action shows with, if it's bound and its binds don't hide it.
 fn format_bind(
     binds: &[Bind],
     action: &Action,
-    descriptions: &ActionDescriptions,
-) -> Option<(Option<Key>, String)> {
+    declared: &DeclaredActions,
+) -> Option<(Key, String)> {
     let mut bind_with_non_null = None;
     let mut bind_with_custom_title = None;
     let mut found_null_title = false;
@@ -235,78 +225,28 @@ fn format_bind(
         return None;
     }
 
-    let mut title = None;
-    let key = if let Some(bind) = bind_with_custom_title.or(bind_with_non_null) {
-        if let Some(Some(custom)) = &bind.hotkey_overlay_title {
-            title = Some(custom.clone());
-        }
-
-        Some(bind.key)
-    } else {
-        None
+    let bind = bind_with_custom_title.or(bind_with_non_null)?;
+    let title = match &bind.hotkey_overlay_title {
+        Some(Some(custom)) => custom.clone(),
+        _ => action_name(action, declared),
     };
-    let title = title.unwrap_or_else(|| action_name(action, descriptions));
 
-    Some((key, title))
+    Some((bind.key, title))
 }
 
-fn collect_actions<'a>(config: &Config, binds: &'a [Bind]) -> Vec<&'a Action> {
-    // Collect actions that we want to show.
-    let mut actions = vec![&Action::ShowHotkeyOverlay];
+/// The actions to show, all of them bound: the ones their declarers say are important, then the
+/// ones with a title of their own, then the programs.
+fn collect_actions<'a>(binds: &'a [Bind], declared: &DeclaredActions) -> Vec<&'a Action> {
+    let mut actions: Vec<&Action> = Vec::new();
 
-    // Prefer Quit(false) if found, otherwise try Quit(true), and if there's neither, fall back to
-    // Quit(false).
-    if binds
-        .iter()
-        .any(|bind| bind_triggers(bind, &Action::Quit(false)))
-    {
-        actions.push(&Action::Quit(false));
-    } else if binds
-        .iter()
-        .any(|bind| bind_triggers(bind, &Action::Quit(true)))
-    {
-        actions.push(&Action::Quit(true));
-    } else {
-        actions.push(&Action::Quit(false));
-    }
-
-    actions.extend(&[
-        &Action::CloseWindow,
-        &Action::FocusWorkspaceDown,
-        &Action::FocusWorkspaceUp,
-    ]);
-
-    // The binds' own `focus` property, if there's a bind.
-    let bound = |f: fn(&Action) -> bool| binds.iter().flat_map(bind_actions).find(|a| f(a));
-    actions.push(
-        bound(|a| matches!(a, Action::MoveWindowToWorkspaceDown(_)))
-            .unwrap_or(&Action::MoveWindowToWorkspaceDown(true)),
-    );
-    actions.push(
-        bound(|a| matches!(a, Action::MoveWindowToWorkspaceUp(_)))
-            .unwrap_or(&Action::MoveWindowToWorkspaceUp(true)),
-    );
-
-    actions.extend(&[
-        &Action::ToggleWindowFloating,
-        &Action::SwitchFocusBetweenFloatingAndTiling,
-        &Action::ToggleOverview,
-    ]);
-
-    // Screenshot is not as important, can omit if not bound.
-    if let Some(action) = binds
-        .iter()
-        .flat_map(bind_actions)
-        .find(|action| matches!(action, Action::Screenshot(_, _)))
-    {
-        actions.push(action);
-    }
-    if let Some(action) = binds
-        .iter()
-        .flat_map(bind_actions)
-        .find(|action| matches!(action, Action::ToggleScreenRecording))
-    {
-        actions.push(action);
+    // One for each name: an action bound with several arguments, like one for each workspace,
+    // shows its first bind.
+    for (by, important) in declared.iter().filter(|(_, action)| action.important) {
+        let bound = binds
+            .iter()
+            .flat_map(bind_actions)
+            .find(|action| declarer(action) == *by && declared_name(action) == important.name);
+        actions.extend(bound);
     }
 
     // Add actions with a custom hotkey-overlay-title.
@@ -343,65 +283,54 @@ fn collect_actions<'a>(config: &Config, binds: &'a [Bind]) -> Vec<&'a Action> {
         }
     }
 
-    // The engine's and the shell's actions, one for each name: an action bound with several
-    // arguments, like one for each workspace, shows its first bind.
-    let mut named: Vec<(Declarer, &str)> = Vec::new();
-    for bind in binds {
-        if !bind.key.trigger.is_keyboard() {
-            continue;
-        }
-        let Some(action) = bind_actions(bind).next() else {
-            continue;
-        };
-        let name = match action {
-            Action::LayoutAction(name, _, _) | Action::ShellAction(name, _) => name.as_str(),
-            _ => continue,
-        };
-        let name = (declarer(action), name);
-        if !named.contains(&name) && !actions.contains(&action) {
-            named.push(name);
-            actions.push(action);
-        }
-    }
-
-    if config.hotkey_overlay.hide_not_bound {
-        // Only keep actions that have been bound
-        actions.retain(|&action| binds.iter().any(|bind| bind_triggers(bind, action)))
-    }
-
     actions
 }
 
 fn render(
     renderer: &mut GlesRenderer,
-    config: &Config,
     binds: &[Bind],
-    descriptions: &ActionDescriptions,
+    declared: &DeclaredActions,
     mod_key: ModKey,
     scale: f64,
 ) -> anyhow::Result<RenderedOverlay> {
     let _span = tracy_client::span!("hotkey_overlay::render");
 
     // let margin = MARGIN * scale;
-    let padding: i32 = to_physical_precise_round(scale, PADDING);
-    let line_interval: i32 = to_physical_precise_round(scale, LINE_INTERVAL);
-
     // FIXME: if it doesn't fit, try splitting in two columns or something.
     // let mut target_size = output_size;
     // target_size.w -= margin * 2;
     // target_size.h -= margin * 2;
     // anyhow::ensure!(target_size.w > 0 && target_size.h > 0);
 
-    let strings = collect_actions(config, binds)
+    let strings = collect_actions(binds, declared)
         .into_iter()
-        .filter_map(|action| format_bind(binds, action, descriptions))
-        .map(|(key, action)| {
-            let key = key.map(|key| key_name(false, mod_key, &key));
-            let key = key.as_deref().unwrap_or("(not bound)");
-            let key = format!(" {key} ");
-            (key, action)
-        })
+        .filter_map(|action| format_bind(binds, action, declared))
+        .map(|(key, action)| (format!(" {} ", key_name(false, mod_key, &key)), action))
         .collect::<Vec<_>>();
+
+    let surface = draw(&strings, scale)?;
+    let (width, height) = (surface.width(), surface.height());
+    let data = surface.take_data().unwrap();
+    let buffer = TextureBuffer::from_memory(
+        renderer,
+        &data,
+        Fourcc::Argb8888,
+        (width, height),
+        false,
+        scale,
+        Transform::Normal,
+        Vec::new(),
+    )?;
+
+    Ok(RenderedOverlay {
+        buffer: Some(buffer),
+    })
+}
+
+/// Draws the overlay with a row for each of `strings`, its key and what it does.
+fn draw(strings: &[(String, String)], scale: f64) -> anyhow::Result<ImageSurface> {
+    let padding: i32 = to_physical_precise_round(scale, PADDING);
+    let line_interval: i32 = to_physical_precise_round(scale, LINE_INTERVAL);
 
     let mut font = FontDescription::from_string(FONT);
     font.set_absolute_size(to_physical_precise_round(scale, font.size()));
@@ -440,14 +369,15 @@ fn render(
         })
         .collect::<Vec<_>>();
 
-    let key_width = key_sizes.iter().map(|(w, _)| w).max().unwrap();
-    let action_width = action_sizes.iter().map(|(w, _)| w).max().unwrap();
-    let mut width = key_width + padding + action_width;
+    // With nothing important bound there are no rows, only the title.
+    let key_width = key_sizes.iter().map(|(w, _)| *w).max().unwrap_or(0);
+    let action_width = action_sizes.iter().map(|(w, _)| *w).max().unwrap_or(0);
+    let mut width = max(key_width + padding + action_width, title_size.0);
 
     let mut height = zip(&key_sizes, &action_sizes)
         .map(|((_, key_h), (_, act_h))| max(key_h, act_h))
         .sum::<i32>()
-        + (key_sizes.len() - 1) as i32 * line_interval
+        + key_sizes.len().saturating_sub(1) as i32 * line_interval
         + title_size.1
         + padding;
 
@@ -473,7 +403,7 @@ fn render(
 
     cr.move_to(padding.into(), (padding + title_size.1 + padding).into());
 
-    for ((key, action), ((_, key_h), (_, act_h))) in zip(&strings, zip(&key_sizes, &action_sizes)) {
+    for ((key, action), ((_, key_h), (_, act_h))) in zip(strings, zip(&key_sizes, &action_sizes)) {
         layout.set_attributes(Some(&attrs));
         layout.set_text(key);
         pangocairo::functions::show_layout(&cr, &layout);
@@ -509,45 +439,19 @@ fn render(
     cr.stroke()?;
     drop(cr);
 
-    let data = surface.take_data().unwrap();
-    let buffer = TextureBuffer::from_memory(
-        renderer,
-        &data,
-        Fourcc::Argb8888,
-        (width, height),
-        false,
-        scale,
-        Transform::Normal,
-        Vec::new(),
-    )?;
-
-    Ok(RenderedOverlay {
-        buffer: Some(buffer),
-    })
+    Ok(surface)
 }
 
-fn action_name(action: &Action, descriptions: &ActionDescriptions) -> String {
+/// The name `action` is declared by, by whoever declares it.
+fn declared_name(action: &Action) -> String {
     match action {
-        // What its declarer says it does, or else its name.
-        Action::LayoutAction(name, _, _) | Action::ShellAction(name, _) => {
-            let description = descriptions.get(&(declarer(action), name.clone()));
-            let description = description.map(|d| d.trim_end_matches('.'));
-            pango::glib::markup_escape_text(description.unwrap_or(name)).into()
-        }
-        Action::Quit(_) => String::from("Exit niri"),
-        Action::ShowHotkeyOverlay => String::from("Show Important Hotkeys"),
-        Action::CloseWindow => String::from("Close Focused Window"),
-        Action::FocusWorkspaceDown => String::from("Switch Workspace Down"),
-        Action::FocusWorkspaceUp => String::from("Switch Workspace Up"),
-        Action::MoveWindowToWorkspaceDown(_) => String::from("Move Window to Workspace Down"),
-        Action::MoveWindowToWorkspaceUp(_) => String::from("Move Window to Workspace Up"),
-        Action::ToggleWindowFloating => String::from("Move Window Between Floating and Tiling"),
-        Action::SwitchFocusBetweenFloatingAndTiling => {
-            String::from("Switch Focus Between Floating and Tiling")
-        }
-        Action::ToggleOverview => String::from("Open the Overview"),
-        Action::Screenshot(_, _) => String::from("Take a Screenshot"),
-        Action::ToggleScreenRecording => String::from("Record the Screen"),
+        Action::LayoutAction(name, _, _) | Action::ShellAction(name, _) => name.clone(),
+        action => native_name(action),
+    }
+}
+
+fn action_name(action: &Action, declared: &DeclaredActions) -> String {
+    match action {
         Action::Spawn(args) => format!(
             "Spawn <span face='monospace' bgcolor='#000000'>{}</span>",
             args.first().unwrap_or(&String::new())
@@ -557,8 +461,23 @@ fn action_name(action: &Action, descriptions: &ActionDescriptions) -> String {
             // Fairly crude but should get the job done in most cases.
             command.split_ascii_whitespace().next().unwrap_or("")
         ),
-        _ => String::from("FIXME: Unknown"),
+        // What its declarer says it does, or else its name.
+        action => {
+            let name = declared_name(action);
+            let description = declared
+                .iter()
+                .find(|(by, declared)| *by == declarer(action) && declared.name == name)
+                .and_then(|(_, declared)| declared.description.as_deref());
+            pango::glib::markup_escape_text(description.map_or(&name, first_sentence)).into()
+        }
     }
+}
+
+/// The first sentence of an action's description, without its full stop: the sentences after it
+/// go into detail, which is too long for a row.
+fn first_sentence(description: &str) -> &str {
+    let first = description.split(". ").next().unwrap_or(description);
+    first.trim_end_matches('.')
 }
 
 /// The key as people read it, like `Super + Shift + T`.
@@ -687,17 +606,48 @@ fn prettify_keysym_name(screen_reader: bool, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use insta::assert_snapshot;
+    use niri_config::actions::native_actions;
+    use niri_config::bind_set::default_bind;
+    use niri_config::{Config, TilingOption};
 
     use super::*;
+
+    /// bento's own actions, as it declares them.
+    fn native() -> DeclaredActions {
+        let actions = native_actions().into_iter();
+        actions.map(|action| (Declarer::Bento, action)).collect()
+    }
+
+    fn declared(
+        by: Declarer,
+        name: &str,
+        description: Option<&str>,
+        important: bool,
+    ) -> (Declarer, LayoutEngineAction) {
+        let action = LayoutEngineAction {
+            name: String::from(name),
+            description: description.map(String::from),
+            args: Vec::new(),
+            binds: Vec::new(),
+            important,
+        };
+        (by, action)
+    }
+
+    /// The overlay's rows, as `key: title`.
+    fn rows(binds: &[Bind], declared: &DeclaredActions) -> Vec<String> {
+        collect_actions(binds, declared)
+            .into_iter()
+            .filter_map(|action| format_bind(binds, action, declared))
+            .map(|(key, title)| format!("{}: {title}", key_name(false, ModKey::Super, &key)))
+            .collect()
+    }
 
     #[track_caller]
     fn check(config: &str, action: Action) -> String {
         let config = Config::parse_mem(config).unwrap();
-        if let Some((key, title)) =
-            format_bind(&config.binds.0, &action, &ActionDescriptions::new())
-        {
-            let key = key.map(|key| key_name(false, ModKey::Super, &key));
-            let key = key.as_deref().unwrap_or("(not bound)");
+        if let Some((key, title)) = format_bind(&config.binds.0, &action, &native()) {
+            let key = key_name(false, ModKey::Super, &key);
             format!(" {key} : {title}")
         } else {
             String::from("None")
@@ -707,7 +657,7 @@ mod tests {
     #[test]
     fn test_format_bind() {
         // Not bound.
-        assert_snapshot!(check("", Action::Screenshot(true, None)), @" (not bound) : Take a Screenshot");
+        assert_snapshot!(check("", Action::Screenshot(true, None)), @"None");
 
         // Bare modifier binds.
         assert_snapshot!(
@@ -717,7 +667,7 @@ mod tests {
                 }"#,
                 Action::CloseWindow,
             ),
-            @" Alt : Close Focused Window"
+            @" Alt : Close the focused window"
         );
         assert_snapshot!(
             check(
@@ -727,7 +677,7 @@ mod tests {
                 }"#,
                 Action::CloseWindow,
             ),
-            @" Ctrl : Close Focused Window"
+            @" Ctrl : Close the focused window"
         );
         assert_snapshot!(
             check(
@@ -737,7 +687,7 @@ mod tests {
                 }"#,
                 Action::CloseWindow,
             ),
-            @" Mod5 : Close Focused Window"
+            @" Mod5 : Close the focused window"
         );
         assert_snapshot!(
             check(
@@ -746,7 +696,7 @@ mod tests {
                 }"#,
                 Action::CloseWindow,
             ),
-            @" Super : Close Focused Window"
+            @" Super : Close the focused window"
         );
 
         // Modifier + modifier binds: a held modifier key with another modifier key as the trigger.
@@ -757,7 +707,7 @@ mod tests {
                 }"#,
                 Action::CloseWindow,
             ),
-            @" Ctrl + Alt_L : Close Focused Window"
+            @" Ctrl + Alt_L : Close the focused window"
         );
         assert_snapshot!(
             check(
@@ -766,7 +716,7 @@ mod tests {
                 }"#,
                 Action::CloseWindow,
             ),
-            @" Alt + Ctrl : Close Focused Window"
+            @" Alt + Ctrl : Close the focused window"
         );
 
         // A Ctrl keysym names only one side of the keyboard, so it keeps its exact name instead of
@@ -778,7 +728,7 @@ mod tests {
                 }"#,
                 Action::CloseWindow,
             ),
-            @" Control_L : Close Focused Window"
+            @" Control_L : Close the focused window"
         );
         assert_snapshot!(
             check(
@@ -787,7 +737,7 @@ mod tests {
                 }"#,
                 Action::CloseWindow,
             ),
-            @" Super + Control_R : Close Focused Window"
+            @" Super + Control_R : Close the focused window"
         );
 
         // A release bind is shown too.
@@ -800,7 +750,7 @@ mod tests {
                 }"#,
                 Action::ToggleOverview,
             ),
-            @" Super : Open the Overview"
+            @" Super : Open or close the overview"
         );
 
         // Same for the release action of a bind with both actions.
@@ -814,7 +764,7 @@ mod tests {
                 }"#,
                 Action::ToggleOverview,
             ),
-            @" Super + Shift + Q : Open the Overview"
+            @" Super + Shift + Q : Open or close the overview"
         );
 
         // Bound with a default title.
@@ -825,7 +775,7 @@ mod tests {
                 }"#,
                 Action::Screenshot(true, None),
             ),
-            @" Super + P : Take a Screenshot"
+            @" Super + P : Take a screenshot with the screenshot tool set on System"
         );
 
         // Custom title.
@@ -848,7 +798,7 @@ mod tests {
                 }"#,
                 Action::Screenshot(true, None),
             ),
-            @" Super + P : Take a Screenshot"
+            @" Super + P : Take a screenshot with the screenshot tool set on System"
         );
 
         // Prefer bind with custom title.
@@ -907,7 +857,7 @@ mod tests {
                 }"#,
                 Action::Screenshot(true, None),
             ),
-            @" Super_L : Take a Screenshot"
+            @" Super_L : Take a screenshot with the screenshot tool set on System"
         );
         assert_snapshot!(
             check(
@@ -916,7 +866,7 @@ mod tests {
                 }"#,
                 Action::Screenshot(true, None),
             ),
-            @" Super : Take a Screenshot"
+            @" Super : Take a screenshot with the screenshot tool set on System"
         );
         assert_snapshot!(
             check(
@@ -925,68 +875,75 @@ mod tests {
                 }"#,
                 Action::Screenshot(true, None),
             ),
-            @" Super : Take a Screenshot"
+            @" Super : Take a screenshot with the screenshot tool set on System"
         );
     }
 
     #[test]
-    fn the_engines_and_the_shells_actions_show_once_by_their_descriptions() {
-        use niri_config::bind_set::default_bind;
-        use niri_config::TilingOption;
-
-        let config = Config::default();
+    fn the_important_actions_that_are_bound_show_once_by_their_descriptions() {
         let engine = |name: &str, args: Vec<TilingOption>| {
             Action::LayoutAction(String::from(name), args, None)
         };
-        let launcher = Action::ShellAction(String::from("toggle-launcher"), Vec::new());
-        let binds = vec![
-            default_bind("Mod+D".parse().unwrap(), launcher),
-            default_bind(
-                "Mod+1".parse().unwrap(),
-                engine("focus-workspace", vec![TilingOption::Number(1.)]),
-            ),
-            default_bind(
-                "Mod+2".parse().unwrap(),
-                engine("focus-workspace", vec![TilingOption::Number(2.)]),
-            ),
-            default_bind("Mod+G".parse().unwrap(), engine("group", Vec::new())),
+        let shell = |name: &str| Action::ShellAction(String::from(name), Vec::new());
+        let bind = |key: &str, action| default_bind(key.parse().unwrap(), action);
+        let mut titled = bind("Mod+S", engine("swap", Vec::new()));
+        titled.hotkey_overlay_title = Some(Some(String::from("Swap Two Windows")));
+        let binds = [
+            bind("Mod+D", shell("toggle-launcher")),
+            bind("Mod+N", shell("toggle-notes")),
+            bind("Mod+1", engine("focus", vec![TilingOption::Number(1.)])),
+            bind("Mod+2", engine("focus", vec![TilingOption::Number(2.)])),
+            bind("Mod+G", engine("group", Vec::new())),
+            titled,
+            bind("Mod+Q", Action::CloseWindow),
+            bind("Mod+M", Action::MaximizeWindowToEdges),
         ];
-        let mut descriptions = ActionDescriptions::new();
-        descriptions.insert(
-            (Declarer::Shell, String::from("toggle-launcher")),
-            String::from("Show or hide the launcher <here>."),
-        );
-        descriptions.insert(
-            (Declarer::Engine, String::from("focus-workspace")),
-            String::from("Focus a workspace."),
-        );
-        let binds = &binds;
-        let rows: Vec<String> = collect_actions(&config, binds)
-            .into_iter()
-            .filter(|a| matches!(a, Action::LayoutAction(..) | Action::ShellAction(..)))
-            .filter_map(|action| format_bind(binds, action, &descriptions))
-            .map(|(key, title)| {
-                format!("{}: {title}", key_name(false, ModKey::Super, &key.unwrap()))
-            })
-            .collect();
+        let mut actions = native();
+        actions.extend([
+            declared(
+                Declarer::Engine,
+                "focus",
+                Some("Focus a window. The ones off screen come into view."),
+                true,
+            ),
+            declared(Declarer::Engine, "group", Some("Group windows."), false),
+            declared(Declarer::Engine, "swap", None, false),
+            // Nothing binds it.
+            declared(Declarer::Engine, "center", None, true),
+            // The engine's, which isn't the shell's of that name.
+            declared(Declarer::Engine, "toggle-notes", None, true),
+            declared(
+                Declarer::Shell,
+                "toggle-launcher",
+                Some("Show or hide the launcher <here>."),
+                true,
+            ),
+        ]);
         assert_eq!(
-            rows,
+            rows(&binds, &actions),
             [
+                "Super + Q: Close the focused window",
+                "Super + 1: Focus a window",
                 "Super + D: Show or hide the launcher &lt;here&gt;",
-                "Super + 1: Focus a workspace",
-                "Super + G: group",
+                "Super + S: Swap Two Windows",
             ]
         );
     }
 
     #[test]
+    fn nothing_important_bound_draws_the_title_alone() {
+        assert!(collect_actions(&[], &native()).is_empty());
+        let surface = draw(&[], 1.).unwrap();
+        assert!(surface.width() > 0 && surface.height() > 0);
+    }
+
+    #[test]
     fn test_collect_actions() {
-        // Release binds count as bound, both for the actions that are always listed and for the
-        // ones that are only listed when bound.
+        // Release binds count as bound.
         let config = Config::parse_mem(
             r#"binds {
                 Alt {
-                    release { screenshot; }
+                    release { toggle-overview; }
                 }
                 Mod {
                     release { spawn "foot"; }
@@ -995,22 +952,14 @@ mod tests {
         )
         .unwrap();
 
-        let actions = collect_actions(&config, &config.binds.0);
-        assert!(actions.contains(&&Action::Screenshot(true, None)));
-        assert!(actions.contains(&&Action::Spawn(vec![String::from("foot")])));
-
-        // Release binds keep actions in the list with hide-not-bound.
-        let config = Config::parse_mem(
-            r#"binds {
-                Mod {
-                    release { toggle-overview; }
-                }
-            }
-            hotkey-overlay { hide-not-bound; }"#,
-        )
-        .unwrap();
-
-        assert!(collect_actions(&config, &config.binds.0).contains(&&Action::ToggleOverview));
+        let actions = collect_actions(&config.binds.0, &native());
+        assert_eq!(
+            actions,
+            [
+                &Action::ToggleOverview,
+                &Action::Spawn(vec![String::from("foot")]),
+            ]
+        );
 
         // A release bind with a custom title adds its action to the list.
         let config = Config::parse_mem(
@@ -1022,7 +971,8 @@ mod tests {
         )
         .unwrap();
 
-        assert!(collect_actions(&config, &config.binds.0).contains(&&Action::FocusMonitorLeft));
+        let actions = collect_actions(&config.binds.0, &native());
+        assert_eq!(actions, [&Action::FocusMonitorLeft]);
 
         // Various filtering behavior.
         let config = Config::parse_mem(
@@ -1040,7 +990,7 @@ mod tests {
         .unwrap();
 
         let mut snapshot = String::new();
-        for action in collect_actions(&config, &config.binds.0) {
+        for action in collect_actions(&config.binds.0, &native()) {
             if let Action::Spawn(args) = action {
                 snapshot.push_str(&args[0]);
                 snapshot.push('\n');

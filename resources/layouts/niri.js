@@ -53,10 +53,12 @@ export const meta = {
         "focus-column-left": {
             description: "Focus the column to the left.",
             bind: ["Mod+Left", "Mod+H", "Mod+WheelScrollLeft", "Mod+Shift+WheelScrollUp"],
+            important: true,
         },
         "focus-column-right": {
             description: "Focus the column to the right.",
             bind: ["Mod+Right", "Mod+L", "Mod+WheelScrollRight", "Mod+Shift+WheelScrollDown"],
+            important: true,
         },
         "focus-column-first": { description: "Focus the first column.", bind: "Mod+Home" },
         "focus-column-last": { description: "Focus the last column.", bind: "Mod+End" },
@@ -80,10 +82,12 @@ export const meta = {
         "focus-window-down": {
             description: "Focus the window below in the column.",
             bind: ["Mod+Down", "Mod+J"],
+            important: true,
         },
         "focus-window-up": {
             description: "Focus the window above in the column.",
             bind: ["Mod+Up", "Mod+K"],
+            important: true,
         },
         "focus-window-or-monitor-down": {
             description: "Focus the window below, or the monitor below from the bottom window.",
@@ -125,6 +129,7 @@ export const meta = {
                 "Mod+Ctrl+WheelScrollLeft",
                 "Mod+Ctrl+Shift+WheelScrollUp",
             ],
+            important: true,
         },
         "move-column-right": {
             description: "Move the focused column to the right.",
@@ -134,6 +139,7 @@ export const meta = {
                 "Mod+Ctrl+WheelScrollRight",
                 "Mod+Ctrl+Shift+WheelScrollDown",
             ],
+            important: true,
         },
         "move-column-left-or-to-monitor-left": {
             description: "Move the focused column to the left, or to the monitor to the left from the first place.",
@@ -218,10 +224,12 @@ export const meta = {
         "move-window-down": {
             description: "Move the focused window down in its column.",
             bind: ["Mod+Ctrl+Down", "Mod+Ctrl+J"],
+            important: true,
         },
         "move-window-up": {
             description: "Move the focused window up in its column.",
             bind: ["Mod+Ctrl+Up", "Mod+Ctrl+K"],
+            important: true,
         },
         "move-window-down-or-to-workspace-down": {
             description: "Move the focused window down in its column, or to the workspace below from the bottom.",

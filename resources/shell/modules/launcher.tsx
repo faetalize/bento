@@ -13,6 +13,7 @@ export const meta = {
     "toggle-launcher": {
       description: "Show or hide the launcher on the current monitor.",
       bind: "Mod+D",
+      important: true,
     },
   },
 } satisfies Meta;

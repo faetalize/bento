@@ -22,6 +22,7 @@ use niri_config::{
     Bind, Config, FloatOrInt, Key, ModKey, Modifiers, OutputName, TrackLayout,
     WarpMouseToFocusMode, WorkspaceReference, Xkb,
 };
+use niri_ipc::LayoutEngineAction;
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::input::{InputTime, Keycode, TouchSlot};
 use smithay::backend::renderer::damage::OutputDamageTracker;
@@ -190,7 +191,7 @@ use crate::scene::Band;
 use crate::screencasting::Screencasting;
 use crate::ui::config_error_notification::ConfigErrorNotification;
 use crate::ui::exit_confirm_dialog::{ExitConfirmDialog, ExitConfirmDialogRenderElement};
-use crate::ui::hotkey_overlay::{ActionDescriptions, HotkeyOverlay};
+use crate::ui::hotkey_overlay::{DeclaredActions, HotkeyOverlay};
 use crate::ui::screen_transition::{self, ScreenTransition};
 use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
 use crate::utils::icon_theme::IconTheme;
@@ -504,8 +505,8 @@ pub struct Niri {
     binds: Rc<niri_config::bind_set::Resolved>,
     /// What `binds` were made from, or `None` when they're to be made again.
     binds_made_from: Option<BindSources>,
-    /// The engine's and the shell's actions' descriptions, as their declarers give them.
-    action_descriptions: Rc<ActionDescriptions>,
+    /// The actions bento, the engine and the shell declare, for the hotkey overlay.
+    declared_actions: Rc<DeclaredActions>,
     pub mods_with_mouse_binds: HashSet<Modifiers>,
     pub mods_with_horizontal_wheel_binds: HashSet<Modifiers>,
     pub mods_with_vertical_wheel_binds: HashSet<Modifiers>,
@@ -877,8 +878,9 @@ struct BindSources {
     mod_key: ModKey,
     /// The running engine's generation, which changes as an engine loads.
     engine: u64,
-    /// The running shell's declared binds, the user's binds for its actions and the ones the user
-    /// turned off, if bento draws its own shell.
+    /// The running shell's declared actions and their binds, the user's binds for them and the
+    /// ones the user turned off, if bento draws its own shell.
+    shell_actions: Option<Vec<LayoutEngineAction>>,
     shell_defaults: Option<Vec<Bind>>,
     shell_user: Option<Vec<Bind>>,
     shell_unbound: Option<Vec<niri_config::Action>>,
@@ -1987,12 +1989,7 @@ impl State {
         let binds_changed =
             config.binds != old_config.binds || config.unbound != old_config.unbound;
         let new_mod_key = self.backend.mod_key(&config);
-        let mut hotkey_overlay_changed =
-            config.hotkey_overlay.hide_not_bound != old_config.hotkey_overlay.hide_not_bound;
         if new_mod_key != self.backend.mod_key(&old_config) || binds_changed {
-            hotkey_overlay_changed = true;
-        }
-        if hotkey_overlay_changed {
             self.niri
                 .hotkey_overlay
                 .on_hotkey_config_updated(new_mod_key);
@@ -2976,7 +2973,7 @@ impl Niri {
         let mut wallpapers = Wallpapers::new(&event_loop);
         wallpapers.update(&config_);
 
-        let hotkey_overlay = HotkeyOverlay::new(config.clone(), mod_key);
+        let hotkey_overlay = HotkeyOverlay::new(mod_key);
         // At the start of a session, which a restart carries on rather than starts.
         let show_hotkey_overlay =
             !config_.hotkey_overlay.skip_at_startup && !crate::handover::is_resumed();
@@ -3220,7 +3217,7 @@ impl Niri {
             horizontal_wheel_tracker: ScrollTracker::new(120),
             binds: Rc::default(),
             binds_made_from: None,
-            action_descriptions: Rc::default(),
+            declared_actions: Rc::default(),
             mods_with_mouse_binds: HashSet::new(),
             mods_with_horizontal_wheel_binds: HashSet::new(),
             mods_with_vertical_wheel_binds: HashSet::new(),
@@ -4249,6 +4246,7 @@ impl Niri {
         let sources = BindSources {
             mod_key,
             engine: crate::layout::tiling::engine::generation(),
+            shell_actions: self.scene.as_ref().map(|s| s.declared_actions()),
             shell_defaults: self.scene.as_ref().map(|s| s.default_binds()),
             shell_user: self.scene.as_ref().map(|s| s.user_binds()),
             shell_unbound: self.scene.as_ref().map(|s| s.unbound()),
@@ -4276,29 +4274,22 @@ impl Niri {
         self.mods_with_tablet_stylus_binds = mods_with_tablet_stylus_binds(mod_key, in_use);
         self.mods_with_finger_scroll_binds = mods_with_finger_scroll_binds(mod_key, in_use);
 
-        let mut descriptions = ActionDescriptions::new();
+        let native = niri_config::actions::native_actions().into_iter();
+        let native = native.map(|action| (Declarer::Bento, action));
         let engine = crate::layout::tiling::engine::meta();
         let engine = engine.into_iter().flat_map(|meta| meta.actions);
         let engine = engine.map(|action| (Declarer::Engine, action));
-        let shell = self.scene.as_ref().map(|scene| {
-            let (_, source) = self.shell_entry();
-            scene.ipc_info(source).actions
-        });
-        let shell = shell.into_iter().flatten();
-        let shell = shell.map(|action| (Declarer::Shell, action.action));
-        for (declarer, action) in engine.chain(shell) {
-            if let Some(description) = action.description {
-                descriptions.insert((declarer, action.name), description);
-            }
-        }
+        let shell = sources.shell_actions.iter().flatten().cloned();
+        let shell = shell.map(|action| (Declarer::Shell, action));
+        let declared = native.chain(engine).chain(shell).collect();
 
         self.binds = Rc::new(resolved);
-        self.action_descriptions = Rc::new(descriptions);
+        self.declared_actions = Rc::new(declared);
         self.binds_made_from = Some(sources);
 
         let binds = self.binds.in_use.clone();
-        let descriptions = self.action_descriptions.clone();
-        if self.hotkey_overlay.update(binds, descriptions) {
+        let declared = self.declared_actions.clone();
+        if self.hotkey_overlay.update(binds, declared) {
             self.queue_redraw_all();
         }
     }
@@ -4306,8 +4297,8 @@ impl Niri {
     /// Shows the hotkey overlay with the binds in use. Returns whether it wasn't showing.
     pub fn show_hotkey_overlay(&mut self) -> bool {
         let binds = self.binds.in_use.clone();
-        let descriptions = self.action_descriptions.clone();
-        self.hotkey_overlay.show(binds, descriptions)
+        let declared = self.declared_actions.clone();
+        self.hotkey_overlay.show(binds, declared)
     }
 
     /// The file of the shell's settings and binds, as the config found it where it was read:

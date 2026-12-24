@@ -146,6 +146,11 @@ export interface ActionSpec {
     description?: string;
     /** The action's arguments, in order. An action without `args` takes none. */
     args?: ArgSpec[];
+    /**
+     * Whether the hotkey overlay lists the action while it's bound, by its description's first
+     * sentence. For the few that someone new to the engine needs first; `false` if left out.
+     */
+    important?: boolean;
 }
 
 export interface Meta {

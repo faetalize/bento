@@ -2310,12 +2310,19 @@ fn the_overlay_names_the_engines_actions_once_it_runs() {
     f.niri_state().refresh_and_flush_clients();
 
     let meta = crate::layout::tiling::engine::meta().unwrap();
-    let bound = meta.actions.iter().find(|action| !action.binds.is_empty());
-    let description = bound.and_then(|action| action.description.clone()).unwrap();
-    let description = description.trim_end_matches('.');
     let text = f.niri().hotkey_overlay.a11y_text();
-    assert!(
-        text.contains(description),
-        "{description:?} isn't in:\n{text}"
-    );
+    // Only the ones it marks as important, though it binds many more.
+    let bound = meta.actions.iter().filter(|a| !a.binds.is_empty());
+    let (important, others): (Vec<_>, Vec<_>) = bound.partition(|action| action.important);
+    assert!(!important.is_empty() && !others.is_empty());
+    let shown = |action: &niri_ipc::LayoutEngineAction| {
+        let description = action.description.as_deref().unwrap();
+        text.contains(description.split('.').next().unwrap())
+    };
+    for action in important {
+        assert!(shown(action), "{} isn't in:\n{text}", action.name);
+    }
+    for action in others {
+        assert!(!shown(action), "{} is in:\n{text}", action.name);
+    }
 }

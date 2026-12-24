@@ -743,6 +743,16 @@ binds {
 The main config can't bind them, so its binds work whichever engine runs.
 Everything else is bento's own and bound in the main config: spawning, screenshots, workspaces, monitors, the overview, and floating windows, which have their own actions like `focus-floating-left` and `move-floating-left`.
 
+The hotkey overlay, on <kbd>Super</kbd><kbd>Shift</kbd><kbd>/</kbd>, lists the few actions that bento, the engine and the shell mark as important, while they're bound, and the programs you bind to <kbd>Super</kbd>.
+A title on a bind adds it, or changes what it's called, and `hotkey-overlay-title=null` hides it:
+
+```kdl
+binds {
+    Mod+M hotkey-overlay-title="Maximize the Window" { maximize-window-to-edges; }
+    Mod+Shift+E hotkey-overlay-title=null { quit; }
+}
+```
+
 Grouping is bento's too. A group is a set of windows that engines can address together, and which one is active, nothing more: it doesn't mean tabs, or one place in the layout, or that only one of its windows shows. How it looks is up to the engine, which can show tabs, a carousel or anything else.
 `group-window-left`, `group-window-right`, `group-window-up` and `group-window-down` group the focused window with the nearest one in that direction, by where the engine put them, and `ungroup-window` takes it out.
 Engines can group windows too, and read the groups, through `bento.groups` and `bento.createGroup`.
@@ -843,6 +853,7 @@ An action that takes arguments says which, in order, so that bento can check bin
 ```
 
 An action's `bind` gives its default keys: a key, or a list of keys and of keys with the arguments they run it with, like `bind: ["Mod+R", { key: "Mod+Minus", args: ["-10%"] }]`.
+With `important: true`, the hotkey overlay lists the action while it's bound, by the first sentence of its description. Mark only the few that someone new to the engine needs first; the others don't show there unless a bind gives them a title. A shell module's actions take it too.
 
 Argument types are `boolean`, `number`, `string`, `choice` (one of `choices`), `size`, `workspace` and `monitor`.
 A size is written like `"50%"`, `"+10%"` or `"800"` and reaches the engine as `{ op, value, unit }`.

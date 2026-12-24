@@ -56,12 +56,14 @@ export const meta = {
     // the same column of cells, and places are where windows start, counting from the left.
     actions: {
         "focus-left": {
-            description: "Focus the window to the left in the focused group, or the nearest window to the left.",
+            description: "Focus the window to the left. In a group, its own windows come first.",
             bind: ["Mod+Left", "Mod+H", "Mod+WheelScrollLeft", "Mod+Shift+WheelScrollUp"],
+            important: true,
         },
         "focus-right": {
-            description: "Focus the window to the right in the focused group, or the nearest window to the right.",
+            description: "Focus the window to the right. In a group, its own windows come first.",
             bind: ["Mod+Right", "Mod+L", "Mod+WheelScrollRight", "Mod+Shift+WheelScrollDown"],
+            important: true,
         },
         "focus-first": { description: "Focus the leftmost window in the row.", bind: "Mod+Home" },
         "focus-last": { description: "Focus the rightmost window in the row.", bind: "Mod+End" },
@@ -82,10 +84,12 @@ export const meta = {
         "focus-down": {
             description: "Focus the nearest window below, even diagonally.",
             bind: ["Mod+Down", "Mod+J"],
+            important: true,
         },
         "focus-up": {
             description: "Focus the nearest window above, even diagonally.",
             bind: ["Mod+Up", "Mod+K"],
+            important: true,
         },
         "focus-down-or-left": {
             description: "Focus the window right below, or the nearest window to the left.",
@@ -110,22 +114,24 @@ export const meta = {
             description: "Focus the window right above, or the bottom of the stack from the top.",
         },
         "move-left": {
-            description: "Move the focused window left in its group, or one cell left, swapping with a window in the way.",
+            description: "Move the focused window to the left. In a group it moves along the group, and otherwise by one cell, swapping with a window in the way.",
             bind: [
                 "Mod+Ctrl+Left",
                 "Mod+Ctrl+H",
                 "Mod+Ctrl+WheelScrollLeft",
                 "Mod+Ctrl+Shift+WheelScrollUp",
             ],
+            important: true,
         },
         "move-right": {
-            description: "Move the focused window right in its group, or one cell right, swapping with a window in the way.",
+            description: "Move the focused window to the right. In a group it moves along the group, and otherwise by one cell, swapping with a window in the way.",
             bind: [
                 "Mod+Ctrl+Right",
                 "Mod+Ctrl+L",
                 "Mod+Ctrl+WheelScrollRight",
                 "Mod+Ctrl+Shift+WheelScrollDown",
             ],
+            important: true,
         },
         "move-first": {
             description: "Move the focused window to the start of its rows, pushing others right.",
@@ -142,10 +148,12 @@ export const meta = {
         "move-down": {
             description: "Move the focused window one cell down.",
             bind: ["Mod+Ctrl+Down", "Mod+Ctrl+J"],
+            important: true,
         },
         "move-up": {
             description: "Move the focused window one cell up.",
             bind: ["Mod+Ctrl+Up", "Mod+Ctrl+K"],
+            important: true,
         },
         "stack-from-right": {
             description: "Stack the window to the right under the focused one.",

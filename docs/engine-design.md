@@ -614,6 +614,27 @@ description and typed arguments, in the same shape as `meta.actions`, and bento'
 ship with it. The Binds page reads it and the engine's and the shell's declarations the same
 way, and the hotkey overlay takes its titles from it.
 
+### Declarers say which actions are important
+
+The hotkey overlay, "Important Hotkeys", is for someone new to bento, so it's short. Whoever
+declares an action can mark it `important: true`: an engine or a shell module in its
+`meta.actions`, and bento in its own table. An action that isn't marked isn't important.
+
+```js
+actions: {
+    "focus-left": { description: "Focus the window to the left.", bind: "Mod+Left", important: true },
+}
+```
+
+The overlay lists, in this order and only while they're bound:
+
+- the important actions, bento's, then the engine's, then the shell's, each once, titled by the
+  first sentence of its description;
+- the binds with a `hotkey-overlay-title`, by that title, whether their action is important or not;
+- the `spawn` binds on Mod or Super.
+
+`hotkey-overlay-title=null` on a bind hides its action from the overlay, important or not.
+
 ### Binds can be edited in bento Settings
 
 The Binds page lists actions, each with its binds: a row per action shows its chords, several,
