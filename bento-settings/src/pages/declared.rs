@@ -159,6 +159,11 @@ fn groups_on(page: &str, items: Vec<Item>) -> Vec<Group> {
     groups
 }
 
+/// Whether the running engine or shell declares a setting that shows on `page`.
+pub fn any_on(page: &str) -> bool {
+    items().iter().any(|item| item.page() == Some(page))
+}
+
 /// Writes what someone sets for `item` to its file. A setting at its default stays out of it.
 fn change(ctx: &PageContext, item: &Item) -> Change {
     let ctx = ctx.clone();

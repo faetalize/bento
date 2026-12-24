@@ -342,8 +342,12 @@ panel sliding out of the first.
 Settled, notifications are apart, with a gap between each. Each has a close button, as in the
 notification center, and dragging one to the left or the right dismisses it too.
 
-These have one standard look, critical ones too: what tells a critical one apart is its sound. The
-notification center is where one is read in full, up to a reasonable length: there each one is
+These have one standard look, critical ones too: what tells a critical one apart is its sound.
+There's one for normal notifications, a more urgent one for critical ones and none for low ones,
+unless the app picks its own or asks for silence. Do Not Disturb silences all but critical ones, the
+ones that still show, and bento's settings turn the sounds off.
+
+The notification center is where one is read in full, up to a reasonable length: there each one is
 collapsed to a line of title and one of text, and one that's cut short expands. Only the newest four
 show at once, with a count of the rest that opens the notification center.
 

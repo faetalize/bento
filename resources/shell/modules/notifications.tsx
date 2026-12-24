@@ -1,8 +1,11 @@
 // Notifications: the ones that came, newest first, kept until they're dismissed or their app
-// closes them, and Do Not Disturb; cards to list them, and toasts that show them as they come.
+// closes them, Do Not Disturb, and the sounds they come with; cards to list them, and toasts that
+// show them as they come.
 // A transient one, like a change of sound output, is only a toast.
 
-import { Surface, after, command, now, onData, settling, stored } from "bento";
+import {
+  Surface, after, command, now, onData, settling, stored, useModule, type Meta,
+} from "bento";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { Button, DEPTH, ISLAND, grows, growsWith, plain } from "bento:modules/ui";
 
@@ -21,6 +24,21 @@ export interface Notification {
   at: number;
 }
 
+export const meta = {
+  settings: {
+    "play-sounds": {
+      type: "boolean",
+      default: true,
+      description:
+        "Critical notifications sound more urgent, and play even with Do Not Disturb on.",
+      page: "notifications",
+      group: "Sound",
+    },
+  },
+} satisfies Meta;
+
+const { settings } = useModule(import.meta, meta);
+
 const [all, setAll] = createSignal<Notification[]>([]);
 const [quiet, setQuiet] = stored("doNotDisturb", false);
 // Whether one came since the list was last looked at.
@@ -28,6 +46,24 @@ const [unseen, setUnseen] = createSignal(false);
 // What hears each notification come, as it comes, for toasts.
 const comers = new Set<(notification: Notification) => void>();
 const goers = new Set<(id: number) => void>();
+
+/** Whether Do Not Disturb keeps a notification from the user until they look: all but critical
+ * ones, which show and sound all the same. */
+const quieted = (notification: Notification) => quiet() && notification.urgency !== 2;
+
+// How long after a notification changed another change to it is silent, in milliseconds. A download
+// changes its own many times over to say how far it is, but a chat that puts a new message in the
+// place of the last one, a while later, has news.
+const SAME_NEWS = 5000;
+
+/** Plays the sound of a notification that came, in place of `before` if it had one. The data
+ * program knows which sound, if any. */
+function sound(notification: Notification, before?: Notification) {
+  if (!settings["play-sounds"] || quieted(notification)) return;
+  const worse = notification.urgency === 2 && before?.urgency !== 2;
+  if (before && notification.at - before.at < SAME_NEWS && !worse) return;
+  command("notification-sound", { id: notification.id });
+}
 
 onData("notification", (event: any) => {
   if (event.event === "closed") {
@@ -38,6 +74,7 @@ onData("notification", (event: any) => {
   // One that replaces another takes its place at the top, as it's news again.
   const { event: _event, ...rest } = event;
   const notification = { ...rest, at: Date.now() } as Notification;
+  sound(notification, all().find((one) => one.id === event.id));
   setAll((list) => [notification, ...list.filter((one) => one.id !== event.id)]);
   if (!event.transient) setUnseen(true);
   for (const fn of comers) fn(notification);
@@ -267,7 +304,7 @@ export function Toasts(props: ToastsProps) {
 
   const come = (n: Notification) => {
     if (props.held) return;
-    if (notifications.doNotDisturb() && n.urgency !== 2) return;
+    if (quieted(n)) return;
     timers.get(n.id)?.();
     timers.delete(n.id);
     if (!stays(n)) timers.set(n.id, timeUp(n, stay(n)));

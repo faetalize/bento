@@ -5337,6 +5337,58 @@ mod tests {
     }
 
     #[test]
+    fn a_notification_sounds_unless_its_kept_quiet() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        let urgent = |id: u32, urgency: u8| -> String {
+            let line = notification(id, "News", false);
+            line.replace("\"urgency\":1", &format!("\"urgency\":{urgency}"))
+        };
+        let changed = |id: u32, urgency: u8| urgent(id, urgency).replace("shown", "replaced");
+        // Which of them the shell has the data program play a sound for.
+        let sounds = |host: &mut SceneHost, now: &mut Instant, lines: &[String]| -> Vec<u64> {
+            commands(host);
+            for line in lines {
+                host.data_line(line);
+                settle(host, now);
+            }
+            let sent = commands(host).into_iter();
+            sent.filter(|command| command["cmd"] == "notification-sound")
+                .filter_map(|command| command["id"].as_u64())
+                .collect()
+        };
+        let came = [urgent(1, 1), urgent(2, 2)];
+        assert_eq!(sounds(&mut host, &mut now, &came), [1, 2]);
+        // One that changes over and over, like a download's, sounds as it comes, and once more
+        // when it turns critical.
+        let changes = [
+            urgent(3, 1),
+            changed(3, 1),
+            changed(3, 1),
+            changed(3, 2),
+            changed(3, 2),
+        ];
+        assert_eq!(sounds(&mut host, &mut now, &changes), [3, 3]);
+
+        // Do Not Disturb leaves only critical ones, as it does of the toasts.
+        open_control_center(&mut host, &mut now);
+        let quiet = middle_of(&host, "DP-1", "Do Not Disturb");
+        click(&mut host, "DP-1", quiet);
+        settle(&mut host, &mut now);
+        let came = [urgent(4, 1), urgent(5, 2)];
+        assert_eq!(sounds(&mut host, &mut now, &came), [5]);
+
+        // With the setting off, none do.
+        let settings = host.settings.clone().unwrap();
+        settings
+            .borrow_mut()
+            .write_file("notifications {\n    play-sounds false\n}\n");
+        let outputs = [(String::from("DP-1"), (1920., 1080.))];
+        host.ensure_loaded(&outputs, None, UNIX, None, serde_json::json!({ "gaps": 8 }));
+        settle(&mut host, &mut now);
+        assert_eq!(sounds(&mut host, &mut now, &[urgent(6, 2)]), [0u64; 0]);
+    }
+
+    #[test]
     fn the_power_menu_asks_twice_to_restart_and_the_settings_button_opens_them() {
         let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
         open_control_center(&mut host, &mut now);

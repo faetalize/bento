@@ -600,6 +600,8 @@ pub fn show_screenshot_notification(image_path: Option<&Path>) -> anyhow::Result
             actions,
             HashMap::from([
                 ("transient", zvariant::Value::Bool(true)),
+                // It answers a key the user just pressed.
+                ("suppress-sound", zvariant::Value::Bool(true)),
                 ("urgency", zvariant::Value::U8(1)),
             ]),
             -1,

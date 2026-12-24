@@ -113,7 +113,8 @@ fn run_command(id: Value, command: &str) {
 }
 
 /// Shows a notification, through whichever program shows them. A `transient` one, like saying
-/// which sound output plays now, isn't kept once it's been seen.
+/// which sound output plays now, isn't kept once it's been seen, and is silent: it answers what the
+/// user just did, who's looking.
 fn notify(summary: String, body: String, icon: String, transient: bool) {
     glib::spawn_future_local(async move {
         let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
@@ -123,6 +124,7 @@ fn notify(summary: String, body: String, icon: String, transient: bool) {
         let mut hints: std::collections::HashMap<String, glib::Variant> = Default::default();
         if transient {
             hints.insert(String::from("transient"), true.to_variant());
+            hints.insert(String::from("suppress-sound"), true.to_variant());
         }
         let message = ("bento", 0u32, icon, summary, body, actions, hints, -1i32);
         let reply = bus
@@ -382,7 +384,7 @@ pub fn run() -> glib::ExitCode {
             "icon": battery.icon_name,
         }));
     });
-    let notifications = Notifications::start(|event| {
+    let notifications = Notifications::start(pictures(), |event| {
         let (kind, notification) = match event {
             NotificationEvent::Shown(n) => ("shown", n),
             NotificationEvent::Replaced(n) => ("replaced", n),
@@ -561,6 +563,7 @@ pub fn run() -> glib::ExitCode {
                 "media-raise" => media.raise(&text("player")),
                 "dismiss" => notifications.dismiss(id()),
                 "expire" => notifications.expire(id()),
+                "notification-sound" => notifications.play_sound(id()),
                 "invoke" => notifications.invoke(
                     id(),
                     command["key"].as_str().unwrap_or("default"),

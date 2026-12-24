@@ -16,12 +16,6 @@ pub fn audio() -> Category {
         ])
 }
 
-pub fn notifications() -> Category {
-    Category::planned("notifications", "Notifications")
-        .icon("ph-bell-symbolic")
-        .keywords(&["do not disturb", "banners", "alerts"])
-}
-
 pub fn tablet() -> Category {
     Category::planned("tablet", "Tablet & Touch")
         .icon("ph-pencil-simple-symbolic")

@@ -624,7 +624,7 @@ declare module "bento" {
   /** Runs `command` with `sh -c`, and says its exit code once it's over. */
   export function run(command: string): Promise<number>;
 
-  /** Shows a notification. A `transient` one is only a toast, and isn't kept. */
+  /** Shows a notification. A `transient` one is only a toast, without a sound, and isn't kept. */
   export function notify(
     summary: string,
     body?: string,
@@ -1154,6 +1154,9 @@ declare module "bento" {
      * plays; turning it on routes what plays on the output through it. `title` names it in other
      * mixers. */
     "eq-set": { device: string; title: string; on: boolean; preset: string; gains: number[] };
+    /** Plays the sound of a notification that just came: the app's own, or bento's for its
+     * urgency, and nothing for one that has none. It plays once, however often it's asked. */
+    "notification-sound": { id: number };
     dismiss: { id: number };
     expire: { id: number };
     /** Does a notification's action; with `token`, bento hands the app an activation token, to
