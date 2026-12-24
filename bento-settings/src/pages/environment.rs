@@ -814,12 +814,13 @@ fn open_in_editor(
     page::open_file(widget, file);
 }
 
-/// Starts `command` and leaves it running, giving its process id.
-/// GLib reaps it when it ends, which a dropped `std::process::Child` leaves as a zombie.
-fn launch(command: &[String]) -> Option<u32> {
+/// Starts `command` and leaves it running, giving its process if it started.
+/// GLib reaps it when it ends, which a dropped `std::process::Child` leaves as a zombie. The
+/// process has no identifier from then on, which can be before this returns, so having none doesn't
+/// mean it didn't start.
+fn launch(command: &[String]) -> Option<gio::Subprocess> {
     let argv: Vec<&std::ffi::OsStr> = command.iter().map(std::ffi::OsStr::new).collect();
-    let process = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE).ok()?;
-    process.identifier()?.parse().ok()
+    gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE).ok()
 }
 
 /// What the dialog does.
@@ -1653,7 +1654,11 @@ mod tests {
 
     #[test]
     fn a_launched_program_is_reaped_when_it_ends() {
-        let pid = launch(&[String::from("true")]).unwrap();
+        let process = launch(&[String::from("true")]).unwrap();
+        // It may have ended and been reaped by now.
+        let Some(pid) = process.identifier() else {
+            return;
+        };
         let stat = format!("/proc/{pid}/stat");
         let start = std::time::Instant::now();
         // Gone, or at least not left as a zombie.
