@@ -44,6 +44,7 @@
             # Every workspace member, which cargo reads even to build bento alone.
             fileset = lib.fileset.unions [
               ./bento-brightness
+              ./bento-dates
               ./bento-ipc
               ./bento-privacy
               ./bento-settings
@@ -129,6 +130,7 @@
 
               install -Dm644 resources/bento.desktop -t $out/share/wayland-sessions
               install -Dm644 resources/bento-portals.conf -t $out/share/xdg-desktop-portal
+              install -Dm644 resources/polkit/50-bento-time-zone.rules -t $out/share/polkit-1/rules.d
             ''
             + lib.optionalString withSystemd ''
               install -Dm755 resources/bento-session $out/bin/bento-session

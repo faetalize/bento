@@ -3,31 +3,20 @@
 // opens into the calendar, its time growing into the calendar's.
 
 import {
-  action, after, command, config, data, now, onData, paced, settling, useModule, useOutput,
-  type Meta, type Style,
+  action, after, command, config, data, dateText, now, onData, paced, settling, useModule,
+  useOutput, weekStart, type Meta, type Style,
 } from "bento";
 import { createEffect, createMemo, createRoot, createSignal, For, Show } from "solid-js";
 import { ACTIVE, Button, Island, popup } from "bento:modules/ui";
 
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const LONG_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const LONG_MONTHS = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
-];
-// Weeks start on Monday.
-const WEEK = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
-
 const CELL = 44;
 const WIDTH = CELL * 7;
 
-const pad = (n: number) => String(n).padStart(2, "0");
-export const clockTime = (at: Date) => `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-export const clockDate = (at: Date) => `${DAYS[at.getDay()]} ${at.getDate()} ${MONTHS[at.getMonth()]}`;
-export const numericDate = (at: Date) => `${pad(at.getDate())}/${pad(at.getMonth() + 1)}/${at.getFullYear()}`;
-export const longDate = (at: Date) =>
-  `${LONG_DAYS[at.getDay()]}, ${at.getDate()} ${LONG_MONTHS[at.getMonth()]} ${at.getFullYear()}`;
+// Dates as the user's language and region write them.
+export const clockTime = (at: Date) => dateText(at, "time");
+export const clockDate = (at: Date) => dateText(at, "short");
+export const numericDate = (at: Date) => dateText(at, "numeric");
+export const longDate = (at: Date) => dateText(at, "long");
 const sameDay = (a: Date, b: Date) =>
   a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
@@ -78,10 +67,10 @@ export function Clock(props: { lines?: 1 | 2; style?: any }) {
   );
 }
 
-/** The month `shown` is in, as six weeks of days from the Monday on or before its first. */
+/** The month `shown` is in, as six weeks of days from the week's first day on or before its first. */
 function weeks(shown: Date) {
   const first = new Date(shown.getFullYear(), shown.getMonth(), 1);
-  const lead = (first.getDay() + 6) % 7;
+  const lead = (first.getDay() - weekStart() + 7) % 7;
   return Array.from({ length: 42 }, (_, i) =>
     new Date(shown.getFullYear(), shown.getMonth(), 1 - lead + i));
 }
@@ -108,17 +97,19 @@ export function Month() {
       <box style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingLeft: 12 }}>
         <box style={{ flexGrow: 1, cursor: "pointer" }} onClick={today}>
           <text style={{ fontSize: 15, fontWeight: 700 }}>
-            {`${LONG_MONTHS[shown().getMonth()]} ${shown().getFullYear()}`}
+            {dateText(shown(), "month")}
           </text>
         </box>
         <Button icon="go-previous-symbolic" onClick={() => turn(-1)} />
         <Button icon="go-next-symbolic" onClick={() => turn(1)} />
       </box>
       <box style={{ flexDirection: "row" }}>
-        <For each={WEEK}>
+        <For each={[0, 1, 2, 3, 4, 5, 6]}>
           {(day) => (
             <box style={{ width: CELL, justifyContent: "center" }}>
-              <text style={{ fontSize: 12, fontWeight: 600, color: "fg/0.5" }}>{day}</text>
+              <text style={{ fontSize: 12, fontWeight: 600, color: "fg/0.5" }}>
+                {dateText(days()[day], "weekday-narrow")}
+              </text>
             </box>
           )}
         </For>
@@ -147,7 +138,7 @@ export function Month() {
                               : date().getMonth() === shown().getMonth() ? "fg" : "fg/0.35",
                           }}
                         >
-                          {String(date().getDate())}
+                          {dateText(date(), "day")}
                         </text>
                       </box>
                     </box>
@@ -232,7 +223,7 @@ export function Weather(props: { onSettings?: () => void }) {
                   return (
                     <box style={{ flexDirection: "column", alignItems: "center", gap: 4, width: 48 }}>
                       <text style={{ fontSize: 12, fontWeight: 600, color: "fg/0.6" }}>
-                        {DAYS[date.getDay()]}
+                        {dateText(date, "weekday")}
                       </text>
                       <image icon={day.icon} size={20} />
                       <text style={{ fontSize: 12 }}>{`${degrees(day.max)} ${degrees(day.min)}`}</text>
@@ -288,6 +279,8 @@ export function ClockIsland() {
     if (isOpen) stop = after(paced(settling()), () => setHanded(true));
   });
   const QUICK = { opacity: 0.1, blur: 0.1 };
+  // A few languages' words for morning and afternoon are too long for the calendar at full size.
+  const bigSize = () => (clockTime(time()).length > 13 ? 30 : 40);
   return (
     <Island
       hold="center"
@@ -301,7 +294,7 @@ export function ClockIsland() {
           <box style={{ flexDirection: "column", gap: 14, width: WIDTH }}>
             <box style={{ flexDirection: "column", gap: 2, paddingLeft: 12 }}>
               <text
-                style={{ fontSize: 40, fontWeight: 600, fontVariantNumeric: "tabular-nums", opacity: 0 }}
+                style={{ fontSize: bigSize(), fontWeight: 600, fontVariantNumeric: "tabular-nums", opacity: 0 }}
                 onLayout={setBigTimeAt}
               >
                 {clockTime(time())}

@@ -82,8 +82,12 @@ These may vary depending on your distribution.
 | `target/release/bento-settings` (settings app) | `/usr/local/bin/` |
 | `target/release/bento-services` (shell's services) | `/usr/local/bin/` |
 | `resources/io.github.faetalize.bento.Settings.desktop` (settings app) | `/usr/local/share/applications/` |
+| `resources/polkit/50-bento-time-zone.rules` (automatic time zone) | `/etc/polkit-1/rules.d/` |
+| `resources/geoclue/90-bento.conf` (automatic time zone) | `/etc/geoclue/conf.d/` |
 
 Doing this will make bento appear in GDM and other display managers.
+
+The last two let the automatic time zone work by itself: without the first, each new time zone asks for an admin's password, and without the second, GeoClue may not let bento find where you are, unless another agent of GeoClue's runs, like its demo one.
 
 The portal drop-in keeps xdg-desktop-portal from starting between sessions, when something on the bus asks for it after you log out and before bento has set `XDG_CURRENT_DESKTOP`. Started then, it can't find bento's portals, so screencasting fails for the whole next session.
 
@@ -120,6 +124,9 @@ The rest are optional: without one, what it's for is left out.
 | A file manager with `org.freedesktop.FileManager1`, like Files | Showing a file in its folder |
 | AccountsService | The account's name and picture in the settings app and the start menu, which has the system's name and `~/.face` without it |
 | polkit | bento's password prompt, for apps that need admin rights |
+| systemd's `timedated` and `localed`, or others that serve their D-Bus names | Setting the date, the time zone, the language and the formats in Settings → Time & Region |
+| GNOME's gsettings-desktop-schemas | The light or dark style, the clock's 12 or 24 hours, the first day of the week and the automatic time zone |
+| GeoClue | The automatic time zone, which Open-Meteo looks up from where you are, to about a kilometre |
 | gnome-keyring or oo7-portal | The secrets portal |
 
 Tools made for niri run the `niri` command, so link it to bento.
@@ -498,7 +505,7 @@ loadouts {
 }
 ```
 
-The middle island is the clock, and opens into the calendar, with the weather where you are. Settings → Location sets the place, by its name or its coordinates, and, while the shell has the clock, Celsius or Fahrenheit (`clock { fahrenheit true }` in the shell's settings). The weather and the search for places come from [Open-Meteo](https://open-meteo.com), which gets the place's coordinates and what you search for, and nothing else:
+The middle island is the clock, and opens into the calendar, with the weather where you are. Settings → Time & Region sets the place, by its name or its coordinates, and, while the shell has the clock, Celsius or Fahrenheit (`clock { fahrenheit true }` in the shell's settings). The weather and the search for places come from [Open-Meteo](https://open-meteo.com), which gets the place's coordinates and what you search for, and with the automatic time zone on, where the computer is, to about a kilometre:
 
 ```kdl
 location {
@@ -507,6 +514,8 @@ location {
     longitude -21.8954
 }
 ```
+
+The clock and the calendar write dates in the language and the way of your system's region (`LC_TIME`, or `LANG`), in both of bento's shells. Settings → Time & Region sets that, the 12 or 24-hour clock, the first day of the week and the time zone, for every app and not only the shell.
 
 The right island is the status, and opens into the control center, laid out like a phone's quick settings:
 

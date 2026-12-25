@@ -19,6 +19,10 @@ use smithay::reexports::calloop::{Interest, Mode, PostAction, RegistrationToken}
 
 use crate::niri::{Niri, State};
 
+unsafe extern "C" {
+    fn tzset();
+}
+
 /// How long after the data program went it's started again.
 const RETRY: Duration = Duration::from_secs(5);
 
@@ -446,6 +450,15 @@ impl Niri {
                 server.send_event(event);
             }
             if let Some(scene) = self.scene.as_mut().filter(|_| shown) {
+                scene.data_event(&data);
+            }
+            return;
+        }
+        if data["type"] == "time-zone" {
+            // The C library, which the shell's clock reads the time through, keeps the zone it
+            // started with until it's told to look again.
+            unsafe { tzset() };
+            if let Some(scene) = &self.scene {
                 scene.data_event(&data);
             }
             return;

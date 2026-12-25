@@ -11,12 +11,14 @@ rust-version.workspace = true
 [dependencies]
 adw = { version = "0.9", package = "libadwaita", features = ["v1_7"] }
 bento-brightness = { version = "26.4.0", path = "../bento-brightness" }
+bento-dates = { version = "26.4.0", path = "../bento-dates" }
 bento-ipc = { version = "26.4.0", path = "../bento-ipc" }
 bento-privacy = { version = "26.4.0", path = "../bento-privacy" }
 gio = { version = "0.22", features = ["v2_80"] }
 glow = "0.18"
 gtk = { version = "0.11", package = "gtk4", features = ["v4_12"] }
 knuffel = "3.2.0"
+libc = "0.2.189"
 libloading = "0.9"
 miette = { version = "5.10.0", features = ["fancy-no-backtrace"] }
 niri-config = { version = "26.4.0", path = "../niri-config" }

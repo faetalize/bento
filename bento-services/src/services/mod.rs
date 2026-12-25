@@ -11,6 +11,8 @@ mod dbus;
 pub mod devices;
 pub mod equalizer;
 pub mod files;
+pub mod formats;
+mod geoclue;
 mod graph;
 pub mod media;
 pub mod network;
@@ -24,6 +26,9 @@ pub mod profiles;
 pub mod rigs;
 pub mod sounds;
 pub mod targets;
+#[cfg(test)]
+mod test_bus;
+pub mod time_zone;
 pub mod tray;
 pub mod weather;
 pub mod wifi;

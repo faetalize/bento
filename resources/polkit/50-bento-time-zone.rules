@@ -1,0 +1,9 @@
+// Lets an administrator who is at the computer change the time zone without a password, so that
+// bento's automatic time zone can follow them as they travel.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.timedate1.set-timezone" &&
+        subject.local && subject.active &&
+        (subject.isInGroup("wheel") || subject.isInGroup("sudo"))) {
+        return polkit.Result.YES;
+    }
+});

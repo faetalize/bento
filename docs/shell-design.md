@@ -277,6 +277,11 @@ The clock opens into the calendar: the time and the date, the month, and the wea
 user is. Where they are is in bento's config, and bento's settings set it; without a place, the
 weather's room has a button that opens that page of the settings.
 
+The clock and the calendar write dates the way the system's region does, in its language, with its
+first day of the week unless the user picked another, and follow the 12 or 24-hour clock that GNOME's
+settings hold for every app. bento's settings are the system's, so what they set there, the time
+zone, the language and the formats among it, is for every app and not the shell alone.
+
 The right island opens into the control center, which is laid out like a modern phone's quick
 settings: an easy way into bento's settings, quick actions, toggles for what matters most, what's
 playing, and the notification center. Not everything is laid out at once: what has more to it

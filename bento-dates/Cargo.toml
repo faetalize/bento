@@ -1,0 +1,20 @@
+[package]
+name = "bento-dates"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+description = "Dates and times written as each language and region writes them, for bento's shell and settings."
+keywords = ["wayland"]
+
+# ICU4X has every language's data built in. The C library's covers only the locales a system has
+# generated, and has no short date with a weekday in it. The version is the one parley pins.
+[dependencies]
+icu_calendar = "2.3"
+icu_datetime = "2.3"
+icu_decimal = "2.3"
+icu_locale_core = "2.3"
+writeable = "0.6"

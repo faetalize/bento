@@ -645,6 +645,23 @@ declare module "bento" {
   /** The time, on the mark of every `ms`, 1000 unless it says: `const time = now()`. */
   export function now(ms?: number): Accessor<Date>;
 
+  /** How `dateText` writes a date or a time, here in American English:
+   * - `"time"`: `2:05 PM`, or `14:05`, as the user picked
+   * - `"short"`: `Thu, Sep 24`
+   * - `"long"`: `Thursday, September 24, 2026`
+   * - `"numeric"`: `9/24/2026`
+   * - `"month"`: `September 2026`
+   * - `"weekday"`: `Thu`
+   * - `"weekday-narrow"`: `Th`, for a calendar's columns
+   * - `"day"`: `24`, in the language's own digits */
+  export type DateStyle =
+    | "time" | "short" | "long" | "numeric" | "month" | "weekday" | "weekday-narrow" | "day";
+  /** A date or a time in the user's language, the way their region writes it. What reads it is
+   * updated as they pick others. */
+  export function dateText(at: Date, style: DateStyle): string;
+  /** The day the user's weeks start on, from 0 for Sunday, as `Date.getDay()` has it. */
+  export function weekStart(): number;
+
   /** What the shell notes for itself as it's used, its state, kept between runs by key, as a
    * signal and its setter: `const [quiet, setQuiet] = stored("doNotDisturb", false)`. Keys are
    * shared by every module, so a module of one's own puts its name in front of its keys. What
@@ -1073,6 +1090,10 @@ declare module "bento" {
      * levels it has besides off, often only a few. */
     "keyboard-backlight": { available: boolean; value: number; levels: number };
     theme: { dark: boolean };
+    /** How the user's dates and times are written, which `dateText` and `weekStart` follow: the
+     * locale's name, like `de_DE.UTF-8`, and the day weeks start on, from 0 for Sunday, or `null`
+     * for the region's own. */
+    formats: { locale: string; hour12: boolean; weekStart: number | null };
     weather:
       | { ok: false }
       | {
@@ -1159,6 +1180,8 @@ declare module "bento" {
      * 1, for an indicator to show it. What the shell sets itself isn't told. */
     "brightness-stepped": { id: string; label: string; value: number };
     "keyboard-backlight-stepped": { value: number };
+    /** The system is in another time zone, like `Europe/Paris`. Clocks from `now` follow it. */
+    "time-zone": { name: string };
     /** The files that the search `id` found, the best first, 50 at most. */
     files: { id: number; files: FoundFile[] };
   }

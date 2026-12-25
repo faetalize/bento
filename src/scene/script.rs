@@ -15,6 +15,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{anyhow, Context as _};
+use bento_dates::{dates_locale, Dates, Moment, Style};
 use rquickjs::prelude::Opt;
 use rquickjs::{CatchResultExt as _, Context, Function, Module, Persistent, Runtime};
 
@@ -95,6 +96,28 @@ pub fn mtimes(
     loaded: &[PathBuf],
 ) -> Vec<(PathBuf, Option<SystemTime>)> {
     Sources::new(dir).mtimes(entry, loaded)
+}
+
+/// Calls `with` with how `locale` writes dates, or the locale bento runs in while that's empty.
+fn with_dates<T>(
+    kept: &RefCell<Option<(String, bool, Dates)>>,
+    locale: &str,
+    hour12: bool,
+    with: impl FnOnce(&Dates) -> T,
+) -> T {
+    let mut kept = kept.borrow_mut();
+    if !matches!(&*kept, Some((l, h, _)) if l == locale && *h == hour12) {
+        let name = if !locale.is_empty() {
+            String::from(locale)
+        } else if cfg!(test) {
+            // The same wherever the tests run.
+            String::from("C")
+        } else {
+            dates_locale(|name| std::env::var(name).ok())
+        };
+        *kept = Some((String::from(locale), hour12, Dates::new(&name, hour12)));
+    }
+    with(&kept.as_ref().unwrap().2)
 }
 
 /// Where what scripts keep between runs is written, like which sound outputs are pinned. Tests
@@ -399,6 +422,37 @@ impl Shell {
                 "cancel",
                 Function::new(ctx.clone(), move |id: u32| {
                     t.borrow_mut().retain(|(_, timer)| *timer != id);
+                })
+                .map_err(js)?,
+            )?;
+            // How the region writes dates, kept until it's another region or clock.
+            let dates: RefCell<Option<(String, bool, Dates)>> = RefCell::default();
+            native.set(
+                "date",
+                Function::new(
+                    ctx.clone(),
+                    move |style: String, locale: String, hour12: bool, at: Vec<i32>| {
+                        with_dates(&dates, &locale, hour12, |dates| {
+                            let style = Style::from_name(&style)?;
+                            let part = |i: usize| u8::try_from(*at.get(i)?).ok();
+                            let at = Moment {
+                                year: *at.first()?,
+                                month: part(1)?,
+                                day: part(2)?,
+                                hour: part(3)?,
+                                minute: part(4)?,
+                            };
+                            Some(dates.text(style, at))
+                        })
+                    },
+                )
+                .map_err(js)?,
+            )?;
+            let dates = RefCell::default();
+            native.set(
+                "firstWeekday",
+                Function::new(ctx.clone(), move |locale: String| {
+                    with_dates(&dates, &locale, false, Dates::first_weekday)
                 })
                 .map_err(js)?,
             )?;

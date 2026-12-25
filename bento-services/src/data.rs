@@ -3,15 +3,17 @@
 //!
 //! bento starts it and reads what it says from its stdout, a JSON object per line: the speaker's
 //! volume, the sound devices, the displays' brightness, the keyboard's backlight, the light or dark
-//! style, the weather, the network, the battery, notifications, the clipboard's history, the tray's
-//! items and whether files can be found, each as it changes, and the files it's asked to find.
-//! Pictures, like a notification's image or a tray icon an app draws itself, are written as PNG
-//! files under `$XDG_RUNTIME_DIR/bento-services` and named by their path. It takes commands on its
+//! style, how dates are written, the time zone as it changes, the weather, the network, the
+//! battery, notifications, the clipboard's history, the tray's items and whether files can be
+//! found, each as it changes, and the files it's asked to find. Pictures, like a notification's
+//! image or a tray icon an app draws itself, are written as PNG files under
+//! `$XDG_RUNTIME_DIR/bento-services` and named by their path. It takes commands on its
 //! stdin, a JSON object per line, like `{ "cmd": "volume", "value": 0.5 }`.
 //!
 //! Without bento's own shell, bento starts it with `--no-shell`, and it does only what bento
 //! itself needs: the brightness, the keyboard's backlight, the sound devices and what plays, for
-//! its actions, and what's using the screen, the microphones and the cameras, for its IPC. It says
+//! its actions, what's using the screen, the microphones and the cameras, for its IPC, and the
+//! automatic time zone, which is the system's whichever shell shows it. It says
 //! only that and what those actions changed, and takes nothing another shell has, like the
 //! notifications or the tray.
 
@@ -32,11 +34,13 @@ use crate::services::combine::CombineService;
 use crate::services::devices::{Device, DeviceService, Kind, Stream};
 use crate::services::equalizer::EqualizerService;
 use crate::services::files::{self, FileSearch};
+use crate::services::formats::FormatsService;
 use crate::services::media::MediaService;
 use crate::services::places::Places;
 use crate::services::polkit::Agent;
 use crate::services::privacy::PrivacyService;
 use crate::services::profiles::ProfileService;
+use crate::services::time_zone::{self, TimeZoneService};
 use crate::services::weather::{Place, WeatherService};
 use crate::services::wifi::WifiService;
 use crate::services::{
@@ -370,6 +374,8 @@ pub fn run() -> glib::ExitCode {
         say_theme(theme);
         theme.connect_changed(Some("color-scheme"), |settings, _| say_theme(settings));
     }
+    let formats = FormatsService::start(say);
+    let time_zone = TimeZoneService::start(say);
     let network = NetworkService::start(|network| {
         say(&json!({
             "type": "network",
@@ -652,7 +658,7 @@ pub fn run() -> glib::ExitCode {
     });
 
     // The services hold on to what they report through.
-    let _keep = (network, battery);
+    let _keep = (network, battery, formats, time_zone);
     main_loop.run();
     glib::ExitCode::SUCCESS
 }
@@ -667,6 +673,7 @@ pub fn run_no_shell() -> glib::ExitCode {
     let media = MediaService::start(|_| ());
     // Which bento's IPC tells the other shell of.
     let privacy = PrivacyService::start(devices.clone(), say);
+    let _time_zone = TimeZoneService::start(say);
     let receiver = commands();
     glib::spawn_future_local(async move {
         while let Ok(command) = receiver.recv().await {
@@ -680,6 +687,33 @@ pub fn run_no_shell() -> glib::ExitCode {
     });
     main_loop.run();
     glib::ExitCode::SUCCESS
+}
+
+/// `--check-location`: whether where the computer is could be found, without looking, or on stderr
+/// why not, for the settings to tell before anyone tries.
+pub fn run_check_location() -> glib::ExitCode {
+    match glib::MainContext::default().block_on(time_zone::check()) {
+        Ok(()) => glib::ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            glib::ExitCode::FAILURE
+        }
+    }
+}
+
+/// `--find-time-zone`: says the time zone where the computer is, or on stderr why it can't be
+/// found, for the settings to tell before they turn the automatic one on.
+pub fn run_find_time_zone() -> glib::ExitCode {
+    match glib::MainContext::default().block_on(time_zone::find()) {
+        Ok(zone) => {
+            println!("{zone}");
+            glib::ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            glib::ExitCode::FAILURE
+        }
+    }
 }
 
 /// The commands, a line each, read on a thread of their own, to handle on the main loop.

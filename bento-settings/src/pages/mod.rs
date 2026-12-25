@@ -11,6 +11,7 @@ mod blur_live;
 mod blur_preview;
 mod chord_line;
 mod clipboard;
+mod clock;
 mod control_center;
 mod declared;
 mod displays;
@@ -24,10 +25,12 @@ mod location;
 mod migrate;
 mod multitasking;
 mod notifications;
+mod picker;
 mod placements;
 mod planned;
 mod power;
 mod preview;
+mod region;
 mod settings_file;
 mod shell;
 mod startup;
@@ -145,12 +148,13 @@ mod tests {
             "power",
             "mouse-and-touchpad",
             "apps",
-            "location",
         ] {
             assert!(wip.contains(&id), "{id} isn't WIP: {wip:?}");
         }
         // A page that isn't in the app at all is Planned, not WIP.
         assert!(!wip.contains(&"audio"), "{wip:?}");
+        // All of it is there.
+        assert!(!wip.contains(&"location"), "{wip:?}");
     }
 
     #[test]
