@@ -91,6 +91,9 @@ pub struct Category {
     /// Whether it says itself that it isn't all there yet, for what [`is_wip`](Self::is_wip)
     /// can't see, like a page that builds its own rows.
     wip: bool,
+    /// Whether search finds it. A page that shows what was picked on another can't be opened on
+    /// its own.
+    pub listed: bool,
 }
 
 pub enum Content {
@@ -125,6 +128,7 @@ impl Category {
             content,
             subpages: Vec::new(),
             wip: false,
+            listed: true,
         }
     }
 
@@ -168,6 +172,12 @@ impl Category {
     /// Says the page isn't all there yet, though nothing on it is a planned setting.
     pub fn wip(mut self) -> Self {
         self.wip = true;
+        self
+    }
+
+    /// Keeps it out of search.
+    pub fn unlisted(mut self) -> Self {
+        self.listed = false;
         self
     }
 

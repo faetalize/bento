@@ -259,7 +259,8 @@ shell sends them up off the screen, and the pointer coming near the top edge bri
 - The centre island shows the clock.
 - The right island shows three parts, with a faint line between each: the tray of apps' status
   icons; quick things, like the sound output switcher and the clipboard's button; and the status
-  icons (network, sound, battery and the like), which open the control center.
+  icons (network, sound, battery and the like), which open the control center. While something is
+  in use, its light comes before them, at the island's start, so that nothing else on it moves.
 
 The islands and everything else of this shell's are at depths of their own in the overlay layer,
 under other programs' overlays: each depth is drawn over the ones behind it, and glass melts only
@@ -402,6 +403,26 @@ a list of children named for what they are, their fields as properties and child
 coming out of its button. Every panel over the taskbar comes out the same distance from its edge,
 close enough to melt into it as one piece, never so far that it half melts. Each slides out of
 the taskbar's edge as if from behind it, and back in, its glass flowing out of the taskbar's. Notifications come up over the taskbar's end.
+
+## What's in use shows, and stops from there
+
+While an app sees the screen, hears a microphone or has a camera, both shells show it with one lit
+button, an icon in it for each of the three. It's orange, apart from the accent, which is what's
+on. It isn't in the control center or among the status icons, where it'd be missed. A microphone
+that's muted isn't lit, and its icon stays, faint, so that it can be unmuted.
+
+The button opens what's in use by app: a card each, with a line for each thing the app uses, since
+when, and a button that says what stopping it does. Each stops in the lightest way there is: the
+cast alone, muting the app, and ending the program only where nothing else stops it. Ending is red
+and asks first, in the card, since it stops everything on it.
+
+Over a fullscreen window, which hides the button, an on-screen indicator says what began, for a few
+seconds. Nothing stays over the window, so that a game goes straight to the display while a voice
+chat hears the microphone.
+
+The data program finds what's in use and keeps its history, whichever shell runs. The history is on
+by default, for 30 days, and never has a window's title. bento's settings show it all on Privacy,
+the latest first, and each app's own on the app's page.
 
 ## The tray
 

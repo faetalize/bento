@@ -23,6 +23,8 @@ pub struct PageContext {
     /// The ids of the pages that are, but not all of them yet.
     wip: Rc<Vec<&'static str>>,
     pub brightness: Brightness,
+    /// The app whose page shows, by its desktop entry's id, without `.desktop`, and its name.
+    app: Rc<RefCell<Option<(String, String)>>>,
 }
 
 /// The displays' brightness. Finding the displays takes a moment, so it starts with the app,
@@ -67,7 +69,18 @@ impl PageContext {
             planned: Rc::new(planned),
             wip: Rc::new(wip),
             brightness: Brightness::start(),
+            app: Rc::default(),
         }
+    }
+
+    /// Has the page `app` show the app `id`, called `name`, from when it's opened next.
+    pub fn pick_app(&self, id: &str, name: &str) {
+        *self.app.borrow_mut() = Some((id.to_owned(), name.to_owned()));
+    }
+
+    /// The app the page `app` shows, by its id and its name.
+    pub fn picked_app(&self) -> Option<(String, String)> {
+        self.app.borrow().clone()
     }
 
     /// Marks a widget as the place search jumps to for `anchor`.

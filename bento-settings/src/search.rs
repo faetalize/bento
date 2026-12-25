@@ -29,6 +29,9 @@ pub fn index(sections: &[Section]) -> Vec<Entry> {
     let mut entries = Vec::new();
     for (category_idx, place) in places(sections).iter().enumerate() {
         let category = place.category;
+        if !category.listed {
+            continue;
+        }
         entries.push(Entry {
             category: category_idx,
             anchor: None,

@@ -34,6 +34,7 @@ mod startup;
 mod system;
 mod theme;
 mod title_buttons;
+mod usage;
 mod wallpaper;
 mod workspaces;
 
@@ -73,6 +74,7 @@ pub fn sections() -> Vec<Section> {
             vec![
                 apps(),
                 notifications::category(),
+                usage::privacy(),
                 location::category(),
                 system::category(),
                 about::category(),
@@ -82,7 +84,7 @@ pub fn sections() -> Vec<Section> {
 }
 
 /// What apps get from bento: what starts at login, what reaches the clipboard, and whether X11
-/// apps run.
+/// apps run; and each app's own page.
 fn apps() -> Category {
     Category::settings("apps", "Apps")
         .icon("ph-squares-four-symbolic")
@@ -105,8 +107,10 @@ fn apps() -> Category {
                         .keywords(&["xwayland", "x11", "legacy"]),
                 ),
         )
+        .group(Group::custom(usage::installed))
         .subpage(startup::category())
         .subpage(clipboard::category())
+        .subpage(usage::app())
 }
 
 /// One page with a tab for each, like GNOME's. Each tab keeps its own id, which settings name.
