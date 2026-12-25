@@ -107,6 +107,10 @@ pub enum Msg {
     Overview,
     /// List screencasts.
     Casts,
+    /// List what's using the microphones.
+    MicrophoneUses,
+    /// List what's using the cameras.
+    CameraUses,
     /// Print the running engine's options, actions and window rules.
     Engine,
     /// Print the state the running engine exposes, as JSON.
@@ -173,7 +177,7 @@ pub enum Msg {
         #[arg(value_parser = clap::builder::BoolishValueParser::new())]
         urgent: Option<bool>,
     },
-    /// Stop a PipeWire screencast.
+    /// Stop a PipeWire or an ext-image-copy-capture screencast.
     ///
     /// wlr-screencopy screencasts can't be stopped.
     StopCast {

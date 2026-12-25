@@ -76,6 +76,8 @@ pub struct Stream {
     pub icon: Option<String>,
     /// The app's program, to find its desktop entry by.
     pub binary: Option<String>,
+    /// The process it says it is, which in a sandbox isn't its number outside.
+    pub pid: Option<i32>,
     /// What it plays or records, like a song's or a page's title.
     pub title: Option<String>,
     /// The name of the device it's on.
@@ -96,6 +98,13 @@ pub struct Stream {
     node: Option<u32>,
     /// The name of the sink it's on: its device's, or its device's equalizer's.
     actual: String,
+}
+
+impl Stream {
+    /// Its PipeWire node.
+    pub fn node(&self) -> Option<u32> {
+        self.node
+    }
 }
 
 /// The outputs and the inputs, and the apps on them.
@@ -393,6 +402,12 @@ impl DeviceService {
             .filter(|stream| stream.kept && stream.actual == device)
             .map(|stream| stream.index)
             .collect()
+    }
+
+    /// The inputs, and the apps recording from them.
+    pub fn recording(&self) -> (Vec<Device>, Vec<Stream>) {
+        let state = self.state.borrow();
+        (state.inputs.clone(), state.recording.clone())
     }
 
     fn stream(&self, kind: Kind, index: u32) -> Option<Stream> {
@@ -988,6 +1003,7 @@ fn stream(
         app,
         icon: property("application.icon_name"),
         binary: property("application.process.binary"),
+        pid: property("application.process.id").and_then(|pid| pid.parse().ok()),
         title: property("media.name"),
         device: String::new(),
         volume: f64::from(volumes.max().0) / f64::from(Volume::NORMAL.0),
@@ -1179,6 +1195,7 @@ mod tests {
             app: "app".into(),
             icon: None,
             binary: None,
+            pid: None,
             title: None,
             device: "a".into(),
             volume: 1.,

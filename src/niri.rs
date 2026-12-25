@@ -1034,6 +1034,7 @@ impl State {
         self.niri.refresh_binds(mod_key);
         self.refresh_ipc_outputs();
         self.run_scene_actions();
+        self.tell_data_program_casts();
         self.ipc_refresh();
 
         // Needs to be called after updating the keyboard focus.

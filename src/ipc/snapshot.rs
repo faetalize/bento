@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use bento_ipc::{Cast, Event, Group, KeyboardLayouts, Monitor, Window, Workspace};
+use bento_ipc::{Cast, DeviceUse, Event, Group, KeyboardLayouts, Monitor, Window, Workspace};
 
 /// Who has keyboard focus.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -24,6 +24,8 @@ pub struct Snapshot {
     pub keyboard_layouts: Option<KeyboardLayouts>,
     pub overview_open: bool,
     pub casts: BTreeMap<u64, Cast>,
+    pub microphone_uses: Vec<DeviceUse>,
+    pub camera_uses: Vec<DeviceUse>,
     pub touchpad_on: bool,
 }
 
@@ -165,6 +167,18 @@ impl Snapshot {
             });
         }
 
+        if old.is_none_or(|old| old.microphone_uses != self.microphone_uses) {
+            events.push(Event::MicrophoneUsesChanged {
+                uses: self.microphone_uses.clone(),
+            });
+        }
+
+        if old.is_none_or(|old| old.camera_uses != self.camera_uses) {
+            events.push(Event::CameraUsesChanged {
+                uses: self.camera_uses.clone(),
+            });
+        }
+
         if old.is_none_or(|old| old.touchpad_on != self.touchpad_on) {
             events.push(Event::TouchpadToggled {
                 on: self.touchpad_on,
@@ -290,6 +304,8 @@ mod tests {
                 FocusChanged,
                 OverviewChanged,
                 CastsChanged,
+                MicrophoneUsesChanged,
+                CameraUsesChanged,
                 TouchpadToggled,
             ]
         );

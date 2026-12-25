@@ -45,6 +45,7 @@
             fileset = lib.fileset.unions [
               ./bento-brightness
               ./bento-ipc
+              ./bento-privacy
               ./bento-settings
               ./bento-services
               ./niri-config

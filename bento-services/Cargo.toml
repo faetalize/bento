@@ -19,6 +19,7 @@ libpulse-binding = "2.30"
 libpulse-glib-binding = "2.29"
 libc = "0.2.189"
 bento-brightness = { version = "26.4.0", path = "../bento-brightness" }
+bento-privacy = { version = "26.4.0", path = "../bento-privacy" }
 serde_json.workspace = true
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }

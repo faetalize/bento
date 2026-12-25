@@ -641,12 +641,12 @@ const INDICATOR = 44;
 const [indicating, setIndicating] = createSignal<string | null>(null);
 let going: (() => void) | null = null;
 
-/** Shows the `Indicator` of that name for a moment, in place of another that shows, or keeps it
- * there for longer. */
-export function indicate(name: string) {
+/** Shows the `Indicator` of that name for a moment, or for `stays` milliseconds, in place of another
+ * that shows, or keeps it there for longer. */
+export function indicate(name: string, stays = STAYS) {
   setIndicating(name);
   going?.();
-  going = after(STAYS, () => setIndicating(null));
+  going = after(stays, () => setIndicating(null));
 }
 
 /** An on-screen indicator, for what a key or a switch changed: a pill of glass at the bottom

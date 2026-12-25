@@ -536,11 +536,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bento-privacy"
+version = "26.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bento-services"
 version = "26.4.0"
 dependencies = [
  "async-channel",
  "bento-brightness",
+ "bento-privacy",
  "gio",
  "gio-unix",
  "glib",
@@ -562,6 +571,7 @@ version = "26.4.0"
 dependencies = [
  "bento-brightness",
  "bento-ipc",
+ "bento-privacy",
  "gio",
  "glib-build-tools",
  "glow",

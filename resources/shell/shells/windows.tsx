@@ -1,7 +1,8 @@
 // A shell laid out like Windows 11's: a taskbar along the bottom of each output, its apps in the
-// middle after the start button and the overview's, and at its end, in three areas, the tray, the
-// sound output switcher and the clipboard, and quick settings with the clock and the
-// notifications, then a sliver that shows the desktop.
+// middle after the start button and the overview's, and at its end, in areas, what's using the
+// screen, the microphone and the camera while something is, the tray, the sound output switcher and
+// the clipboard, and quick settings with the clock and the notifications, then a sliver that shows
+// the desktop.
 // Notifications come up over the taskbar's end. The taskbar is in the top layer, so fullscreen
 // windows cover it.
 
@@ -24,6 +25,7 @@ import { OverviewButton } from "bento:modules/overview";
 import { TaskbarApps } from "bento:modules/taskbar";
 import { StartMenu } from "bento:modules/start-menu";
 import { Tray } from "bento:modules/tray";
+import { PrivacyButton, PrivacyNotice, PrivacyPanel, closeWhenIdle } from "bento:modules/privacy";
 import { WorkspaceEditor } from "bento:modules/workspace-editor";
 
 export const meta = {
@@ -70,6 +72,7 @@ export default function Windows() {
       <KeyboardBacklightIndicator />
       <LockKeysIndicator />
       <TouchpadIndicator />
+      <PrivacyNotice />
       <WorkspaceEditor />
     </>
   );
@@ -113,6 +116,9 @@ function Taskbar(props: { output: string }) {
   const [quickButton, setQuickButton] = createSignal<any>(null);
   const [clockButton, setClockButton] = createSignal<any>(null);
   const [clipboardButton, setClipboardButton] = createSignal<any>(null);
+  const privacy = `privacy:${output}`;
+  const [privacyButton, setPrivacyButton] = createSignal<any>(null);
+  closeWhenIdle(privacy);
   const out = () => activeDevice("outputs");
   return (
     <>
@@ -156,12 +162,20 @@ function Taskbar(props: { output: string }) {
               justifyContent: "end", gap: 4,
             }}
           >
-            {/* Three areas, a line between each: the tray, quick things like the sound output
-                switcher and the clipboard, and quick settings with the clock. */}
+            {/* Areas with a line between each: what's in use, while something is, the tray, quick
+                things like the sound output switcher and the clipboard, and quick settings with
+                the clock. */}
             <Divided
               length={24}
               style={{ margin: [0, 4] }}
               groups={[
+                () => (
+                  <PrivacyButton
+                    ref={setPrivacyButton}
+                    radius={6}
+                    onClick={() => popup.toggle(privacy)}
+                  />
+                ),
                 () => <Tray output={output} side="top" gap={over(28)} />,
                 () => (
                   <>
@@ -239,6 +253,9 @@ function Taskbar(props: { output: string }) {
       </Flyout>
       <Flyout output={output} popup={clipboard} from={clipboardButton()} side="top" align="end" gap={over(28)} keyboard>
         <ClipboardHistory onPicked={() => popup.close(clipboard)} />
+      </Flyout>
+      <Flyout output={output} popup={privacy} from={privacyButton()} side="top" align="end" gap={over(28)} keyboard>
+        <PrivacyPanel onClose={() => popup.close(privacy)} />
       </Flyout>
       <Flyout output={output} popup={calendar} from={clockButton()} side="top" align="end" gap={over(40)} keyboard>
         <box style={{ flexDirection: "column", gap: 16, width: 360 }}>

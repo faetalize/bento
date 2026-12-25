@@ -9,9 +9,10 @@
 //! files under `$XDG_RUNTIME_DIR/bento-services` and named by their path. It takes commands on its
 //! stdin, a JSON object per line, like `{ "cmd": "volume", "value": 0.5 }`.
 //!
-//! Without bento's own shell, bento starts it with `--no-shell`, and it does only what bento's
-//! actions need: the brightness, the keyboard's backlight, the sound devices and what plays. It
-//! says only what those actions changed, and takes nothing another shell has, like the
+//! Without bento's own shell, bento starts it with `--no-shell`, and it does only what bento
+//! itself needs: the brightness, the keyboard's backlight, the sound devices and what plays, for
+//! its actions, and what's using the screen, the microphones and the cameras, for its IPC. It says
+//! only that and what those actions changed, and takes nothing another shell has, like the
 //! notifications or the tray.
 
 use std::cell::RefCell;
@@ -33,6 +34,7 @@ use crate::services::equalizer::EqualizerService;
 use crate::services::files::{self, FileSearch};
 use crate::services::media::MediaService;
 use crate::services::places::Places;
+use crate::services::privacy::PrivacyService;
 use crate::services::profiles::ProfileService;
 use crate::services::weather::{Place, WeatherService};
 use crate::services::wifi::WifiService;
@@ -338,6 +340,7 @@ pub fn run() -> glib::ExitCode {
             }
         });
     }
+    let privacy = PrivacyService::start(devices.clone(), say);
     let brightness = BrightnessService::start(|displays| {
         let displays: Vec<Value> = displays
             .iter()
@@ -631,7 +634,9 @@ pub fn run() -> glib::ExitCode {
                 "reboot" => power::reboot(),
                 "power-off" => power::power_off(),
                 other => {
-                    if !action_command(&command, &devices, &brightness, &keyboard, &media) {
+                    if !action_command(&command, &devices, &brightness, &keyboard, &media)
+                        && !privacy_command(&command, &privacy)
+                    {
                         eprintln!("bento-services: no command {other:?}");
                     }
                 }
@@ -653,10 +658,14 @@ pub fn run_no_shell() -> glib::ExitCode {
     let brightness = BrightnessService::start(|_| ());
     let keyboard = KeyboardBacklightService::start(|_| (), say_keyboard_backlight);
     let media = MediaService::start(|_| ());
+    // Which bento's IPC tells the other shell of.
+    let privacy = PrivacyService::start(devices.clone(), say);
     let receiver = commands();
     glib::spawn_future_local(async move {
         while let Ok(command) = receiver.recv().await {
-            if !action_command(&command, &devices, &brightness, &keyboard, &media) {
+            if !action_command(&command, &devices, &brightness, &keyboard, &media)
+                && !privacy_command(&command, &privacy)
+            {
                 let other = command["cmd"].as_str().unwrap_or_default();
                 eprintln!("bento-services --no-shell: no command {other:?}");
             }
@@ -682,6 +691,25 @@ fn commands() -> async_channel::Receiver<Value> {
         std::process::exit(0);
     });
     receiver
+}
+
+/// Does `command` if it's about what's using the screen, the microphones and the cameras. Returns
+/// whether it was.
+fn privacy_command(command: &Value, privacy: &Rc<PrivacyService>) -> bool {
+    let id = command["id"].as_str().unwrap_or_default();
+    match command["cmd"].as_str().unwrap_or_default() {
+        // From bento, as they change.
+        "casts" => privacy.set_casts(&command["casts"]),
+        // How many days the usage history is kept, or nothing for none.
+        "usage-history" => {
+            let days = command["days"].as_u64();
+            privacy.keep_history(days.and_then(|days| days.try_into().ok()));
+        }
+        "privacy-stop" => privacy.stop(id, command["force"].as_bool().unwrap_or(false)),
+        "privacy-unmute" => privacy.unmute(id),
+        _ => return false,
+    }
+    true
 }
 
 /// Says a key changed the keyboard's backlight, for shells to show it.

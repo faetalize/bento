@@ -2,5 +2,5 @@ pub mod client;
 pub mod server;
 
 pub(crate) mod action;
-mod read;
+pub(crate) mod read;
 mod snapshot;
