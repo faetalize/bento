@@ -44,6 +44,7 @@
             # Every workspace member, which cargo reads even to build bento alone.
             fileset = lib.fileset.unions [
               ./bento-brightness
+              ./bento-dates
               ./bento-ipc
               ./bento-privacy
               ./bento-settings

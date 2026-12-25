@@ -6597,6 +6597,32 @@ mod tests {
         renderer.destroy_target(target);
     }
 
+    #[test]
+    fn the_clock_and_the_calendar_follow_how_the_user_writes_dates() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        let shows = |host: &SceneHost, text: &str| {
+            let scene = host.shell.as_ref().unwrap().scene.borrow();
+            scene.find("DP-1", text).first().copied()
+        };
+        click(&mut host, "DP-1", [960., 26.]);
+        settle(&mut host, &mut now);
+        // Until the data program says, as where bento runs, which in tests is no region.
+        let left = |rect: Option<[f32; 4]>| rect.expect("the calendar shows it")[0];
+        assert!(left(shows(&host, "Mo")) < left(shows(&host, "Su")));
+
+        host.data_line(
+            r#"{"type":"formats","locale":"de_DE.UTF-8","hour12":false,"weekStart":null}"#,
+        );
+        settle(&mut host, &mut now);
+        assert!(left(shows(&host, "Mo.")) < left(shows(&host, "So.")));
+        assert!(shows(&host, "Mo").is_none());
+
+        // The user's own first day goes before the region's.
+        host.data_line(r#"{"type":"formats","locale":"de_DE.UTF-8","hour12":false,"weekStart":0}"#);
+        settle(&mut host, &mut now);
+        assert!(left(shows(&host, "So.")) < left(shows(&host, "Mo.")));
+    }
+
     /// Draws the shell's panels on the machine's GPU into PNG files in the folder
     /// `BENTO_SHELL_SHOTS` names, to look at: the glass, which bento's compositing draws, is
     /// stood in for by a plain tint. It needs a GPU, so it's run by hand.

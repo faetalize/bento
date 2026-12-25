@@ -8,7 +8,11 @@ mod services;
 fn main() -> glib::ExitCode {
     // `--data` is what bento before the rename started `bento-shell --data` with, and changes
     // nothing. Without bento's own shell, only what bento's actions need.
-    if std::env::args().any(|arg| arg == "--no-shell") {
+    let has = |flag: &str| std::env::args().any(|arg| arg == flag);
+    if has("--find-time-zone") {
+        return data::run_find_time_zone();
+    }
+    if has("--no-shell") {
         return data::run_no_shell();
     }
     data::run()

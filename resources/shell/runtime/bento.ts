@@ -111,6 +111,8 @@ export function now(ms = 1000): () => Date {
   if (!now) {
     createRoot(() => {
       const [time, setTime] = createSignal(new Date(), { equals: false });
+      // In another time zone it's another time at once, not on the pace's next mark.
+      onData("time-zone", () => setTime(new Date()));
       // On the pace's mark, so that a second ticks as the wall clock's does.
       const tick = () => {
         setTime(new Date());
@@ -122,6 +124,21 @@ export function now(ms = 1000): () => Date {
     clocks.set(ms, now!);
   }
   return now!;
+}
+
+/** What the data program says of how dates are written, or how they are where bento runs. */
+const formats = () => data("formats") ?? { locale: "", hour12: false, weekStart: null };
+
+export function dateText(at: Date, style: string): string {
+  const { locale, hour12 } = formats();
+  return native.date(style, locale, hour12, [
+    at.getFullYear(), at.getMonth() + 1, at.getDate(), at.getHours(), at.getMinutes(),
+  ]) ?? "";
+}
+
+export function weekStart(): number {
+  const { locale, weekStart } = formats();
+  return weekStart ?? native.firstWeekday(locale);
 }
 
 export function log(...parts: unknown[]) {
@@ -496,7 +513,7 @@ export function onAction(
 // The data program's state, as a store each, and its events.
 const DATA_EVENTS = new Set([
   "notification", "wifi-error", "bluetooth-error", "ready", "tray-menu", "files",
-  "brightness-stepped", "keyboard-backlight-stepped",
+  "brightness-stepped", "keyboard-backlight-stepped", "time-zone",
 ]);
 const dataStores = new Map<string, readonly [any, (value: any) => void, () => boolean]>();
 const dataListeners = new Map<string, Set<(event: any) => void>>();
