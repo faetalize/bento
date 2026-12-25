@@ -7039,6 +7039,296 @@ mod tests {
         renderer.destroy_target(target);
     }
 
+    /// Draws the password prompt in each of its states, over each of bento's shells, into PNG files
+    /// in the folder `BENTO_SHELL_SHOTS` names, to look at. What it's asked is made up, and set by
+    /// an action of the shell around it. The scripts are read from the checkout as it runs, so
+    /// changing them builds nothing. It needs a GPU, so it's run by hand.
+    #[test]
+    #[ignore]
+    fn it_draws_the_password_prompt_to_look_at() {
+        use smithay::backend::allocator::{Format as DrmFormat, Fourcc, Modifier};
+
+        const SIZE: [u32; 2] = [1920, 1080];
+        const PROMPT: [u32; 4] = [610, 240, 700, 600];
+        const ALL: [u32; 4] = [0, 0, SIZE[0], SIZE[1]];
+
+        let Some(dir) = std::env::var_os("BENTO_SHELL_SHOTS").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let formats = [DrmFormat {
+            code: Fourcc::Argb8888,
+            modifier: Modifier::Linear,
+        }];
+        let mut renderer = super::super::vk::Renderer::new(None, &formats).unwrap();
+        renderer.set_icon_theme("Adwaita");
+        let target = renderer.create_target((SIZE[0], SIZE[1])).unwrap();
+        // Depth by depth, as bento draws them: a plain tint for the glass at one, over the depths
+        // behind it, then what it shows.
+        let mut shot = |host: &SceneHost, name: &str, [x0, y0, w, h]: [u32; 4]| {
+            let scene = host.shell.as_ref().unwrap().scene.borrow();
+            let tint = if glass::style().0 { 36. } else { 244. };
+            let mut picture: Vec<[f32; 3]> = (0..SIZE[0] * SIZE[1])
+                .map(|i| {
+                    let (x, y) = ((i % SIZE[0]) as f32, (i / SIZE[0]) as f32);
+                    [70. + x / 20., 90., 120. + y / 10.]
+                })
+                .collect();
+            for depth in scene.depths("DP-1") {
+                let items = scene.draw_depth("DP-1", depth);
+                renderer.render(&target, &items, 1.).unwrap();
+                renderer.wait_for_loads();
+                renderer.render(&target, &items, 1.).unwrap();
+                let pixels = renderer.read_back(&target).unwrap();
+                let pieces = glass_of(&items);
+                for (i, under) in picture.iter_mut().enumerate() {
+                    let (x, y) = (i as u32 % SIZE[0], i as u32 / SIZE[0]);
+                    let point = [x as f32 + 0.5, y as f32 + 0.5];
+                    if pieces
+                        .iter()
+                        .any(|(rect, radii, _)| super::super::inside_rounded(point, *rect, *radii))
+                    {
+                        *under = under.map(|c| c * 0.2 + tint * 0.8);
+                    }
+                    // Its pixels are BGRA with the alpha multiplied in.
+                    let px = &pixels[i * 4..][..4];
+                    let alpha = f32::from(px[3]) / 255.;
+                    for c in 0..3 {
+                        under[c] = f32::from(px[2 - c]) + under[c] * (1. - alpha);
+                    }
+                }
+            }
+            let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+            for y in y0..y0 + h {
+                for px in &picture[(y * SIZE[0] + x0) as usize..][..w as usize] {
+                    rgb.extend(px.map(|c| c.clamp(0., 255.) as u8));
+                }
+            }
+            let file = std::fs::File::create(dir.join(format!("{name}.png"))).unwrap();
+            let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&rgb).unwrap();
+        };
+
+        let scripts = std::env::temp_dir().join(format!("bento-prompt-{}", std::process::id()));
+        std::fs::create_dir_all(&scripts).unwrap();
+        let load = |shell: &str| {
+            let main = scripts.join(format!("{shell}.tsx"));
+            let source = r#"import { onAction, useModule } from "bento";
+                import { createSignal } from "solid-js";
+                import { PasswordPrompt } from "bento:modules/password-prompt";
+                import Shell from "bento:shells/SHELL";
+                const meta = { actions: { "ask": { description: "Asks.", args: [{ name: "props", type: "string" }] } } };
+                useModule(import.meta, meta);
+                export default () => {
+                  const [asked, setAsked] = createSignal<any>({ request: null });
+                  onAction("ask", (event: any) => setAsked(JSON.parse(event.args[0])));
+                  return (
+                    <>
+                      <Shell />
+                      <PasswordPrompt
+                        output="DP-1"
+                        request={asked().request}
+                        layout={asked().layout}
+                        choice={asked().choice}
+                        dim={asked().dim}
+                      />
+                    </>
+                  );
+                };"#;
+            std::fs::write(&main, source.replace("SHELL", shell)).unwrap();
+            let mut host = SceneHost::default();
+            let outputs = [(String::from("DP-1"), (SIZE[0] as f32, SIZE[1] as f32))];
+            let stock = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/shell");
+            host.ensure_loaded(
+                &outputs,
+                Some(&stock),
+                &main.to_string_lossy(),
+                None,
+                serde_json::json!({ "gaps": 8 }),
+            );
+            assert_eq!(host.load_error, None);
+            host.set_workspaces(serde_json::json!({
+                "DP-1": [{ "index": 0, "name": null, "active": true, "focused": true, "id": 7 }],
+            }));
+            host.data_line(&DEVICES.replace('\n', " "));
+            let mut now = Instant::now();
+            settle(&mut host, &mut now);
+            (host, now)
+        };
+
+        let ada = serde_json::json!({ "id": "ada", "name": "Ada Lovelace" });
+        let sam = serde_json::json!({ "id": "sam", "name": "Sam Rivera" });
+        let root = serde_json::json!({ "id": "root", "name": "Administrator" });
+        let request = serde_json::json!({
+            "message": "Authentication is required to set the system time.",
+            "action": "org.freedesktop.timedate1.set-time",
+            "users": [ada],
+            "user": "ada",
+            "ask": { "label": "Password", "hidden": true },
+        });
+        // `base` with `more`'s fields in place of its own.
+        let with = |base: &serde_json::Value, more: serde_json::Value| {
+            let mut all = base.clone();
+            for (key, value) in more.as_object().unwrap() {
+                all[key] = value.clone();
+            }
+            all
+        };
+        let several = with(
+            &request,
+            serde_json::json!({ "users": [ada, sam, root], "user": "ada" }),
+        );
+        let long = with(
+            &request,
+            serde_json::json!({
+                "message": "Authentication is required to install 14 packages from “Example \
+                    Community Packages”, a source this computer hasn't used before, and to trust it \
+                    for updates from now on. The packages replace versions that came with the \
+                    system: example-runtime, example-codecs-extra, example-kernel-modules and 11 \
+                    more. Software from this source can read and change everything on this computer, \
+                    and isn't checked by the makers of your system. Removing it later won't bring \
+                    back the versions it replaced.",
+                "action": "/usr/bin/example-installer --add-source https://packages.example.org/community/x86_64 --trust --replace example-runtime example-codecs-extra example-kernel-modules",
+            }),
+        );
+        let ask = |host: &mut SceneHost, now: &mut Instant, props: serde_json::Value| {
+            host.shell_action("ask", &[props.to_string()], Some(String::from("DP-1")));
+            settle(host, now);
+        };
+        // The characters typed, as dots: an input has no way to hide them yet.
+        let typed = |host: &mut SceneHost, now: &mut Instant| {
+            type_keys(host, &["•"; 9]);
+            settle(host, now);
+        };
+
+        let (mut host, mut now) = load("unix");
+        ask(
+            &mut host,
+            &mut now,
+            serde_json::json!({ "request": request }),
+        );
+        shot(&host, "empty", PROMPT);
+        typed(&mut host, &mut now);
+        shot(&host, "typed", PROMPT);
+        shot(&host, "over-unix", ALL);
+        ask(
+            &mut host,
+            &mut now,
+            serde_json::json!({ "request": request, "dim": false }),
+        );
+        shot(&host, "over-unix-not-dimmed", ALL);
+        let checking = with(&request, serde_json::json!({ "checking": true }));
+        ask(
+            &mut host,
+            &mut now,
+            serde_json::json!({ "request": checking }),
+        );
+        shot(&host, "checking", PROMPT);
+        let wrong = with(
+            &request,
+            serde_json::json!({ "error": "Wrong password. Try again." }),
+        );
+        ask(&mut host, &mut now, serde_json::json!({ "request": wrong }));
+        shot(&host, "wrong", PROMPT);
+        ask(&mut host, &mut now, serde_json::json!({ "request": null }));
+        ask(
+            &mut host,
+            &mut now,
+            serde_json::json!({ "request": several }),
+        );
+        shot(&host, "users-list", PROMPT);
+        let user = middle_of(&host, "DP-1", "Ada Lovelace");
+        click(&mut host, "DP-1", user);
+        settle(&mut host, &mut now);
+        shot(&host, "users-list-open", PROMPT);
+        ask(
+            &mut host,
+            &mut now,
+            serde_json::json!({ "request": several, "choice": "faces" }),
+        );
+        shot(&host, "users-faces", PROMPT);
+        let finger = with(
+            &request,
+            serde_json::json!({ "ask": {
+                "wait": "Place your finger on the fingerprint reader",
+                "icon": "auth-fingerprint-symbolic",
+            } }),
+        );
+        ask(
+            &mut host,
+            &mut now,
+            serde_json::json!({ "request": finger }),
+        );
+        shot(&host, "fingerprint", PROMPT);
+        let code = with(
+            &request,
+            serde_json::json!({ "ask": { "label": "Verification code", "hidden": false } }),
+        );
+        ask(&mut host, &mut now, serde_json::json!({ "request": code }));
+        type_keys(&mut host, &["4", "0", "7", "1"]);
+        settle(&mut host, &mut now);
+        shot(&host, "code", PROMPT);
+        ask(&mut host, &mut now, serde_json::json!({ "request": null }));
+        ask(&mut host, &mut now, serde_json::json!({ "request": long }));
+        shot(&host, "long", PROMPT);
+        // More than the output has room for.
+        let message = long["message"].as_str().unwrap().repeat(9);
+        let longest = with(
+            &long,
+            serde_json::json!({ "message": message, "users": [ada, sam, root] }),
+        );
+        ask(
+            &mut host,
+            &mut now,
+            serde_json::json!({ "request": longest }),
+        );
+        shot(&host, "longest", ALL);
+        ask(&mut host, &mut now, serde_json::json!({ "request": null }));
+        // The other layout.
+        ask(
+            &mut host,
+            &mut now,
+            serde_json::json!({ "request": request, "layout": "line" }),
+        );
+        typed(&mut host, &mut now);
+        shot(&host, "line", PROMPT);
+        ask(
+            &mut host,
+            &mut now,
+            serde_json::json!({ "request": wrong, "layout": "line" }),
+        );
+        shot(&host, "line-wrong", PROMPT);
+        ask(
+            &mut host,
+            &mut now,
+            serde_json::json!({ "request": long, "layout": "line" }),
+        );
+        shot(&host, "line-long", PROMPT);
+        ask(
+            &mut host,
+            &mut now,
+            serde_json::json!({ "request": several, "layout": "line" }),
+        );
+        shot(&host, "line-users", PROMPT);
+
+        let (mut host, mut now) = load("windows");
+        ask(
+            &mut host,
+            &mut now,
+            serde_json::json!({ "request": request }),
+        );
+        typed(&mut host, &mut now);
+        shot(&host, "over-windows", ALL);
+        glass::set_dark(true);
+        ask(&mut host, &mut now, serde_json::json!({ "request": wrong }));
+        shot(&host, "dark", PROMPT);
+        glass::set_dark(false);
+        std::fs::remove_dir_all(&scripts).unwrap();
+        renderer.destroy_target(target);
+    }
+
     #[test]
     fn only_where_the_scene_changed_is_drawn_again() {
         let shape = |x: f32, opacity: f32| Item::Shape {
