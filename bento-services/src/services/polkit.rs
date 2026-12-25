@@ -310,7 +310,7 @@ impl Agent {
             "BeginAuthentication" => {
                 let id = self.last.get() + 1;
                 self.last.set(id);
-                match asked(id, parameters) {
+                match asked(id, parameters, Path::new("/proc")) {
                     Ok(mut asked) => {
                         asked["type"] = json!("authentication-asked");
                         let cookie = asked["cookie"].as_str().unwrap_or_default().to_owned();
@@ -425,8 +425,8 @@ async fn session(bus: &DBusConnection) -> Option<String> {
 }
 
 /// What polkit asks with `BeginAuthentication`'s `parameters`, as bento gets it, or why it can't
-/// be asked.
-fn asked(id: u64, parameters: &Variant) -> Result<Value, &'static str> {
+/// be asked. `proc` is where the system's processes are, `/proc`.
+fn asked(id: u64, parameters: &Variant, proc: &Path) -> Result<Value, &'static str> {
     let text = |at: usize| {
         parameters
             .child_value(at)
@@ -440,10 +440,11 @@ fn asked(id: u64, parameters: &Variant) -> Result<Value, &'static str> {
             details.insert_value(key, &entry.child_value(1));
         }
     }
-    // What `pkexec` runs says more than that it's `pkexec` running something.
-    let command: Option<String> = dbus::lookup(&details, "command_line")
-        .or_else(|| dbus::lookup(&details, "program"))
-        .filter(|command: &String| !command.trim().is_empty());
+    // What `pkexec` runs says more than that it's `pkexec` running something. polkit keeps it to
+    // itself, but for which process it is.
+    let caller: Option<String> = dbus::lookup(&details, "polkit.caller-pid");
+    let command =
+        caller.and_then(|pid| pkexec_command(&proc.join(pid.parse::<u32>().ok()?.to_string())));
     // polkit has put the members of the groups that can in it already.
     let uids = parameters.child_value(5).iter().filter_map(|identity| {
         let details = VariantDict::new(Some(&identity.child_value(1)));
@@ -469,6 +470,58 @@ fn asked(id: u64, parameters: &Variant) -> Result<Value, &'static str> {
             "id": user.login, "name": user.name, "picture": user.picture,
         })).collect::<Vec<_>>(),
     }))
+}
+
+/// The command that the process in `process`, its folder in `/proc`, is to run, if it's `pkexec`
+/// and is given one.
+fn pkexec_command(process: &Path) -> Option<String> {
+    let status = std::fs::read_to_string(process.join("status")).ok()?;
+    let field = |name: &str| {
+        let line = status.lines().find_map(|line| line.strip_prefix(name));
+        line.map(|line| line.split_whitespace().collect::<Vec<_>>())
+    };
+    // Its effective user is the second. Anyone can name a program `pkexec`, but only the real one
+    // runs as root.
+    if field("Name:")? != ["pkexec"] || field("Uid:")?.get(1) != Some(&"0") {
+        return None;
+    }
+    let line = std::fs::read(process.join("cmdline")).ok()?;
+    let line = line.strip_suffix(b"\0").unwrap_or(&line);
+    let mut args = line
+        .split(|byte| *byte == 0)
+        .map(String::from_utf8_lossy)
+        .skip(1)
+        .peekable();
+    // Its own options come before the command.
+    while let Some(option) = args.next_if(|arg| arg.starts_with('-')) {
+        match &*option {
+            "--user" | "-u" => drop(args.next()),
+            "--disable-internal-agent" | "--keep-cwd" => (),
+            // One it has since: better no command than a wrong one.
+            _ => return None,
+        }
+    }
+    let command: Vec<String> = args.map(|arg| shown(&arg)).collect();
+    (!command.is_empty()).then(|| command.join(" "))
+}
+
+/// An argument as a shell takes it, quoted where it needs to be to tell where it ends. What would
+/// break the line or turn its direction around, to pass for something else, is written out.
+fn shown(arg: &str) -> String {
+    let turns = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let mut text = String::new();
+    for c in arg.chars() {
+        if c.is_control() || turns(c) {
+            text.extend(c.escape_default());
+        } else {
+            text.push(c);
+        }
+    }
+    let plain = |c: char| c.is_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        return text;
+    }
+    glib::shell_quote(&text).to_string_lossy().into_owned()
 }
 
 struct User {
@@ -570,7 +623,7 @@ mod tests {
         // Nobody has this one.
         let nobody = 4_111_111_111;
         let from = begin("a-cookie", &[], &[nobody, 0, me]);
-        let asked_ = asked(7, &from).unwrap();
+        let asked_ = asked(7, &from, Path::new("/proc")).unwrap();
         assert_eq!(asked_["id"], 7);
         assert_eq!(asked_["cookie"], "a-cookie");
         assert_eq!(asked_["message"], "Set the time.");
@@ -582,14 +635,68 @@ mod tests {
         // The user themself first, whoever polkit names first.
         assert_eq!(asked_["user"], user(me).unwrap().login);
 
-        let pkexec = [
-            ("program", "/usr/bin/tee"),
-            ("command_line", "tee /etc/environment"),
-        ];
-        let asked_ = asked(8, &begin("b", &pkexec, &[0])).unwrap();
-        assert_eq!(asked_["action"], "tee /etc/environment");
-        assert_eq!(asked_["user"], "root");
-        assert!(asked(9, &begin("c", &[], &[nobody])).is_err());
+        let none = begin("c", &[], &[nobody]);
+        assert!(asked(9, &none, Path::new("/proc")).is_err());
+    }
+
+    /// polkit says which process asks and nothing of what `pkexec` is to run.
+    #[test]
+    fn what_pkexec_runs_is_shown_whole_and_only_for_pkexec() {
+        let proc = std::env::temp_dir().join(format!("bento-pkexec-{}", std::process::id()));
+        let action = |name: &str, effective: u32, args: &[&str]| {
+            let process = proc.join("4242");
+            std::fs::create_dir_all(&process).unwrap();
+            let status = format!("Name:\t{name}\nPid:\t4242\nUid:\t1000\t{effective}\t0\t0\n");
+            std::fs::write(process.join("status"), status).unwrap();
+            let args: String = args.iter().map(|arg| format!("{arg}\0")).collect();
+            std::fs::write(process.join("cmdline"), args).unwrap();
+            let pids = [
+                ("polkit.caller-pid", "4242"),
+                ("polkit.subject-pid", "4000"),
+            ];
+            let asked = asked(1, &begin("a", &pids, &[0]), &proc).unwrap();
+            asked["action"].as_str().unwrap().to_owned()
+        };
+        let pkexec = |args: &[&str]| action("pkexec", 0, args);
+        assert_eq!(
+            pkexec(&["pkexec", "tee", "/etc/environment"]),
+            "tee /etc/environment"
+        );
+        // Without its own options, but with the command's.
+        assert_eq!(
+            pkexec(&[
+                "/usr/bin/pkexec",
+                "--user",
+                "sam",
+                "--keep-cwd",
+                "ls",
+                "--user",
+                "-l"
+            ]),
+            "ls --user -l"
+        );
+        // Where one argument ends shows, and none can break the line to look like bento's words.
+        assert_eq!(
+            pkexec(&["pkexec", "sh", "-c", "rm -r /srv", "", "a\nb\u{202e}"]),
+            r"sh -c 'rm -r /srv' '' 'a\nb\u{202e}'"
+        );
+
+        let own = "org.example.set-time";
+        // It says itself that it runs a shell.
+        assert_eq!(pkexec(&["pkexec"]), own);
+        // Anyone can call a program that, but not run it as root.
+        assert_eq!(action("pkexec", 1000, &["pkexec", "true"]), own);
+        assert_eq!(action("timedated", 0, &["timedated", "x"]), own);
+        std::fs::remove_dir_all(&proc).unwrap();
+        assert_eq!(
+            asked(
+                1,
+                &begin("a", &[("polkit.caller-pid", "4242")], &[0]),
+                &proc
+            )
+            .unwrap()["action"],
+            own
+        );
     }
 
     /// A message bus of the test's own, standing in for the system's.
