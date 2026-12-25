@@ -208,6 +208,12 @@ impl Niri {
         let _ = writeln!(running.stdin, "{command}");
     }
 
+    /// Whether the data program runs, for bento's own shell.
+    pub fn serves_shell(&self) -> bool {
+        let running = self.data_program.running.as_ref();
+        running.is_some_and(|running| !running.no_shell)
+    }
+
     /// Changes the focused monitor's brightness by `by`, from -1 to 1. Its model and serial
     /// number find it where ddcutil doesn't say its connector.
     pub fn step_brightness(&mut self, by: f64) {
@@ -329,6 +335,7 @@ impl Niri {
                 return;
             }
         };
+        self.reset_authentication();
         self.data_program.running = Some(Running {
             child,
             stdin,
@@ -388,6 +395,7 @@ impl Niri {
             let _ = running.child.kill();
             let _ = running.child.wait();
         }
+        self.reset_authentication();
         self.retry_data_program();
     }
 
@@ -412,6 +420,9 @@ impl Niri {
         let Ok(data) = serde_json::from_str::<serde_json::Value>(line) else {
             return;
         };
+        if self.authentication_data(&data) {
+            return;
+        }
         let event = match data["type"].as_str() {
             Some("brightness-stepped") => Some(Event::BrightnessChanged {
                 display: data["id"].as_str().unwrap_or_default().to_owned(),
@@ -448,11 +459,7 @@ impl Niri {
         if data["type"] == "privacy" {
             self.data_program.uses = DeviceUses::from_data(&data);
         }
-        let for_shell = self
-            .data_program
-            .running
-            .as_ref()
-            .is_some_and(|running| !running.no_shell);
+        let for_shell = self.serves_shell();
         match &mut self.scene {
             Some(scene) => scene.data_line(line),
             None if for_shell => {

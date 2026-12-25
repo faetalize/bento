@@ -313,4 +313,16 @@ fn an_overlay_surface_takes_the_keyboard_from_bentos_shell() {
         "what's above the shell gets the keys"
     );
     assert!(!f.niri().keyboard_held());
+
+    // The password prompt is in front of it, and has the keys before it.
+    let scene = f.niri().scene.as_mut().unwrap();
+    scene.data_line(
+        r#"{"type":"authentication","request":{"id":1,"message":"Set the time.","action":"a","users":[{"id":"ada","name":"Ada","picture":null}],"user":"ada","ask":null,"note":null,"error":null,"checking":false,"turn":1}}"#,
+    );
+    f.double_roundtrip(id);
+    assert!(f.niri().shell_holds_keyboard());
+    let scene = f.niri().scene.as_mut().unwrap();
+    scene.data_line(r#"{"type":"authentication","request":null}"#);
+    f.double_roundtrip(id);
+    assert!(!f.niri().shell_holds_keyboard());
 }

@@ -4,6 +4,7 @@ extern crate tracing;
 #[cfg(feature = "dbus")]
 pub mod a11y;
 pub mod animation;
+pub mod authentication;
 pub mod backend;
 pub mod capture;
 pub mod cli;

@@ -4,7 +4,7 @@
 // into what's using the screen, the microphone and the camera, while something is. While a window
 // is fullscreen on their output the islands leave the screen, and the pointer at the top edge
 // brings them back. The launcher, the on-screen indicators and the workspace editor come and go on
-// the focused output.
+// the focused output, and so does the password prompt, over everything.
 
 import {
   Surface, after, bentoStyle, focusedOutput, fullscreen, outputs, useOutput,
@@ -23,6 +23,7 @@ import { KeyboardBacklightIndicator, LockKeysIndicator } from "bento:modules/key
 import { TouchpadIndicator } from "bento:modules/touchpad";
 import { PrivacyNotice } from "bento:modules/privacy";
 import { WorkspaceEditor } from "bento:modules/workspace-editor";
+import { PasswordPrompt } from "bento:modules/password-prompt";
 
 // How near the top edge the pointer brings the islands back over a fullscreen window, and how
 // long after it leaves them they go again, in milliseconds.
@@ -59,6 +60,7 @@ export default function Unix() {
       <TouchpadIndicator />
       <PrivacyNotice />
       <WorkspaceEditor />
+      <PasswordPrompt />
     </>
   );
 }

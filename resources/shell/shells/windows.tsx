@@ -27,6 +27,7 @@ import { StartMenu } from "bento:modules/start-menu";
 import { Tray } from "bento:modules/tray";
 import { PrivacyButton, PrivacyNotice, PrivacyPanel, closeWhenIdle } from "bento:modules/privacy";
 import { WorkspaceEditor } from "bento:modules/workspace-editor";
+import { PasswordPrompt } from "bento:modules/password-prompt";
 
 export const meta = {
   settings: {
@@ -74,6 +75,7 @@ export default function Windows() {
       <TouchpadIndicator />
       <PrivacyNotice />
       <WorkspaceEditor />
+      <PasswordPrompt />
     </>
   );
 }

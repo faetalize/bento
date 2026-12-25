@@ -314,6 +314,10 @@ export function command(cmd: string, fields: object = {}) {
   native.data(JSON.stringify({ cmd, ...fields }));
 }
 
+export function authenticate(node: any) {
+  if (node?.input) native.authenticate(node.input.field);
+}
+
 const running = new Map<number, (code: number) => void>();
 let nextRun = 0;
 
@@ -868,14 +872,18 @@ function keyboardHolder(): Node | null {
     : null;
 }
 
-let holding = false;
+let holding = "";
 
 function updateKeyboard() {
   const holder = keyboardHolder();
   if (focusedInput && surfaceOf(focusedInput) !== holder) focusInput(null);
-  if (holding !== Boolean(holder)) {
-    holding = Boolean(holder);
-    native.keyboard(holding);
+  // In front of other programs' overlays, it has the keyboard before them.
+  const { layer, z = 1 } = holder?.own ?? {};
+  const first = layer === "overlay" && z >= 0;
+  const now = !holder ? "" : first ? "first" : "holds";
+  if (holding !== now) {
+    holding = now;
+    native.keyboard(now !== "", now === "first");
   }
 }
 
@@ -1288,6 +1296,7 @@ function focusInput(node: Node | null) {
   if (focusedInput === node) return;
   const before = focusedInput;
   focusedInput = node;
+  native.typing(node?.input?.field ?? -1);
   if (before?.input) {
     before.focused = false;
     before.input.focusChanged(false);
@@ -1389,6 +1398,10 @@ function makeInput(node: Node) {
     set(name, value) {
       if (name === "value") {
         input.setText(value ?? "");
+      } else if (name === "secret") {
+        // What was typed goes as it changes.
+        native.set(field, JSON.stringify({ secret: Boolean(value) }));
+        show(native.edit(field, "{}"));
       } else if (name === "placeholder") {
         placeholder = value ?? "";
         showHint(input.current);
@@ -1409,7 +1422,8 @@ function makeInput(node: Node) {
     },
     setText(text) {
       native.set(field, JSON.stringify({ text: String(text) }));
-      input.current = String(text);
+      // As bento has it, which for a secret one is dots.
+      input.current = read<any>(native.edit(field, "{}"), null)?.text ?? String(text);
       show(native.edit(field, "{}"));
     },
     key(event) {

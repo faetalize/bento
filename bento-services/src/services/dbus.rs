@@ -109,6 +109,24 @@ pub fn watch_name(
     NameWatch(Some(Box::new(move || gio::bus_unwatch_name(id))))
 }
 
+/// Like [`watch_name`], starting the program that has the name if the bus knows how, and saying
+/// who has it.
+pub fn watch_started_name(
+    bus_type: BusType,
+    name: &str,
+    appeared: impl Fn(DBusConnection, &str) + 'static,
+    vanished: impl Fn() + 'static,
+) -> NameWatch {
+    let id = gio::bus_watch_name(
+        bus_type,
+        name,
+        BusNameWatcherFlags::AUTO_START,
+        move |bus, _, owner| appeared(bus, owner),
+        move |_, _| vanished(),
+    );
+    NameWatch(Some(Box::new(move || gio::bus_unwatch_name(id))))
+}
+
 /// Like [`watch_name`], on a connection that's already open.
 pub fn watch_name_on(
     bus: &DBusConnection,

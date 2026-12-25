@@ -254,6 +254,8 @@ pub struct Niri {
     pub scene: Option<crate::scene::host::SceneHost>,
     /// The data program, which does what the shell and bento's own actions ask of it.
     pub data_program: crate::data_program::DataProgram,
+    /// Who's asked to authenticate, when an app needs admin rights.
+    pub authentication: crate::authentication::Authentication,
     /// The frames that took bento's main thread longer than their output has, since they were
     /// last told in the log.
     slow_frames: SlowFrames,
@@ -3084,6 +3086,7 @@ impl Niri {
             event_loop,
             scene: None,
             data_program: Default::default(),
+            authentication: Default::default(),
             slow_frames: SlowFrames::new(Instant::now()),
             scene_timer: None,
             scheduler,
@@ -4339,6 +4342,15 @@ impl Niri {
     fn is_above_shell(&self, focus: &KeyboardFocus) -> bool {
         match focus {
             KeyboardFocus::Layout { .. } | KeyboardFocus::Overview => false,
+            // What the shell shows in front of the overlay surfaces has the keyboard before them.
+            KeyboardFocus::LayerShell { .. }
+                if self
+                    .scene
+                    .as_ref()
+                    .is_some_and(|s| s.wants_keyboard_first()) =>
+            {
+                false
+            }
             KeyboardFocus::LayerShell { surface } => self.global_space.outputs().any(|output| {
                 layer_map_for_output(output)
                     .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
@@ -5509,7 +5521,7 @@ impl Niri {
         let moving = scene.advance_with(Instant::now(), slowdown, response);
         let activation = &mut self.activation_state;
         let commands = scene.commands(|| activation.create_external_token(None).0.to_string());
-        for command in commands {
+        for command in self.authentication_commands(commands) {
             self.data_command(&command);
         }
         let scene = self.scene.as_mut().unwrap();

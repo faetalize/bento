@@ -354,6 +354,11 @@ declare module "bento" {
     /** What it holds, set again whenever it changes. */
     value?: string;
     placeholder?: string;
+    /** Hides what's typed, as for a password: it shows a dot for each character, and scripts get
+     * no more than the dots either, from `text`, `onInput` and `onSubmit`, nor which keys are
+     * typed, but for those like Return, Escape and the arrows. What's typed goes to polkit with
+     * `authenticate()`, and it's emptied when this changes. */
+    secret?: boolean;
     /** Every change to what it holds. */
     onInput?: (text: string) => void;
     /** Enter. */
@@ -430,7 +435,7 @@ declare module "bento" {
     reserve?: boolean | number;
     /** Whether it takes the keyboard from the apps: never, after a press on it until a press
      * elsewhere (`"on-demand"`), or as long as it shows (`"exclusive"`). Of those that want it,
-     * the frontmost has it. Keys go to the focused input in it first, then to `onKey`, and
+     * the frontmost has it, other programs' overlays included. Keys go to the focused input in it first, then to `onKey`, and
      * Escape, unless something used it, to `onEscape`. */
     keyboard?: "none" | "on-demand" | "exclusive";
     /** A key, while it has the keyboard: `true` says it was used. */
@@ -1055,6 +1060,9 @@ declare module "bento" {
     "file-search": { available: boolean };
     /** Who the user is: their name, and their picture's path, if they have one. */
     user: { name: string; picture: string | null };
+    /** What polkit asks someone to authenticate for, or `null` while it asks nothing. It asks
+     * only while the shell says it has a prompt, with the `authentication-prompt` command. */
+    authentication: { request: AuthenticationRequest | null };
     /** The files opened lately that are still there, the latest first, 20 at most, as apps
      * tell GTK. */
     recent: { files: RecentFile[] };
@@ -1080,6 +1088,42 @@ declare module "bento" {
           days: { date: string; label: string; icon: string; min: number; max: number }[];
         };
   }
+
+  /** Something an app needs admin rights for, as polkit and the system's login word it. */
+  export interface AuthenticationRequest {
+    id: number;
+    /** What the app wants to do. */
+    message: string;
+    /** Which action it's for: the command `pkexec` runs, or else polkit's name of the action. */
+    action: string;
+    /** Who can give the rights. */
+    users: AuthenticationUser[];
+    /** Who's asked now, by their `id`. */
+    user: string;
+    /** What to type, hidden or not; or what to do instead, like touching the fingerprint reader;
+     * or that it ended and can be tried again. `null` until the login says. */
+    ask: { label: string; hidden: boolean } | { wait: string } | { retry: true } | null;
+    /** What the login says about what it asks, like that the account is locked. */
+    note: string | null;
+    /** What went wrong last, like a wrong password. */
+    error: string | null;
+    /** Whether what was typed is being checked. */
+    checking: boolean;
+    /** Another one each time what was typed is done with, for the field to be emptied. */
+    turn: number;
+  }
+
+  export interface AuthenticationUser {
+    /** Their login, like `ada`. */
+    id: string;
+    name: string;
+    /** Their picture's path, if they have one. */
+    picture: string | null;
+  }
+
+  /** Answers what `authentication` asks with what's typed into `input`, which goes to polkit's
+   * helper and nowhere else. */
+  export function authenticate(input: InputNode): void;
 
   /** The data program's latest of `kind`, as a store, or `undefined` until it says. */
   export function data<K extends keyof Data>(kind: K): Data[K] | undefined;
@@ -1237,6 +1281,15 @@ declare module "bento" {
     "media-volume": { player: string; value: number };
     /** Asks a player to bring its window to the front. */
     "media-raise": { player: string };
+    /** Says whether the shell has a password prompt, which makes bento what polkit asks through.
+     * A shell loaded again says it again. */
+    "authentication-prompt": { on: boolean };
+    /** Asks someone else of those who can give the rights, by their `id`. */
+    "authentication-user": { id: string };
+    /** Starts over what ended by itself. */
+    "authentication-retry": {};
+    /** Refuses what's asked. */
+    "authentication-cancel": {};
     /** Copies a clipboard entry again. */
     "clipboard-copy": { id: number };
     "clipboard-delete": { id: number };

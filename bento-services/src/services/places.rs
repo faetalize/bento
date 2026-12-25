@@ -243,7 +243,7 @@ fn fallback_user() -> Value {
     json!({ "type": "user", "name": name, "picture": picture })
 }
 
-fn readable(path: &Path) -> bool {
+pub(super) fn readable(path: &Path) -> bool {
     std::fs::File::open(path).is_ok_and(|file| file.metadata().is_ok_and(|meta| meta.is_file()))
 }
 

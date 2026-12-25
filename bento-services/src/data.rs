@@ -34,6 +34,7 @@ use crate::services::equalizer::EqualizerService;
 use crate::services::files::{self, FileSearch};
 use crate::services::media::MediaService;
 use crate::services::places::Places;
+use crate::services::polkit::Agent;
 use crate::services::privacy::PrivacyService;
 use crate::services::profiles::ProfileService;
 use crate::services::weather::{Place, WeatherService};
@@ -454,6 +455,7 @@ pub fn run() -> glib::ExitCode {
     let media = MediaService::start(say);
     let file_search = FileSearch::start(say);
     let places = Places::start(say);
+    let agent = Agent::new(gio::BusType::System, say);
     let tray = Tray::start(|items| {
         let items: Vec<Value> = items
             .iter()
@@ -604,6 +606,11 @@ pub fn run() -> glib::ExitCode {
                         }
                     });
                 }
+                "authentication-agent" => agent.serve(command["on"].as_bool().unwrap_or(false)),
+                "authentication-done" => agent.done(
+                    command["id"].as_u64().unwrap_or(0),
+                    command["ok"].as_bool().unwrap_or(false),
+                ),
                 "clipboard-copy" => clipboard.copy(command["id"].as_u64().unwrap_or(0)),
                 "clipboard-delete" => clipboard.delete(command["id"].as_u64().unwrap_or(0)),
                 "clipboard-clear" => clipboard.clear(),
