@@ -148,12 +148,13 @@ mod tests {
             "power",
             "mouse-and-touchpad",
             "apps",
-            "location",
         ] {
             assert!(wip.contains(&id), "{id} isn't WIP: {wip:?}");
         }
         // A page that isn't in the app at all is Planned, not WIP.
         assert!(!wip.contains(&"audio"), "{wip:?}");
+        // All of it is there.
+        assert!(!wip.contains(&"location"), "{wip:?}");
     }
 
     #[test]

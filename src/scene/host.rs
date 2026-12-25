@@ -5062,10 +5062,14 @@ mod tests {
             .clone();
         let short = texts
             .iter()
-            .find(|t| t.split(' ').count() == 3 && t.len() <= 10)
+            .find(|t| t.contains(", ") && t.split(' ').count() == 3)
             .unwrap()
             .clone();
-        let long = texts.iter().find(|t| t.contains(", ")).cloned();
+        // With the year too.
+        let long = texts
+            .iter()
+            .find(|t| t.contains(", ") && t.split(' ').count() == 4)
+            .cloned();
         (time, short, long)
     }
 

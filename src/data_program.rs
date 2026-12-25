@@ -24,7 +24,6 @@ unsafe extern "C" {
 }
 
 /// How long after the data program went it's started again.
-
 const RETRY: Duration = Duration::from_secs(5);
 
 /// How many lines are kept for bento's own shell before it's there, the oldest going first.
