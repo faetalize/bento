@@ -176,11 +176,11 @@ pub async fn find() -> Result<String, String> {
     let place = glib::future_with_timeout(PATIENCE, receiver.recv()).await;
     drop(locator);
     let Ok(Ok((latitude, longitude))) = place else {
-        return Err(String::from("GeoClue couldn't tell where you are"));
+        return Err(String::from("GeoClue couldn’t tell where you are"));
     };
     zone_at(latitude, longitude)
         .await
-        .ok_or_else(|| String::from("Couldn't look up the time zone. Is the internet there?"))
+        .ok_or_else(|| String::from("Couldn’t look up the time zone. Is the internet there?"))
 }
 
 /// The system's time zone, like `Europe/Paris`.

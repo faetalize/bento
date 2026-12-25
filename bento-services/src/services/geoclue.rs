@@ -59,7 +59,7 @@ impl Locator {
     pub async fn start(found: impl Fn(f64, f64) + 'static) -> Result<Rc<Self>, String> {
         let bus = dbus::bus(BusType::System)
             .await
-            .ok_or("The system's message bus can't be reached")?;
+            .ok_or("The system’s message bus can’t be reached")?;
         let this = Rc::new(Self {
             bus: bus.clone(),
             client: RefCell::default(),
@@ -69,7 +69,7 @@ impl Locator {
         });
         let client = call(&bus, MANAGER_PATH, MANAGER, "CreateClient", None)
             .await
-            .map_err(|_| "GeoClue, which finds where you are, isn't there")?
+            .map_err(|_| "GeoClue, which finds where you are, isn’t there")?
             .child_value(0)
             .str()
             .unwrap_or_default()
@@ -117,9 +117,9 @@ impl Locator {
         }
         match started {
             Ok(_) => Ok(this),
-            Err(err) if denied(&err) => Err(String::from(
-                "GeoClue doesn't let bento find where you are",
-            )),
+            Err(err) if denied(&err) => {
+                Err(String::from("GeoClue doesn’t let bento find where you are"))
+            }
             Err(err) => Err(message(&err)),
         }
     }
@@ -158,10 +158,7 @@ impl Locator {
         if let Some(agent) = self.agent.take() {
             let _ = self.bus.unregister_object(agent);
         }
-        let client = self
-            .client
-            .take()
-            .and_then(|client| dbus::object(&client));
+        let client = self.client.take().and_then(|client| dbus::object(&client));
         if let Some(client) = client {
             let bus = self.bus.clone();
             glib::spawn_future_local(async move {

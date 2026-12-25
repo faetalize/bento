@@ -1,6 +1,6 @@
-//! Where the user is, which the shell's weather is for: a place found by its name, or its
-//! coordinates typed in. The search asks Open-Meteo (open-meteo.com), which the weather comes
-//! from too, and sends it only what's typed.
+//! The Time & Region page: the clock, the region, and where the user is, which the shell's weather
+//! is for: a place found by its name, or its coordinates typed in. The search asks Open-Meteo
+//! (open-meteo.com), which the weather comes from too, and sends it only what's typed.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -36,11 +36,49 @@ fn longitude() -> Setting {
 
 pub fn category() -> Category {
     // Its id is `location`, which settings name.
-    // It has only the location so far, nothing of time or region.
     Category::settings("location", "Time & Region")
-        .wip()
         .icon("ph-map-pin-symbolic")
-        .keywords(&["location", "weather", "city", "place", "where", "forecast"])
+        .keywords(&[
+            "location", "weather", "city", "place", "where", "forecast", "clock", "date", "locale",
+        ])
+        .group(
+            Group::custom(super::clock::build)
+                .search_item(
+                    "clock.automatic",
+                    "Automatic Date & Time",
+                    &["ntp", "clock", "synchronize"],
+                )
+                .search_item("clock.time", "Date & Time", &["clock", "set"])
+                .search_item(
+                    "clock.automatic-zone",
+                    "Automatic Time Zone",
+                    &["timezone", "travel", "geoclue"],
+                )
+                .search_item("clock.zone", "Time Zone", &["timezone", "utc", "city"])
+                .search_item(
+                    "clock.format",
+                    "Clock Format",
+                    &["12-hour", "24-hour", "am", "pm"],
+                ),
+        )
+        .group(
+            Group::custom(super::region::build)
+                .search_item(
+                    "region.language",
+                    "Language",
+                    &["locale", "translation", "lang"],
+                )
+                .search_item(
+                    "region.formats",
+                    "Formats",
+                    &["locale", "dates", "numbers", "currency", "units"],
+                )
+                .search_item(
+                    "region.week",
+                    "First Day of the Week",
+                    &["calendar", "monday", "sunday"],
+                ),
+        )
         .group(Group::custom(build).search_item(
             "location.place",
             "Location",

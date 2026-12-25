@@ -6723,6 +6723,11 @@ mod tests {
         click(&mut host, "DP-1", [960., 26.]);
         settle(&mut host, &mut now);
         shot(&host, "calendar", [740, 0, 440, 520]);
+        host.data_line(
+            r#"{"type":"formats","locale":"pt_BR.UTF-8","hour12":true,"weekStart":null}"#,
+        );
+        settle(&mut host, &mut now);
+        shot(&host, "calendar-in-portuguese", [740, 0, 440, 520]);
         type_keys(&mut host, &["Escape"]);
         settle(&mut host, &mut now);
 

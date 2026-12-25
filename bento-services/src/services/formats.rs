@@ -172,7 +172,8 @@ mod tests {
 
     #[test]
     fn dates_are_in_their_own_locale_or_the_languages() {
-        let set = |set: &[&str]| dates_locale(&set.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let set =
+            |set: &[&str]| dates_locale(&set.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(
             set(&["LANG=en_GB.UTF-8", "LC_TIME=de_DE.UTF-8"]),
             "de_DE.UTF-8"

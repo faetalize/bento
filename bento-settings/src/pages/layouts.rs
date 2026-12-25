@@ -7,6 +7,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use niri_config::Config;
 
+use super::picker::{self, Item};
 use crate::kdl::Value;
 use crate::page::PageContext;
 
@@ -198,69 +199,18 @@ fn picker(
     catalog: &Rc<Vec<Layout>>,
     pick: impl Fn(&Layout) + 'static,
 ) {
-    let search = gtk::SearchEntry::builder()
-        .placeholder_text("Search Layouts")
-        .margin_start(12)
-        .margin_end(12)
-        .margin_bottom(6)
-        .build();
-    let list = gtk::ListBox::builder()
-        .css_classes(["navigation-sidebar"])
-        .activate_on_single_click(true)
-        .build();
-    for layout in catalog.iter() {
-        let row = adw::ActionRow::builder()
-            .use_markup(false)
-            .title(&layout.name)
-            .build();
-        list.append(&row);
-    }
-
-    let query = Rc::new(RefCell::new(String::new()));
-    {
-        let (catalog, query) = (catalog.clone(), query.clone());
-        list.set_filter_func(move |row| {
-            let layout = &catalog[row.index() as usize];
-            let name = layout.name.to_lowercase();
-            query
-                .borrow()
-                .split_whitespace()
-                .all(|word| name.contains(word) || layout.code == word || layout.variant == word)
-        });
-    }
-    {
-        let (list, query) = (list.clone(), query.clone());
-        search.connect_search_changed(move |entry| {
-            *query.borrow_mut() = entry.text().to_lowercase();
-            list.invalidate_filter();
-        });
-    }
-
-    let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&adw::HeaderBar::new());
-    toolbar.add_top_bar(&search);
-    toolbar.set_content(Some(
-        &gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .child(&list)
-            .build(),
-    ));
-    let dialog = adw::Dialog::builder()
-        .title("Add Layout")
-        .content_width(420)
-        .content_height(560)
-        .child(&toolbar)
-        .focus_widget(&search)
-        .build();
-    {
-        let (catalog, dialog) = (catalog.clone(), dialog.clone());
-        list.connect_row_activated(move |_, row| {
-            pick(&catalog[row.index() as usize]);
-            dialog.close();
-        });
-    }
-    dialog.present(Some(parent));
+    let items = catalog
+        .iter()
+        .map(|layout| Item {
+            title: layout.name.clone(),
+            codes: vec![layout.code.clone(), layout.variant.clone()],
+            ..Default::default()
+        })
+        .collect();
+    let catalog = catalog.clone();
+    picker::open(parent, "Add Layout", "Search Layouts", items, move |i| {
+        pick(&catalog[i]);
+    });
 }
 
 #[cfg(test)]

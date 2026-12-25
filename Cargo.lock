@@ -592,6 +592,7 @@ dependencies = [
  "gtk4",
  "knuffel",
  "libadwaita",
+ "libc",
  "libloading 0.9.1",
  "miette",
  "niri-config",

@@ -3,10 +3,11 @@
 //!
 //! bento starts it and reads what it says from its stdout, a JSON object per line: the speaker's
 //! volume, the sound devices, the displays' brightness, the keyboard's backlight, the light or dark
-//! style, how dates are written, the time zone as it changes, the weather, the network, the battery, notifications, the clipboard's history, the tray's
-//! items and whether files can be found, each as it changes, and the files it's asked to find.
-//! Pictures, like a notification's image or a tray icon an app draws itself, are written as PNG
-//! files under `$XDG_RUNTIME_DIR/bento-services` and named by their path. It takes commands on its
+//! style, how dates are written, the time zone as it changes, the weather, the network, the
+//! battery, notifications, the clipboard's history, the tray's items and whether files can be
+//! found, each as it changes, and the files it's asked to find. Pictures, like a notification's
+//! image or a tray icon an app draws itself, are written as PNG files under
+//! `$XDG_RUNTIME_DIR/bento-services` and named by their path. It takes commands on its
 //! stdin, a JSON object per line, like `{ "cmd": "volume", "value": 0.5 }`.
 //!
 //! Without bento's own shell, bento starts it with `--no-shell`, and it does only what bento

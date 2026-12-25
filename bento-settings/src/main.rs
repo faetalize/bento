@@ -3,6 +3,7 @@
 mod account;
 mod includes;
 mod ipc;
+mod locales;
 use niri_config::edit as kdl;
 mod model;
 mod page;
@@ -10,6 +11,8 @@ mod pages;
 mod password;
 mod search;
 mod store;
+mod system_time;
+mod time_zones;
 mod window;
 
 use std::cell::RefCell;
