@@ -141,40 +141,27 @@ pub async fn watch(changed: impl Fn() + Clone + 'static) -> Vec<gio::SignalSubsc
         .collect()
 }
 
-/// Whether GeoClue, which finds where the computer is, is installed.
-pub async fn has_geoclue() -> bool {
-    let names = async {
-        let bus = gio::bus_get_future(gio::BusType::System).await.ok()?;
-        let reply = bus
-            .call_future(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                "org.freedesktop.DBus",
-                "ListActivatableNames",
-                None,
-                None,
-                gio::DBusCallFlags::NONE,
-                -1,
-            )
-            .await
-            .ok()?;
-        reply.child_value(0).get::<Vec<String>>()
-    };
-    names
-        .await
-        .is_some_and(|names| names.iter().any(|name| name == "org.freedesktop.GeoClue2"))
+/// Whether where the computer is can be found, without looking for it, or why not.
+pub async fn check_location() -> Result<(), String> {
+    ask_services("--check-location").await.map(|_| ())
 }
 
-/// Looks for the time zone where the computer is, through `bento-services`, or says why it can't
-/// be found.
+/// Looks for the time zone where the computer is, or says why it can't be found.
 pub async fn find_zone() -> Result<String, String> {
-    let gone = |err: glib::Error| err.message().to_owned();
+    ask_services("--find-time-zone").await
+}
+
+/// What `bento-services` prints when it's run with `flag`, or the reason it gives for failing.
+async fn ask_services(flag: &str) -> Result<String, String> {
     let process = gio::Subprocess::newv(
-        &["bento-services".as_ref(), "--find-time-zone".as_ref()],
+        &["bento-services".as_ref(), flag.as_ref()],
         gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
     )
-    .map_err(gone)?;
-    let (out, err) = process.communicate_utf8_future(None).await.map_err(gone)?;
+    .map_err(|_| "It takes bento-services, which isn’t installed")?;
+    let (out, err) = process
+        .communicate_utf8_future(None)
+        .await
+        .map_err(|err| err.message().to_owned())?;
     if process.is_successful() {
         return Ok(out.unwrap_or_default().trim().to_owned());
     }

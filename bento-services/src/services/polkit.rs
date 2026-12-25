@@ -589,11 +589,10 @@ fn user(uid: u32) -> Option<User> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::io::{BufRead as _, BufReader};
-    use std::process::{Child, Command, Stdio};
     use std::time::Instant;
 
     use super::*;
+    use crate::services::test_bus::Bus;
 
     fn identities(uids: &[u32]) -> Variant {
         let of = |uid: &u32| {
@@ -697,54 +696,6 @@ mod tests {
             .unwrap()["action"],
             own
         );
-    }
-
-    /// A message bus of the test's own, standing in for the system's.
-    struct Bus(Child, std::path::PathBuf, String);
-
-    impl Bus {
-        fn start() -> Self {
-            let dir = std::env::temp_dir().join(format!("bento-polkit-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let config = dir.join("bus.conf");
-            let text = format!(
-                r#"<busconfig><listen>unix:path={}/bus</listen><policy context="default">
-                <allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/>
-                <allow own="*"/>
-                </policy></busconfig>"#,
-                dir.display()
-            );
-            std::fs::write(&config, text).unwrap();
-            let mut daemon = Command::new("dbus-daemon")
-                .arg(format!("--config-file={}", config.display()))
-                .args(["--nofork", "--print-address"])
-                .stdout(Stdio::piped())
-                .spawn()
-                .expect("dbus-daemon, which this needs");
-            let mut address = String::new();
-            let mut output = BufReader::new(daemon.stdout.take().unwrap());
-            output.read_line(&mut address).unwrap();
-            Self(daemon, dir, address.trim().to_owned())
-        }
-
-        fn connect(&self) -> DBusConnection {
-            DBusConnection::for_address_sync(
-                &self.2,
-                gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
-                    | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
-                None,
-                gio::Cancellable::NONE,
-            )
-            .unwrap()
-        }
-    }
-
-    impl Drop for Bus {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-            let _ = std::fs::remove_dir_all(&self.1);
-        }
     }
 
     thread_local! {
@@ -906,9 +857,9 @@ mod tests {
 
     #[test]
     fn it_asks_for_polkit_unless_another_agent_does() {
-        let bus = Bus::start();
+        let bus = Bus::start("polkit");
         // Only this test uses the system's bus, which it's never to be here.
-        std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", &bus.2);
+        std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", bus.address());
         let _alone = crate::services::MAIN_CONTEXT
             .lock()
             .unwrap_or_else(|e| e.into_inner());

@@ -34,8 +34,8 @@ struct State {
     interface: Option<gio::Settings>,
     clock: RefCell<Option<Clock>>,
     locale: RefCell<Locale>,
-    /// Whether the system can say where the computer is.
-    geoclue: Cell<bool>,
+    /// Whether where the computer is can be found, or why not; nothing until it's checked.
+    location: RefCell<Option<Result<(), String>>>,
     /// Set while a change is on its way, or the time zone is being found.
     busy: Cell<bool>,
     /// Set while the rows show the system, so they don't change it.
@@ -111,7 +111,7 @@ pub fn build(ctx: &PageContext) -> gtk::Widget {
         interface: settings(INTERFACE, CLOCK_FORMAT),
         clock: RefCell::default(),
         locale: RefCell::default(),
-        geoclue: Cell::new(false),
+        location: RefCell::default(),
         busy: Cell::new(false),
         showing: Cell::new(false),
         watch: RefCell::default(),
@@ -177,7 +177,6 @@ pub fn build(ctx: &PageContext) -> gtk::Widget {
     state.show();
     let weak = Rc::downgrade(&state);
     glib::spawn_future_local(async move {
-        let geoclue = system_time::has_geoclue().await;
         let changed = {
             let weak = weak.clone();
             move || {
@@ -188,9 +187,17 @@ pub fn build(ctx: &PageContext) -> gtk::Widget {
         };
         let watch = system_time::watch(changed).await;
         if let Some(state) = weak.upgrade() {
-            state.geoclue.set(geoclue);
             *state.watch.borrow_mut() = watch;
             state.read();
+        }
+    });
+    // Before anyone tries to turn it on.
+    let weak = Rc::downgrade(&state);
+    glib::spawn_future_local(async move {
+        let location = system_time::check_location().await;
+        if let Some(state) = weak.upgrade() {
+            *state.location.borrow_mut() = Some(location);
+            state.show();
         }
     });
     group.upcast()
@@ -259,15 +266,15 @@ impl State {
             .is_some_and(|settings| settings.boolean(AUTOMATIC_ZONE));
         if !self.busy.get() {
             self.automatic_zone.set_active(follows);
-            self.automatic_zone.set_subtitle(if self.geoclue.get() {
-                AUTOMATIC_ZONE_SUBTITLE
-            } else {
-                "Needs GeoClue, which isn’t installed."
-            });
+            self.automatic_zone
+                .set_subtitle(match &*self.location.borrow() {
+                    Some(Err(why)) => why.as_str(),
+                    _ => AUTOMATIC_ZONE_SUBTITLE,
+                });
         }
+        let can = matches!(&*self.location.borrow(), Some(Ok(())));
         // It can always be turned off.
-        self.automatic_zone
-            .set_sensitive(free && (self.geoclue.get() || follows));
+        self.automatic_zone.set_sensitive(free && (can || follows));
         self.zone.set_sensitive(free && !follows);
         let zone = clock.map(|clock| time_zones::named(&time_zones::all(), &clock.zone).label());
         self.zone_label

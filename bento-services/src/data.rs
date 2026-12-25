@@ -689,6 +689,18 @@ pub fn run_no_shell() -> glib::ExitCode {
     glib::ExitCode::SUCCESS
 }
 
+/// `--check-location`: whether where the computer is could be found, without looking, or on stderr
+/// why not, for the settings to tell before anyone tries.
+pub fn run_check_location() -> glib::ExitCode {
+    match glib::MainContext::default().block_on(time_zone::check()) {
+        Ok(()) => glib::ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            glib::ExitCode::FAILURE
+        }
+    }
+}
+
 /// `--find-time-zone`: says the time zone where the computer is, or on stderr why it can't be
 /// found, for the settings to tell before they turn the automatic one on.
 pub fn run_find_time_zone() -> glib::ExitCode {

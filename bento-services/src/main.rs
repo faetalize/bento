@@ -9,6 +9,9 @@ fn main() -> glib::ExitCode {
     // `--data` is what bento before the rename started `bento-shell --data` with, and changes
     // nothing. Without bento's own shell, only what bento's actions need.
     let has = |flag: &str| std::env::args().any(|arg| arg == flag);
+    if has("--check-location") {
+        return data::run_check_location();
+    }
     if has("--find-time-zone") {
         return data::run_find_time_zone();
     }

@@ -26,7 +26,7 @@ const TIMEDATED_PATH: &str = "/org/freedesktop/timedate1";
 /// How long until another try when the network or GeoClue isn't there.
 const RETRY: Duration = Duration::from_secs(5 * 60);
 /// How long [`find`] waits for GeoClue to know where the computer is.
-const PATIENCE: Duration = Duration::from_secs(30);
+const PATIENCE: Duration = Duration::from_secs(15);
 
 pub struct TimeZoneService {
     settings: Option<gio::Settings>,
@@ -164,6 +164,11 @@ impl TimeZoneService {
             }
         });
     }
+}
+
+/// Whether the zone could be found here, without looking for it, or why not.
+pub async fn check() -> Result<(), String> {
+    Locator::check().await
 }
 
 /// The zone where the computer is, or why it can't be found: what turning automatic on checks.

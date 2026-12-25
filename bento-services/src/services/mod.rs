@@ -26,6 +26,8 @@ pub mod profiles;
 pub mod rigs;
 pub mod sounds;
 pub mod targets;
+#[cfg(test)]
+mod test_bus;
 pub mod time_zone;
 pub mod tray;
 pub mod weather;
