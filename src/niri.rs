@@ -7439,8 +7439,19 @@ impl Niri {
     #[cfg(not(feature = "xdp-gnome-screencast"))]
     pub fn stop_casts_for_target(&mut self, _target: CastTarget) {}
 
-    #[cfg(not(feature = "xdp-gnome-screencast"))]
-    pub fn stop_cast(&mut self, _session_id: crate::utils::CastSessionId) {}
+    /// Stops the PipeWire or ext-image-copy-capture casts of a session. wlr-screencopy has no
+    /// session to stop: its client asks for each frame anew.
+    pub fn stop_cast(&mut self, session_id: crate::utils::CastSessionId) {
+        // Dropping a session tells its client it's stopped, and fails its pending frames.
+        self.image_copy_sessions
+            .retain(|s| s.session_id != session_id);
+        self.image_copy_cursor_sessions
+            .retain(|s| s.session_id != session_id);
+        self.image_copy_capture_state.cleanup();
+
+        #[cfg(feature = "xdp-gnome-screencast")]
+        self.stop_pipewire_cast(session_id);
+    }
 
     pub fn debug_toggle_damage(&mut self) {
         self.debug_draw_damage = !self.debug_draw_damage;

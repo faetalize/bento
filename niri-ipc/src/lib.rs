@@ -606,7 +606,7 @@ pub enum Action {
     },
     /// Clear the dynamic cast target, making it show nothing.
     ClearDynamicCastTarget {},
-    /// Stop a PipeWire screencast.
+    /// Stop a PipeWire or an ext-image-copy-capture screencast.
     ///
     /// wlr-screencopy screencasts cannot currently be stopped via IPC.
     StopCast {
