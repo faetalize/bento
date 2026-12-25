@@ -119,6 +119,7 @@ The rest are optional: without one, what it's for is left out.
 | [waytator](https://github.com/faetalize/waytator) | Screenshots and screen recordings, where no screenshot tool or screen recorder is set |
 | A file manager with `org.freedesktop.FileManager1`, like Files | Showing a file in its folder |
 | AccountsService | The account's name and picture in the settings app and the start menu, which has the system's name and `~/.face` without it |
+| polkit | bento's password prompt, for apps that need admin rights |
 | gnome-keyring or oo7-portal | The secrets portal |
 
 Tools made for niri run the `niri` command, so link it to bento.
@@ -544,6 +545,10 @@ notifications {
     play-sounds false
 }
 ```
+
+When an app needs admin rights, like to change the system's settings, bento asks for the password itself, in the middle of the current monitor and over everything else. It says what's being asked, the command or action it's for, and who's asked, which a click or <kbd>Up</kbd> and <kbd>Down</kbd> change where more than one user can answer. <kbd>Enter</kbd> answers and <kbd>Escape</kbd> refuses. What else the system's login asks for, like a fingerprint or a one-time code, shows there too.
+
+That needs polkit, which takes one program to ask for it in each session. bento waits 5 seconds after it starts, so one you start with the session, like polkit-gnome, stays the one that asks, and bento takes over if that one ends. Hiding `password-prompt.PasswordPrompt` in `placed`, or a shell of your own without it, leaves asking to another program too: add `<PasswordPrompt />` from `bento:modules/password-prompt` to your shell to have bento ask.
 
 The shell's `edit-workspace` opens an editor for the focused workspace: it's renamed as you type, and the editor's buttons take its name away and put back the one it had. These have no binds by default; Settings → Binds gives them some.
 

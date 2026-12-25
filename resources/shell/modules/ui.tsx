@@ -20,8 +20,9 @@ export const ICON_ROOM = 6;
  * which are at 0, like a screenshot tool's. Each `z` is a depth of its own, whose glass melts
  * only with the glass at its depth and blurs what's behind it. The bars, their panels and what
  * comes out of them, like toasts, are at `shell`, so they melt together; menus are at `menu`,
- * over them and apart. */
-export const DEPTH = { shell: -2, menu: -1 } as const;
+ * over them and apart. The password prompt is at `prompt`, over other programs' overlays too, with
+ * the dark over the desktop at the depth behind it. */
+export const DEPTH = { shell: -2, menu: -1, prompt: 2 } as const;
 
 // ------------------------------------------------------------------------------------------------
 // What's open over the desktop: one panel, launcher or editor at a time, by a key of its own, and

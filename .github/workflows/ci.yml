@@ -268,7 +268,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo dnf update -y
-          sudo dnf install -y ${{ env.DEPS_DNF }} libadwaita-devel pulseaudio-libs-devel libsoup3-devel clippy
+          sudo dnf install -y ${{ env.DEPS_DNF }} libadwaita-devel pulseaudio-libs-devel libsoup3-devel dbus-daemon clippy
 
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --all

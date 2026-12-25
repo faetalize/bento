@@ -543,12 +543,34 @@ impl SceneHost {
             return Vec::new();
         };
         let mut commands = shell.take_commands();
+        // Whether it has a password prompt is the shell's own, and is gone with it: the next one
+        // says again.
+        commands.retain(|command| {
+            let prompt = command["cmd"] == "authentication-prompt";
+            if prompt {
+                shell.prompts.set(command["on"].as_bool().unwrap_or(false));
+            }
+            !prompt
+        });
         for command in &mut commands {
             if command["token"] == serde_json::Value::Bool(true) {
                 command["token"] = serde_json::Value::String(token());
             }
         }
         commands
+    }
+
+    /// Whether the shell has a password prompt, as of the last `commands`.
+    pub fn has_prompt(&self) -> bool {
+        self.shell.as_ref().is_some_and(|shell| shell.prompts.get())
+    }
+
+    /// What was typed to authenticate with since this was last asked.
+    pub fn take_answers(&self) -> Vec<String> {
+        self.shell
+            .as_ref()
+            .map(|shell| shell.take_answers())
+            .unwrap_or_default()
     }
 
     /// The commands of the apps the shell asked to start since this was last asked.
@@ -791,7 +813,9 @@ impl SceneHost {
     pub fn reload(&mut self) {
         self.reload = true;
         if let Some(shell) = &self.shell {
-            shell.scene.borrow_mut().wants_keyboard = false;
+            let mut scene = shell.scene.borrow_mut();
+            scene.wants_keyboard = false;
+            scene.wants_keyboard_first = false;
         }
     }
 
@@ -802,18 +826,53 @@ impl SceneHost {
             .is_some_and(|shell| shell.scene.borrow().wants_keyboard)
     }
 
-    /// Gives the shell a key, while it holds the keyboard.
+    /// Whether the shell wants the keyboard before other programs' overlays, for something it
+    /// shows in front of them.
+    pub fn wants_keyboard_first(&self) -> bool {
+        self.shell
+            .as_ref()
+            .is_some_and(|shell| shell.scene.borrow().wants_keyboard_first)
+    }
+
+    /// Gives the shell a key, while it holds the keyboard. Typed into an input that hides it, the
+    /// shell hears that there was one, and not which, but for those that don't type.
     pub fn key(&self, key: &crate::layout::tiling::host::EngineKey) {
+        /// The keys a script hears by name whatever is typed into.
+        const NAMED: [&str; 14] = [
+            "Return",
+            "KP_Enter",
+            "Escape",
+            "Tab",
+            "ISO_Left_Tab",
+            "Up",
+            "Down",
+            "KP_Up",
+            "KP_Down",
+            "Left",
+            "Right",
+            "Home",
+            "End",
+            "BackSpace",
+        ];
         if let Some(shell) = &self.shell {
             let [shift, ctrl, alt, logo] = key.modifiers;
-            shell.send(&serde_json::json!({
+            let mut event = serde_json::json!({
                 "type": "key",
                 "key": key.name,
                 "text": key.text,
                 "pressed": key.pressed,
                 "repeat": key.repeat,
                 "shift": shift, "ctrl": ctrl, "alt": alt, "super": logo,
-            }));
+            });
+            let secret = shell.scene.borrow().types_secretly();
+            if secret && !NAMED.contains(&key.name.as_str()) {
+                shell.scene.borrow_mut().withheld = Some(event.clone());
+                event["key"] = "".into();
+                event["text"] = "".into();
+                event["withheld"] = true.into();
+            }
+            shell.send(&event);
+            shell.scene.borrow_mut().withheld = None;
         }
     }
 
@@ -7036,6 +7095,378 @@ mod tests {
         found(&mut windows, &asked);
         settle(&mut windows, &mut now);
         shot(&windows, "start-menu", [560, 280, 800, 800]);
+        renderer.destroy_target(target);
+    }
+
+    #[test]
+    fn the_password_prompt_asks_and_scripts_never_see_whats_typed() {
+        for shell in [UNIX, "bento:shells/windows"] {
+            let mut host = SceneHost::default();
+            let outputs = ["DP-1", "DP-2"].map(|name| (String::from(name), (1920., 1080.)));
+            let gaps = serde_json::json!({ "gaps": 8 });
+            host.ensure_loaded(&outputs, None, shell, None, gaps);
+            assert_eq!(host.load_error, None);
+            let mut now = Instant::now();
+            host.set_current_output(Some(String::from("DP-2")));
+            settle(&mut host, &mut now);
+            let commands = |host: &mut SceneHost| {
+                let about = |command: &serde_json::Value| {
+                    command["cmd"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("authentication")
+                };
+                let all = host.commands(String::new);
+                all.into_iter().filter(about).collect::<Vec<_>>()
+            };
+            // Placed, it says so, which goes no further than bento.
+            assert_eq!(commands(&mut host), [serde_json::Value::Null; 0]);
+            assert!(host.has_prompt() && !host.wants_keyboard());
+
+            let mut request = serde_json::json!({
+                "id": 1, "message": "Set the time.", "action": "org.example.set-time",
+                "users": [
+                    { "id": "ada", "name": "Ada Lovelace", "picture": null },
+                    { "id": "sam", "name": "Sam Rivera", "picture": null },
+                ],
+                "user": "ada", "ask": null, "note": null, "error": null, "checking": false,
+                "turn": 1,
+            });
+            let ask = |host: &mut SceneHost, now: &mut Instant, request: &serde_json::Value| {
+                let said = serde_json::json!({ "type": "authentication", "request": request });
+                host.data_line(&said.to_string());
+                settle(host, now);
+            };
+            ask(&mut host, &mut now, &request);
+            assert!(host.wants_keyboard() && host.wants_keyboard_first());
+            for text in ["Set the time.", "org.example.set-time", "Ada Lovelace"] {
+                assert!(shows(&host, "DP-2", text), "{text}");
+                assert!(!shows(&host, "DP-1", text), "{text} on the other output");
+            }
+            assert!(!shows(&host, "DP-2", "Sam Rivera"));
+
+            // Typed before the login asks, it's there once it does, but isn't an answer yet.
+            type_keys(&mut host, &["h", "i", "Return"]);
+            assert!(host.take_answers().is_empty());
+            request["ask"] = serde_json::json!({ "label": "Password", "hidden": true });
+            ask(&mut host, &mut now, &request);
+            type_keys(&mut host, &["space"]);
+            type_keys(&mut host, &["!"]);
+            settle(&mut host, &mut now);
+            assert!(shows(&host, "DP-2", "•••") && !shows(&host, "DP-2", "hi!"));
+            // A press on the desktop doesn't refuse it.
+            click(&mut host, "DP-1", [500., 500.]);
+            assert!(host.wants_keyboard());
+            type_keys(&mut host, &["Return"]);
+            assert_eq!(host.take_answers(), ["hi!"]);
+            // It's in none of the commands, which the data program gets.
+            assert_eq!(commands(&mut host), [serde_json::Value::Null; 0]);
+
+            // While it's checked, nothing is typed or answered.
+            request["checking"] = true.into();
+            ask(&mut host, &mut now, &request);
+            type_keys(&mut host, &["x", "Return"]);
+            assert!(host.take_answers().is_empty());
+            assert!(shows(&host, "DP-2", "•••") && shows(&host, "DP-2", "Checking…"));
+
+            // A wrong one is typed again from nothing.
+            request["checking"] = false.into();
+            request["turn"] = 2.into();
+            request["error"] = "Wrong password. Try again.".into();
+            ask(&mut host, &mut now, &request);
+            assert!(shows(&host, "DP-2", "Wrong password. Try again."));
+            assert!(!shows(&host, "DP-2", "•••"));
+            type_keys(&mut host, &["y", "o"]);
+            settle(&mut host, &mut now);
+            let button = middle_of(&host, "DP-2", "Authenticate");
+            click(&mut host, "DP-2", button);
+            assert_eq!(host.take_answers(), ["yo"]);
+
+            // Someone else, from the list or with the arrows.
+            let cmd = |name: &str| serde_json::json!({ "cmd": name });
+            let user = |id: &str| serde_json::json!({ "cmd": "authentication-user", "id": id });
+            let ada = middle_of(&host, "DP-2", "Ada Lovelace");
+            click(&mut host, "DP-2", ada);
+            settle(&mut host, &mut now);
+            let sam = middle_of(&host, "DP-2", "Sam Rivera");
+            click(&mut host, "DP-2", sam);
+            settle(&mut host, &mut now);
+            assert!(!shows(&host, "DP-2", "Sam Rivera"), "the list closes");
+            type_keys(&mut host, &["Down"]);
+            type_keys(&mut host, &["Up"]);
+            assert_eq!(commands(&mut host), [user("sam"), user("sam"), user("sam")]);
+
+            // A code isn't hidden, and something to do has no field.
+            request["error"] = serde_json::Value::Null;
+            request["ask"] = serde_json::json!({ "label": "Verification code", "hidden": false });
+            request["turn"] = 3.into();
+            ask(&mut host, &mut now, &request);
+            type_keys(&mut host, &["4", "2"]);
+            settle(&mut host, &mut now);
+            assert!(shows(&host, "DP-2", "42"));
+            type_keys(&mut host, &["Return"]);
+            assert_eq!(host.take_answers(), ["42"]);
+            request["ask"] = serde_json::json!({ "wait": "Touch your key" });
+            ask(&mut host, &mut now, &request);
+            assert!(shows(&host, "DP-2", "Touch your key"));
+            assert!(!shows(&host, "DP-2", "Authenticate"));
+            request["ask"] = serde_json::json!({ "retry": true });
+            ask(&mut host, &mut now, &request);
+            let again = middle_of(&host, "DP-2", "Try Again");
+            click(&mut host, "DP-2", again);
+            assert_eq!(commands(&mut host), [cmd("authentication-retry")]);
+
+            type_keys(&mut host, &["Escape"]);
+            assert_eq!(commands(&mut host), [cmd("authentication-cancel")]);
+            ask(&mut host, &mut now, &serde_json::Value::Null);
+            assert!(!host.wants_keyboard() && !shows(&host, "DP-2", "Set the time."));
+        }
+    }
+
+    #[test]
+    fn a_key_typed_into_a_secret_input_reaches_scripts_without_which_it_is() {
+        let dir = std::env::temp_dir().join(format!("bento-secret-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("main.tsx");
+        std::fs::write(
+            &main,
+            r#"import { Surface, command } from "bento";
+            const heard = (from: string) => (event: any) => {
+              command("heard" as any, { from, event: JSON.stringify(event) } as any);
+              return false;
+            };
+            export default () => (
+              <Surface output="DP-1" keyboard="exclusive" onKey={heard("surface")}>
+                <input secret autofocus onBeforeKey={heard("before")} onKey={heard("input")}
+                  onInput={heard("typed")} onSubmit={heard("submit")} />
+              </Surface>
+            );"#,
+        )
+        .unwrap();
+        let mut host = SceneHost::default();
+        let outputs = [(String::from("DP-1"), (1920., 1080.))];
+        let entry = main.to_string_lossy().into_owned();
+        host.ensure_loaded(
+            &outputs,
+            None,
+            &entry,
+            None,
+            serde_json::json!({ "gaps": 8 }),
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(host.load_error, None);
+        let mut now = Instant::now();
+        settle(&mut host, &mut now);
+        type_keys(&mut host, &["q", "Q", "7", "Return"]);
+        settle(&mut host, &mut now);
+        let heard = host.commands(String::new);
+        assert!(heard.len() >= 8, "{heard:?}");
+        assert!(shows(&host, "DP-1", "•••"));
+        for one in &heard {
+            let event = one["event"].as_str().unwrap();
+            assert!(!event.contains(['q', 'Q', '7']), "{one}");
+        }
+        assert!(heard.iter().any(|one| one["from"] == "submit"));
+    }
+
+    /// Draws the password prompt in each of its states, over each of bento's shells, into PNG files
+    /// in the folder `BENTO_SHELL_SHOTS` names, to look at. What it's asked is made up. The scripts
+    /// are read from the checkout as it runs, so changing them builds nothing. It needs a GPU, so
+    /// it's run by hand.
+    #[test]
+    #[ignore]
+    fn it_draws_the_password_prompt_to_look_at() {
+        use smithay::backend::allocator::{Format as DrmFormat, Fourcc, Modifier};
+
+        const SIZE: [u32; 2] = [1920, 1080];
+        const PROMPT: [u32; 4] = [610, 240, 700, 600];
+        const ALL: [u32; 4] = [0, 0, SIZE[0], SIZE[1]];
+
+        let Some(dir) = std::env::var_os("BENTO_SHELL_SHOTS").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let formats = [DrmFormat {
+            code: Fourcc::Argb8888,
+            modifier: Modifier::Linear,
+        }];
+        let mut renderer = super::super::vk::Renderer::new(None, &formats).unwrap();
+        renderer.set_icon_theme("Adwaita");
+        let target = renderer.create_target((SIZE[0], SIZE[1])).unwrap();
+        // Depth by depth, as bento draws them: a plain tint for the glass at one, over the depths
+        // behind it, then what it shows.
+        let mut shot = |host: &SceneHost, name: &str, [x0, y0, w, h]: [u32; 4]| {
+            let scene = host.shell.as_ref().unwrap().scene.borrow();
+            let tint = if glass::style().0 { 36. } else { 244. };
+            let mut picture: Vec<[f32; 3]> = (0..SIZE[0] * SIZE[1])
+                .map(|i| {
+                    let (x, y) = ((i % SIZE[0]) as f32, (i / SIZE[0]) as f32);
+                    [70. + x / 20., 90., 120. + y / 10.]
+                })
+                .collect();
+            for depth in scene.depths("DP-1") {
+                let items = scene.draw_depth("DP-1", depth);
+                renderer.render(&target, &items, 1.).unwrap();
+                renderer.wait_for_loads();
+                renderer.render(&target, &items, 1.).unwrap();
+                let pixels = renderer.read_back(&target).unwrap();
+                let pieces = glass_of(&items);
+                for (i, under) in picture.iter_mut().enumerate() {
+                    let (x, y) = (i as u32 % SIZE[0], i as u32 / SIZE[0]);
+                    let point = [x as f32 + 0.5, y as f32 + 0.5];
+                    if pieces
+                        .iter()
+                        .any(|(rect, radii, _)| super::super::inside_rounded(point, *rect, *radii))
+                    {
+                        *under = under.map(|c| c * 0.2 + tint * 0.8);
+                    }
+                    // Its pixels are BGRA with the alpha multiplied in.
+                    let px = &pixels[i * 4..][..4];
+                    let alpha = f32::from(px[3]) / 255.;
+                    for c in 0..3 {
+                        under[c] = f32::from(px[2 - c]) + under[c] * (1. - alpha);
+                    }
+                }
+            }
+            let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+            for y in y0..y0 + h {
+                for px in &picture[(y * SIZE[0] + x0) as usize..][..w as usize] {
+                    rgb.extend(px.map(|c| c.clamp(0., 255.) as u8));
+                }
+            }
+            let file = std::fs::File::create(dir.join(format!("{name}.png"))).unwrap();
+            let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&rgb).unwrap();
+        };
+
+        let load = |shell: &str| {
+            let mut host = SceneHost::default();
+            let outputs = [(String::from("DP-1"), (SIZE[0] as f32, SIZE[1] as f32))];
+            let stock = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/shell");
+            let gaps = serde_json::json!({ "gaps": 8 });
+            host.ensure_loaded(&outputs, Some(&stock), shell, None, gaps);
+            assert_eq!(host.load_error, None);
+            host.set_workspaces(serde_json::json!({
+                "DP-1": [{ "index": 0, "name": null, "active": true, "focused": true, "id": 7 }],
+            }));
+            host.data_line(&DEVICES.replace('\n', " "));
+            let mut now = Instant::now();
+            settle(&mut host, &mut now);
+            (host, now)
+        };
+
+        let ada = serde_json::json!({ "id": "ada", "name": "Ada Lovelace", "picture": null });
+        let sam = serde_json::json!({ "id": "sam", "name": "Sam Rivera", "picture": null });
+        let root = serde_json::json!({ "id": "root", "name": "Administrator", "picture": null });
+        let request = serde_json::json!({
+            "id": 1,
+            "message": "Authentication is required to set the system time.",
+            "action": "org.freedesktop.timedate1.set-time",
+            "users": [ada],
+            "user": "ada",
+            "ask": { "label": "Password", "hidden": true },
+            "note": null,
+            "error": null,
+            "checking": false,
+            "turn": 1,
+        });
+        // `base` with `more`'s fields in place of its own.
+        let with = |base: &serde_json::Value, more: serde_json::Value| {
+            let mut all = base.clone();
+            for (key, value) in more.as_object().unwrap() {
+                all[key] = value.clone();
+            }
+            all
+        };
+        let several = with(
+            &request,
+            serde_json::json!({ "users": [ada, sam, root], "user": "ada" }),
+        );
+        let long = with(
+            &request,
+            serde_json::json!({
+                "message": "Authentication is required to install 14 packages from “Example \
+                    Community Packages”, a source this computer hasn't used before, and to trust it \
+                    for updates from now on. The packages replace versions that came with the \
+                    system: example-runtime, example-codecs-extra, example-kernel-modules and 11 \
+                    more. Software from this source can read and change everything on this computer, \
+                    and isn't checked by the makers of your system. Removing it later won't bring \
+                    back the versions it replaced.",
+                "action": "/usr/bin/example-installer --add-source https://packages.example.org/community/x86_64 --trust --replace example-runtime example-codecs-extra example-kernel-modules",
+            }),
+        );
+        let ask = |host: &mut SceneHost, now: &mut Instant, request: &serde_json::Value| {
+            let said = serde_json::json!({ "type": "authentication", "request": request });
+            host.data_line(&said.to_string());
+            settle(host, now);
+        };
+        let none = serde_json::Value::Null;
+        const TYPED: [&str; 9] = ["p", "a", "s", "s", "w", "o", "r", "d", "s"];
+
+        let (mut host, mut now) = load(UNIX);
+        ask(&mut host, &mut now, &request);
+        type_keys(&mut host, &TYPED);
+        settle(&mut host, &mut now);
+        shot(&host, "typed", PROMPT);
+        shot(&host, "over-unix", ALL);
+        let checking = with(&request, serde_json::json!({ "checking": true }));
+        ask(&mut host, &mut now, &checking);
+        shot(&host, "checking", PROMPT);
+        let wrong = with(
+            &request,
+            serde_json::json!({ "error": "Wrong password. Try again.", "turn": 2 }),
+        );
+        ask(&mut host, &mut now, &wrong);
+        shot(&host, "wrong", PROMPT);
+        let locked = serde_json::json!({
+            "error": null, "note": "The account is locked due to 3 failed logins.",
+        });
+        ask(&mut host, &mut now, &with(&request, locked));
+        shot(&host, "note", PROMPT);
+        let ended = serde_json::json!({
+            "ask": { "retry": true }, "error": "Couldn't authenticate.",
+        });
+        ask(&mut host, &mut now, &with(&request, ended));
+        shot(&host, "ended", PROMPT);
+        ask(&mut host, &mut now, &none);
+        ask(&mut host, &mut now, &several);
+        shot(&host, "users", PROMPT);
+        let user = middle_of(&host, "DP-1", "Ada Lovelace");
+        click(&mut host, "DP-1", user);
+        settle(&mut host, &mut now);
+        shot(&host, "users-open", PROMPT);
+        ask(&mut host, &mut now, &none);
+        let finger = serde_json::json!({
+            "ask": { "wait": "Place your finger on the fingerprint reader" },
+        });
+        ask(&mut host, &mut now, &with(&request, finger));
+        shot(&host, "fingerprint", PROMPT);
+        let code = serde_json::json!({ "ask": { "label": "Verification code", "hidden": false } });
+        ask(&mut host, &mut now, &with(&request, code));
+        type_keys(&mut host, &["4", "0", "7", "1"]);
+        settle(&mut host, &mut now);
+        shot(&host, "code", PROMPT);
+        ask(&mut host, &mut now, &none);
+        ask(&mut host, &mut now, &long);
+        shot(&host, "long", PROMPT);
+        ask(&mut host, &mut now, &none);
+        // More than the output has room for.
+        let message = long["message"].as_str().unwrap().repeat(9);
+        let longest = serde_json::json!({ "message": message, "users": [ada, sam, root] });
+        ask(&mut host, &mut now, &with(&long, longest));
+        shot(&host, "longest", ALL);
+
+        let (mut host, mut now) = load("bento:shells/windows");
+        ask(&mut host, &mut now, &request);
+        type_keys(&mut host, &TYPED);
+        settle(&mut host, &mut now);
+        shot(&host, "over-windows", ALL);
+        glass::set_dark(true);
+        ask(&mut host, &mut now, &wrong);
+        shot(&host, "dark", PROMPT);
+        glass::set_dark(false);
         renderer.destroy_target(target);
     }
 

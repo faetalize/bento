@@ -345,7 +345,19 @@ pub enum Kind {
         laid: Option<(Option<f32>, Rc<Laid>)>,
         /// For text that's typed into, its caret and selection, which `text` follows.
         edit: Option<crate::layout::search::Field>,
+        /// For a password: `text` is a dot for each character of what's typed, which only `edit`
+        /// has, and scripts never get.
+        secret: bool,
     },
+}
+
+/// What a secret input shows for each character.
+const DOT: char = '•';
+
+/// The dots a secret input shows for what `field` holds.
+fn dots(field: &crate::layout::search::Field) -> String {
+    let count = field.cluster_lengths().len();
+    std::iter::repeat_n(DOT, count).collect()
 }
 
 #[derive(Debug, Clone)]
@@ -781,6 +793,14 @@ pub struct Scene {
     pub style: Value,
     /// Whether the shell wants the keyboard, which then doesn't go to the apps.
     pub wants_keyboard: bool,
+    /// Whether what wants it is in front of other programs' overlays too, like the password
+    /// prompt, so it has it before them.
+    pub wants_keyboard_first: bool,
+    /// The input that's typed into, as the script says.
+    pub typing: Option<NodeId>,
+    /// The key the script was told of without which one it is, since it's typed into a secret
+    /// input.
+    pub withheld: Option<Value>,
     /// Icons the script will show, with their sizes, to load ahead of their first frame.
     pub preloads: Vec<(ImageSource, f32)>,
     /// Whether anything changed since it was last drawn.
@@ -819,6 +839,9 @@ impl Scene {
             reserved: std::collections::HashMap::new(),
             style: Value::Null,
             wants_keyboard: false,
+            wants_keyboard_first: false,
+            typing: None,
+            withheld: None,
             preloads: Vec::new(),
             changed: true,
             theme: Theme::new(true, None),
@@ -895,6 +918,7 @@ impl Scene {
                 style: TextStyle::default(),
                 laid: None,
                 edit: (kind == "input").then(Default::default),
+                secret: false,
             },
             "copy" => Kind::Copy(None),
             _ => Kind::Box,
@@ -998,7 +1022,29 @@ impl Scene {
                 }
             }
             if let Kind::Text {
-                text, laid, edit, ..
+                text,
+                laid,
+                edit: Some(edit),
+                secret,
+                ..
+            } = &mut node.kind
+            {
+                // What was typed goes either way: a password never shows by not being one anymore.
+                if key == "secret" && value.as_bool().unwrap_or(false) != *secret {
+                    *secret = !*secret;
+                    *edit = Default::default();
+                    text.clear();
+                    *laid = None;
+                    relayout = true;
+                    let _ = self.tree.mark_dirty(node.taffy);
+                }
+            }
+            if let Kind::Text {
+                text,
+                laid,
+                edit,
+                secret,
+                ..
             } = &mut node.kind
             {
                 if key == "text" {
@@ -1013,6 +1059,9 @@ impl Scene {
                         if let Some(edit) = edit {
                             *edit = Default::default();
                             edit.apply(&crate::layout::search::Edit::Insert(text.clone()));
+                            if *secret {
+                                *text = dots(edit);
+                            }
                         }
                         *laid = None;
                         relayout = true;
@@ -2082,10 +2131,15 @@ impl Scene {
     /// Types `key`, a key event as the shell gets it, into input `id`, or with `{ "point": [x,
     /// y] }` puts its caret nearest that point on its output, with `shift` selecting up to it.
     /// Says what it holds now, with where its caret and selection are relative to it, or `None`
-    /// if it isn't an input.
+    /// if it isn't an input. Of a secret one it says only the dots, and a `withheld` key, which
+    /// the script doesn't know, goes only into one.
     pub fn edit(&mut self, id: NodeId, key: &Value) -> Option<Value> {
         use crate::layout::search::Edit;
 
+        let withheld = key["withheld"].as_bool().unwrap_or(false);
+        let withheld = withheld.then(|| self.withheld.take()).flatten();
+        let withheld = withheld.filter(|_| self.is_secret(id));
+        let key = withheld.as_ref().unwrap_or(key);
         let frame = self.node(id).map(Self::drawn)?;
         let Self { nodes, fonts, .. } = self;
         let node = nodes.get_mut(id as usize)?.as_mut()?;
@@ -2094,6 +2148,7 @@ impl Scene {
             style,
             laid,
             edit: Some(field),
+            secret,
         } = &mut node.kind
         else {
             return None;
@@ -2106,7 +2161,14 @@ impl Scene {
             .as_array()
             .map(|p| [0, 1].map(|i| p.get(i).and_then(Value::as_f64).unwrap_or(0.) as f32))
         {
-            let at = fonts.index_at(text, style, width, x - frame[0], y - frame[1]);
+            let mut at = fonts.index_at(text, style, width, x - frame[0], y - frame[1]);
+            if *secret {
+                at = field
+                    .cluster_lengths()
+                    .iter()
+                    .take(at / DOT.len_utf8())
+                    .sum();
+            }
             field.place(at, shift);
         } else if key["pressed"].as_bool().unwrap_or(true) {
             let select = shift;
@@ -2128,22 +2190,66 @@ impl Scene {
             }
         }
         let changed = before != (field.text().to_owned(), field.caret(), field.anchor());
-        if field.text() != text.as_str() {
-            *text = field.text().to_owned();
+        let shown = if *secret {
+            dots(field)
+        } else {
+            field.text().to_owned()
+        };
+        if shown != *text {
+            *text = shown;
             *laid = None;
             let _ = self.tree.mark_dirty(node.taffy);
             self.layout_dirty = true;
         }
         self.changed |= changed;
-        let (caret, selection) = fonts.caret(text, style, width, field.caret(), field.anchor());
+        let [at, anchor] = [field.caret(), field.anchor()].map(|at| {
+            if *secret {
+                field.cluster_index(at) * DOT.len_utf8()
+            } else {
+                at
+            }
+        });
+        let (caret, selection) = fonts.caret(text, style, width, at, anchor);
         Some(serde_json::json!({
             "text": text,
-            "caret": field.caret(),
-            "anchor": field.anchor(),
+            "caret": at,
+            "anchor": anchor,
             "caretRect": caret,
             "selection": selection,
             "changed": changed,
         }))
+    }
+
+    /// Whether node `id` is an input that hides what's typed.
+    fn is_secret(&self, id: NodeId) -> bool {
+        self.node(id)
+            .is_some_and(|node| matches!(node.kind, Kind::Text { secret: true, .. }))
+    }
+
+    /// Whether what's typed now goes into an input that hides it.
+    pub fn types_secretly(&self) -> bool {
+        self.typing.is_some_and(|id| self.is_secret(id))
+    }
+
+    /// Takes what's typed out of input `id`, or `None` if it isn't one. A secret one goes on
+    /// showing its dots, with nothing behind them.
+    pub fn take_input(&mut self, id: NodeId) -> Option<String> {
+        let node = self.nodes.get_mut(id as usize)?.as_mut()?;
+        let Kind::Text {
+            text,
+            edit: Some(field),
+            secret,
+            ..
+        } = &mut node.kind
+        else {
+            return None;
+        };
+        let typed = field.text().to_owned();
+        if *secret {
+            *field = Default::default();
+            field.apply(&crate::layout::search::Edit::Insert(text.clone()));
+        }
+        Some(typed)
     }
 
     /// Where node `id` is drawn on its output, with its own scale: x, y, width and height.
@@ -2802,6 +2908,7 @@ fn measure(
         style,
         laid,
         edit,
+        ..
     } = &mut node.kind
     else {
         let size = Size {
@@ -3409,6 +3516,51 @@ export default function Labels() {
             }));
             assert!(shows(&format!("setting {label}")), "{label}");
         }
+    }
+
+    #[test]
+    fn a_secret_input_shows_dots_and_only_gives_whats_typed_to_authenticate() {
+        let mut scene = Scene::new();
+        let root = screen(&mut scene);
+        let input = scene.create("input", &serde_json::json!({ "secret": true }));
+        scene.append(root, input, None);
+        scene.lay_out();
+        let type_in = |scene: &mut Scene, key: &str, text: &str| {
+            let key = serde_json::json!({ "key": key, "text": text, "pressed": true });
+            scene.withheld = Some(key);
+            let withheld = serde_json::json!({ "key": "", "text": "", "withheld": true });
+            scene.edit(input, &withheld).unwrap()
+        };
+        // One dot a character, however many bytes it has.
+        for c in ["p", "é", "日"] {
+            type_in(&mut scene, c, c);
+        }
+        let state = type_in(&mut scene, "Left", "");
+        assert_eq!(state["text"], "•••");
+        assert_eq!(state["caret"], 2 * "•".len());
+        type_in(&mut scene, "ñ", "ñ");
+        assert_eq!(scene.edit(input, &Value::Null).unwrap()["text"], "••••");
+
+        // A press puts the caret by the dots: at the start here, where the next one goes.
+        scene.lay_out();
+        scene.advance(1., Some(1.));
+        let [x, y, ..] = scene.frame(input).unwrap();
+        let state = scene.edit(input, &serde_json::json!({ "point": [x, y + 5.] }));
+        assert_eq!(state.unwrap()["caret"], 0);
+        type_in(&mut scene, "a", "a");
+
+        assert_eq!(scene.take_input(input).as_deref(), Some("apéñ日"));
+        // The dots stay, with nothing behind them.
+        assert_eq!(scene.edit(input, &Value::Null).unwrap()["text"], "•••••");
+        assert_eq!(scene.take_input(input).as_deref(), Some("•••••"));
+
+        // It never shows what was typed by not being secret anymore.
+        scene.set(input, &serde_json::json!({ "text": "" }));
+        type_in(&mut scene, "p", "p");
+        scene.set(input, &serde_json::json!({ "secret": false }));
+        assert_eq!(scene.edit(input, &Value::Null).unwrap()["text"], "");
+        // And a key the script wasn't told goes into no other.
+        assert_eq!(type_in(&mut scene, "p", "p")["text"], "");
     }
 
     #[test]

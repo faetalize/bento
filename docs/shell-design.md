@@ -363,6 +363,24 @@ The unix shell's launcher is a glass search field with its results, in the middl
 apart from the islands. It grows out of nothing and shrinks back into nothing, like the on-screen
 indicators. It's keyboard first: typing finds apps.
 
+## The password prompt is a dialog over everything
+
+When an app needs admin rights, bento asks who's there itself, with one prompt that both of its
+shells share. It's a dialog of glass in the middle of the current output, in front of other
+programs' overlays, with the desktop dark behind it on every output. It keeps the keyboard until it's
+answered or refused with Cancel or Escape; a press beside it does nothing, so that a stray one
+doesn't refuse it.
+
+It shows what's asked as polkit words it, whole, with the command or the action it's for, and who's
+asked. Where more than one user can answer, that's a list that opens in place, with the user
+themself first asked if they can. What else the system's login asks for, like a fingerprint or a
+one-time code, shows as it words it.
+
+A password never reaches the shell's scripts or the data program: the scripts show dots, and bento
+hands what's typed to polkit's helper itself. The data program is only what polkit asks through. A
+shell without the prompt, or one where it's hidden, leaves asking to another program, and so does
+bento where another one does it already.
+
 ## The windows shell is a taskbar
 
 Along the bottom of each output runs a taskbar, in the top layer, so fullscreen windows cover it.

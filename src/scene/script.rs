@@ -34,6 +34,11 @@ pub struct Shell {
     actions: Rc<RefCell<Vec<serde_json::Value>>>,
     /// Commands for the data program, like `{ "cmd": "volume", "value": 0.5 }`.
     commands: Rc<RefCell<Vec<serde_json::Value>>>,
+    /// What was typed into an input to authenticate with, apart from the commands since it's
+    /// never to be written anywhere.
+    answers: Rc<RefCell<Vec<String>>>,
+    /// Whether the shell has a password prompt, for bento to be the one that asks.
+    pub prompts: Cell<bool>,
     apps: Rc<RefCell<super::apps::Apps>>,
     timers: Rc<RefCell<Vec<(Instant, u32)>>>,
     /// The time the host last moved the shell on to, which timers count from when it's ahead of
@@ -172,6 +177,7 @@ impl Shell {
         let clock = Rc::new(Cell::new(Instant::now()));
         let actions: Rc<RefCell<Vec<serde_json::Value>>> = Rc::default();
         let commands: Rc<RefCell<Vec<serde_json::Value>>> = Rc::default();
+        let answers: Rc<RefCell<Vec<String>>> = Rc::default();
         let apps: Rc<RefCell<super::apps::Apps>> = Rc::default();
         let next_timer = Rc::new(Cell::new(0u32));
         let components: Rc<RefCell<Vec<(String, bool)>>> = Rc::default();
@@ -253,6 +259,23 @@ impl Shell {
                 })
                 .map_err(js)?,
             )?;
+            let s = scene.clone();
+            let a = answers.clone();
+            native.set(
+                "authenticate",
+                Function::new(ctx.clone(), move |id: u32| {
+                    a.borrow_mut().extend(s.borrow_mut().take_input(id));
+                })
+                .map_err(js)?,
+            )?;
+            let s = scene.clone();
+            native.set(
+                "typing",
+                Function::new(ctx.clone(), move |id: i32| {
+                    s.borrow_mut().typing = u32::try_from(id).ok();
+                })
+                .map_err(js)?,
+            )?;
             let a = actions.clone();
             native.set(
                 "action",
@@ -289,8 +312,10 @@ impl Shell {
             let s = scene.clone();
             native.set(
                 "keyboard",
-                Function::new(ctx.clone(), move |wants: bool| {
-                    s.borrow_mut().wants_keyboard = wants;
+                Function::new(ctx.clone(), move |wants: bool, first: bool| {
+                    let mut scene = s.borrow_mut();
+                    scene.wants_keyboard = wants;
+                    scene.wants_keyboard_first = wants && first;
                 })
                 .map_err(js)?,
             )?;
@@ -511,6 +536,8 @@ impl Shell {
             scene,
             actions,
             commands,
+            answers,
+            prompts: Cell::new(false),
             apps,
             timers,
             clock,
@@ -550,7 +577,9 @@ impl Shell {
             // Cut off part way through, it may hold the keyboard for a popup that never finished,
             // so it lets go of it and hears nothing more until the host loads it again.
             warn!("the shell ran for over {CALL_TIME_LIMIT:?} handling {event}, and starts over");
-            self.scene.borrow_mut().wants_keyboard = false;
+            let mut scene = self.scene.borrow_mut();
+            scene.wants_keyboard = false;
+            scene.wants_keyboard_first = false;
             return;
         }
         if let Err(err) = res {
@@ -581,6 +610,11 @@ impl Shell {
     /// The commands for the data program since this was last asked.
     pub fn take_commands(&self) -> Vec<serde_json::Value> {
         std::mem::take(&mut self.commands.borrow_mut())
+    }
+
+    /// What was typed to authenticate with since this was last asked.
+    pub fn take_answers(&self) -> Vec<String> {
+        std::mem::take(&mut self.answers.borrow_mut())
     }
 
     /// When the next timer is due.

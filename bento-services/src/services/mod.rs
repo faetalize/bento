@@ -16,6 +16,7 @@ pub mod media;
 pub mod network;
 pub mod notifications;
 pub mod places;
+pub mod polkit;
 pub mod power;
 pub mod privacy;
 mod processes;
@@ -26,6 +27,10 @@ pub mod targets;
 pub mod tray;
 pub mod weather;
 pub mod wifi;
+
+/// Held by a test that runs glib's default main context, which only one thread at a time can.
+#[cfg(test)]
+static MAIN_CONTEXT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub use audio::AudioService;
 pub use battery::BatteryService;

@@ -255,10 +255,12 @@ mod tests {
         dir
     }
 
-    // One test, since glib watches children from the default main context, which only one
-    // thread at a time can run.
+    // On the default main context, since glib watches children from it.
     #[test]
     fn a_rig_that_ends_starts_again_as_last_set_and_not_once_stopped() {
+        let _alone = crate::services::MAIN_CONTEXT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let context = glib::MainContext::default();
         let _running = context.acquire().unwrap();
 
