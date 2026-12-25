@@ -995,7 +995,31 @@ mod tests {
             // Without a prompt it isn't the agent, for another to be.
             agent.serve(false);
             until("it unregisters", &|| fake.agent.borrow().is_none());
+
+            // The answer to that is still on its way, and comes before that to a later question.
+            let answered = Rc::new(Cell::new(false));
+            let done = answered.clone();
+            glib::spawn_future_local(async move {
+                let user = Some((0u32,).to_variant());
+                let _ = dbus::call(
+                    &shared,
+                    LOGIND,
+                    LOGIND_PATH,
+                    LOGIND_MANAGER,
+                    "GetUser",
+                    user,
+                )
+                .await;
+                done.set(true);
+            });
+            until("its last answer comes", &|| answered.get());
+            // What they listened with is let go of on the loop.
+            drop((agent, fake));
+            while context.iteration(false) {}
         };
         context.with_thread_default(run).unwrap();
+        // What's left would run on the thread of the test that has the loop next, and end them all.
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!context.pending(), "it leaves nothing on the loop");
     }
 }
