@@ -902,8 +902,39 @@ declare module "bento" {
     fixed: boolean;
   }
 
+  /** An app, or a program that isn't one, using the screen, a microphone or a camera. */
+  export interface PrivacyUse {
+    /** What `privacy-stop` takes. */
+    id: string;
+    kind: "screen" | "microphone" | "camera";
+    app: {
+      /** Its desktop entry, without `.desktop`, or `null` for a program that isn't an app. */
+      id: string | null;
+      name: string;
+      /** Its icon's name or a picture's path. */
+      icon: string | null;
+      pid: number | null;
+    };
+    /** What it uses: a monitor by its connector, with its model as the `detail`; a window by its
+     * title, with its app's name; or a microphone or camera. */
+    target: { type: "monitor" | "window" | "device"; name: string | null; detail: string | null };
+    /** When it began, in seconds since 1970. */
+    since: number;
+    /** Whether the app is muted, and since when, and whether its microphone is. */
+    muted: boolean;
+    mutedSince: number | null;
+    deviceMuted: boolean;
+    /** What `privacy-stop` does: stops it, mutes the app, or ends its process, where there's no
+     * other way; `null` when there's none, as when nobody knows what's behind it. */
+    stop: "stop" | "mute" | "end" | null;
+    /** Whether its process was asked to end, and still hasn't after a while. */
+    refused: boolean;
+  }
+
   /** The data program's state, by kind. */
   export interface Data {
+    /** What's using the screen, the microphones and the cameras, in the order it began. */
+    privacy: { uses: PrivacyUse[] };
     /** The default output's volume. */
     audio: { available: boolean; volume: number; muted: boolean };
     "audio-devices": {
@@ -1142,6 +1173,11 @@ declare module "bento" {
     "device-mute": { kind: "output" | "input"; name: string; value: boolean };
     "stream-volume": { kind: "output" | "input"; id: number; value: number };
     "stream-mute": { kind: "output" | "input"; id: number; value: boolean };
+    /** Stops what `data("privacy")` has by its `id`, the way its `stop` says. A process is asked
+     * to quit, or with `force`, for one that `refused`, ended at once. */
+    "privacy-stop": { id: string; force?: boolean };
+    /** Lets an app that was muted be heard again. */
+    "privacy-unmute": { id: string };
     /** Moves an app's stream to a device, where it's kept from then on. */
     "stream-move": { kind: "output" | "input"; id: number; device: string };
     /** Makes an app's stream follow the default device again. */

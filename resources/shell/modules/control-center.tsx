@@ -9,7 +9,8 @@
 // - the notifications.
 //
 // What has more to it than a switch opens a page of its own in it, with a way back. The status
-// island holds the status icons and opens into it, and into the clipboard's history.
+// island holds the status icons and opens into it, into the clipboard's history, and into what's
+// using the screen, the microphone and the camera.
 
 import {
   action, after, command, config, data, focusedOutput, nearestOutput, onAction, touchpad,
@@ -33,6 +34,7 @@ import { BrightnessSlider, DisplaysPage, displayOf } from "bento:modules/brightn
 import { KeyboardBacklightSlider, keyboardBacklight } from "bento:modules/keyboard";
 import { switchTouchpad, touchpadState } from "bento:modules/touchpad";
 import { MediaCard } from "bento:modules/media";
+import { PrivacyButton, PrivacyPanel, closeWhenIdle, uses } from "bento:modules/privacy";
 
 const WIDTH = 360;
 const GAP = 8;
@@ -388,17 +390,22 @@ onAction("toggle-clipboard", ({ output }) => {
   if (where) popup.toggle(`clipboard:${where}`);
 });
 
-/** The status island of the output it's on: the tray, the sound output switcher and the
- * clipboard's button, and the status icons, which open the control center. `onOpen` hears whether it's open into
- * anything. */
+/** The status island of the output it's on: the light of what's in use, the tray, the sound output
+ * switcher and the clipboard's button, and the status icons, which open the control center. */
 export function StatusIsland(props: { ref?: (node: any) => void }) {
   const output = useOutput();
   const control = `control:${output}`;
   const clipboard = `clipboard:${output}`;
   popup.shownHere(control);
   popup.shownHere(clipboard);
+  const privacy = `privacy:${output}`;
+  popup.shownHere(privacy);
+  closeWhenIdle(privacy);
   const open = () =>
-    popup.is(control) ? "control" : popup.is(clipboard) ? "clipboard" : null;
+    popup.is(control) ? "control"
+    : popup.is(clipboard) ? "clipboard"
+    : popup.is(privacy) ? "privacy"
+    : null;
   // The island's own row gives way to whatever it opens into.
   const away = () => open() !== null;
   const fade = () => ({ opacity: away() ? 0 : 1, blur: away() ? 4 : 0 });
@@ -408,7 +415,8 @@ export function StatusIsland(props: { ref?: (node: any) => void }) {
       ref={props.ref}
       hold="end"
       gap={8}
-      padding={[0, 14 - ICON_ROOM, 0, 6]}
+      // The light's round ends are as far from the island's as they're from its top.
+      padding={[0, 14 - ICON_ROOM, 0, uses().length > 0 ? 4 : 6]}
       keyboard
       open={open()}
       style={{ cursor: "pointer" }}
@@ -416,14 +424,17 @@ export function StatusIsland(props: { ref?: (node: any) => void }) {
       panels={{
         control: () => <ControlCenter output={output} onClose={() => popup.close()} />,
         clipboard: () => <ClipboardHistory onPicked={() => popup.close()} />,
+        privacy: () => <PrivacyPanel onClose={() => popup.close()} />,
       }}
     >
-      {/* Three areas, a line between each: the tray, quick things like the sound output switcher
-          and the clipboard, and the status, which opens the control center. */}
+      {/* Areas with a line between each: what's in use, while something is, the tray, quick things
+          like the sound output switcher and the clipboard, and the status, which opens the
+          control center. The first comes and goes at the island's start, so nothing else moves. */}
       <box style={[{ flexDirection: "row", alignItems: "center", gap: 8 }, fade()]}>
         <Divided
           style={{ margin: [0, -4] }}
           groups={[
+            () => <PrivacyButton onClick={() => popup.toggle(privacy)} />,
             () => <Tray output={output} side="bottom" />,
             () => (
               <>

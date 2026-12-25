@@ -6,6 +6,7 @@ mod server;
 mod test_input_backend;
 
 mod binds;
+mod casts;
 mod clipboard;
 mod current_monitor;
 mod floating;

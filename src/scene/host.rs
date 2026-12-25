@@ -4101,6 +4101,8 @@ mod tests {
             "control-center.StatusIsland",
             "tray.Tray",
             "sound.OutputSwitcher",
+            "privacy.PrivacyButton",
+            "privacy.PrivacyNotice",
         ] {
             assert!(
                 components.iter().any(|c| c == placed),
@@ -4295,6 +4297,163 @@ mod tests {
         {"id":3,"app":"Discord","icon":"user-available","binary":null,"title":"Voice call","device":"b","volume":0.55,"muted":false,"paused":false,"kept":true,"own":false,"fixed":false},
         {"id":4,"app":"OBS Studio","icon":"media-record","binary":null,"title":"Monitor","device":"b","volume":0.9,"muted":true,"paused":false,"kept":false,"own":false,"fixed":true}],
         "recording":[]}"#;
+
+    /// What's in use as the data program says it: an app that uses all three, whose camera only
+    /// ends with it, one that has a window, and a program that isn't an app.
+    fn in_use() -> Vec<serde_json::Value> {
+        let hearth = serde_json::json!({
+            "id": "org.example.Hearth", "name": "Hearth", "icon": "user-available", "pid": 400,
+        });
+        let one = |kind: &str, app: &serde_json::Value, target: serde_json::Value, stop: &str| {
+            serde_json::json!({
+                "id": format!("{kind}/{}/{}", app["name"], target["name"]), "kind": kind,
+                "app": app, "target": target, "since": 1_800_000_000, "muted": false,
+                "mutedSince": null, "deviceMuted": false, "stop": stop, "refused": false,
+            })
+        };
+        let device =
+            |name: &str| serde_json::json!({ "type": "device", "name": name, "detail": null });
+        let monitor = |name: &str, detail: &str| serde_json::json!({ "type": "monitor", "name": name, "detail": detail });
+        vec![
+            one("screen", &hearth, monitor("DP-1", "Aster 27Q"), "stop"),
+            one("microphone", &hearth, device("Desk Microphone"), "mute"),
+            one("camera", &hearth, device("Lumen Webcam"), "end"),
+            one(
+                "screen",
+                &serde_json::json!({ "id": "comet", "name": "Comet", "icon": "web-browser", "pid": 500 }),
+                serde_json::json!({ "type": "window", "name": "Quarterly Plan", "detail": "Folio" }),
+                "stop",
+            ),
+            one(
+                "screen",
+                &serde_json::json!({ "id": null, "name": "reelcap", "icon": null, "pid": 48213 }),
+                monitor("DP-2", "Aster 24"),
+                "end",
+            ),
+        ]
+    }
+
+    fn say_in_use(host: &mut SceneHost, uses: &[serde_json::Value]) {
+        host.data_line(&serde_json::json!({ "type": "privacy", "uses": uses }).to_string());
+    }
+
+    #[test]
+    fn whats_in_use_shows_and_stops_the_way_it_can() {
+        let (mut host, mut now) = loaded(serde_json::json!({ "gaps": 8 }));
+        const LIGHTS: [&str; 3] = [
+            "screen-shared-symbolic",
+            "microphone-sensitivity-high-symbolic",
+            "camera-web-symbolic",
+        ];
+        say_in_use(&mut host, &[]);
+        settle(&mut host, &mut now);
+        for light in LIGHTS {
+            assert!(!shows(&host, "DP-1", light), "{light}");
+        }
+
+        let mut uses = in_use();
+        say_in_use(&mut host, &uses);
+        settle(&mut host, &mut now);
+        for light in LIGHTS {
+            assert!(shows(&host, "DP-1", light), "{light}");
+        }
+        // It began with nothing fullscreen, so the light is all there is.
+        assert!(!shows(&host, "DP-1", "Hearth Is Using the Screen"));
+
+        let light = middle_of(&host, "DP-1", LIGHTS[1]);
+        click(&mut host, "DP-1", light);
+        settle(&mut host, &mut now);
+        for text in ["In Use", "Hearth", "DP-1 · Aster 27Q", "Process 48213"] {
+            assert!(shows(&host, "DP-1", text), "{text}");
+        }
+        commands(&host);
+        let mute = middle_of(&host, "DP-1", "Mute");
+        click(&mut host, "DP-1", mute);
+        assert_eq!(
+            commands(&host),
+            [serde_json::json!({ "cmd": "privacy-stop", "id": uses[1]["id"] })]
+        );
+        uses[1]["muted"] = true.into();
+        uses[1]["mutedSince"] = 1_800_000_100.into();
+        say_in_use(&mut host, &uses);
+        settle(&mut host, &mut now);
+        let unmute = middle_of(&host, "DP-1", "Unmute");
+        click(&mut host, "DP-1", unmute);
+        assert_eq!(
+            commands(&host),
+            [serde_json::json!({ "cmd": "privacy-unmute", "id": uses[1]["id"] })]
+        );
+
+        // Ending asks first, and nothing ends when it's told not to.
+        let end = middle_of(&host, "DP-1", "End Process…");
+        click(&mut host, "DP-1", end);
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "End reelcap?"));
+        let cancel = middle_of(&host, "DP-1", "Cancel");
+        click(&mut host, "DP-1", cancel);
+        settle(&mut host, &mut now);
+        assert!(!shows(&host, "DP-1", "End reelcap?"));
+        assert!(commands(&host).is_empty());
+        let end = middle_of(&host, "DP-1", "End Process…");
+        click(&mut host, "DP-1", end);
+        settle(&mut host, &mut now);
+        let end = middle_of(&host, "DP-1", "End Process");
+        click(&mut host, "DP-1", end);
+        assert_eq!(
+            commands(&host),
+            [serde_json::json!({ "cmd": "privacy-stop", "id": uses[4]["id"], "force": false })]
+        );
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "Asked to quit"));
+        // One that didn't can be ended by force.
+        uses[4]["refused"] = true.into();
+        say_in_use(&mut host, &uses);
+        settle(&mut host, &mut now);
+        assert!(shows(&host, "DP-1", "Force End…"));
+
+        // The panel closes once nothing is in use, along with its button.
+        say_in_use(&mut host, &[]);
+        settle(&mut host, &mut now);
+        assert!(!shows(&host, "DP-1", "In Use"));
+        assert!(!host.wants_keyboard());
+        for light in LIGHTS {
+            assert!(!shows(&host, "DP-1", light), "{light}");
+        }
+    }
+
+    #[test]
+    fn a_use_that_begins_over_a_fullscreen_window_says_so_for_a_moment() {
+        for entry in [UNIX, "bento:shells/windows"] {
+            let mut host = SceneHost::default();
+            let outputs = [(String::from("DP-1"), (1920., 1080.))];
+            let style = serde_json::json!({ "gaps": 8 });
+            host.ensure_loaded(&outputs, None, entry, None, style);
+            host.set_workspaces(serde_json::json!({
+                "DP-1": [{ "index": 0, "name": null, "active": true, "focused": true, "id": 7 }],
+            }));
+            host.set_fullscreen(serde_json::json!({ "DP-1": true }));
+            let mut now = Instant::now();
+            settle(&mut host, &mut now);
+            // What there is at first isn't news.
+            let mut uses = in_use();
+            let camera = uses.remove(2);
+            say_in_use(&mut host, &uses);
+            while_it_shows(&mut host, &mut now);
+            assert!(!shows(&host, "DP-1", "Hearth Is Using the Screen"));
+
+            uses.push(camera);
+            say_in_use(&mut host, &uses);
+            while_it_shows(&mut host, &mut now);
+            assert!(
+                shows(&host, "DP-1", "Hearth Is Using the Camera"),
+                "{entry}"
+            );
+            for _ in 0..3 {
+                settle(&mut host, &mut now);
+            }
+            assert!(!shows(&host, "DP-1", "Hearth Is Using the Camera"));
+        }
+    }
 
     /// Opens the control center by a click on the right island's status.
     fn open_control_center(host: &mut SceneHost, now: &mut Instant) {
@@ -6391,7 +6550,8 @@ mod tests {
             return;
         };
         let place = serde_json::json!({ "name": "Reykjavik, Iceland", "latitude": 64.15, "longitude": -21.94 });
-        let style = serde_json::json!({ "gaps": 8, "config": { "location": place } });
+        let style =
+            serde_json::json!({ "gaps": 8, "dark": false, "config": { "location": place } });
         let (mut host, mut now) = loaded(style);
         let window = |id: u64, rect: [u32; 4], active: bool| {
             serde_json::json!({
@@ -6670,6 +6830,32 @@ mod tests {
             frame(&mut host, &mut now);
         }
         const INDICATOR: [u32; 4] = [660, 960, 600, 120];
+        let mut uses = in_use();
+        say_in_use(&mut host, &uses[1..2]);
+        settle(&mut host, &mut now);
+        shot(&host, "privacy-one", [1280, 0, 640, 60]);
+        host.set_fullscreen(serde_json::json!({ "DP-1": true }));
+        say_in_use(&mut host, &uses);
+        while_it_shows(&mut host, &mut now);
+        shot(&host, "privacy-notice", INDICATOR);
+        host.set_fullscreen(serde_json::json!({ "DP-1": false }));
+        settle(&mut host, &mut now);
+        shot(&host, "privacy-all", [1280, 0, 640, 60]);
+        let light = middle_of(&host, "DP-1", "camera-web-symbolic");
+        click(&mut host, "DP-1", light);
+        settle(&mut host, &mut now);
+        shot(&host, "privacy", [1480, 0, 440, 520]);
+        let end = middle_of(&host, "DP-1", "End Process…");
+        click(&mut host, "DP-1", end);
+        uses[1]["muted"] = true.into();
+        say_in_use(&mut host, &uses);
+        settle(&mut host, &mut now);
+        shot(&host, "privacy-ending", [1480, 0, 440, 620]);
+        type_keys(&mut host, &["Escape"]);
+        settle(&mut host, &mut now);
+        shot(&host, "privacy-muted", [1280, 0, 640, 60]);
+        say_in_use(&mut host, &[]);
+        settle(&mut host, &mut now);
         shot(&host, "volume-level", INDICATOR);
         settle(&mut host, &mut now);
         for (name, event) in [

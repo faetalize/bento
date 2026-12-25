@@ -6,8 +6,9 @@ use std::{env, slice};
 use anyhow::{anyhow, bail, Context};
 use bento_ipc::socket::Socket;
 use bento_ipc::{
-    Cast, CastKind, CastTarget, Event, Get, KeyboardInteractivity, Layer, LayerSurface, Mode,
-    Monitor, OutputConfigChanged, Request, Response, SizingMode, Transform, Window, Workspace,
+    Cast, CastKind, CastTarget, DeviceUse, Event, Get, KeyboardInteractivity, Layer, LayerSurface,
+    Mode, Monitor, OutputConfigChanged, Request, Response, SizingMode, Transform, Window,
+    Workspace,
 };
 use niri_ipc::{
     LayoutEngine, LayoutEngineAction, LayoutEngineOptionType, LayoutEngineOptionValue,
@@ -311,6 +312,14 @@ pub fn handle_msg(msg: Msg, json: bool, print_request: bool) -> anyhow::Result<(
                 println!();
             }
         }
+        Response::MicrophoneUses(uses) => {
+            print_json!(uses);
+            print_device_uses(&uses, "microphones");
+        }
+        Response::CameraUses(uses) => {
+            print_json!(uses);
+            print_device_uses(&uses, "cameras");
+        }
         Response::Engine(engine) => {
             print_json!(engine);
 
@@ -429,6 +438,8 @@ fn make_request(msg: &Msg) -> anyhow::Result<Request> {
         Msg::KeyboardLayouts => get(Get::KeyboardLayouts),
         Msg::Overview => get(Get::Overview),
         Msg::Casts => get(Get::Casts),
+        Msg::MicrophoneUses => get(Get::MicrophoneUses),
+        Msg::CameraUses => get(Get::CameraUses),
         Msg::Engine => get(Get::Engine),
         Msg::EngineState => get(Get::EngineState),
         Msg::Actions => get(Get::Actions),
@@ -751,6 +762,24 @@ fn print_window(window: &Window) {
     println!("  Window size: {} x {}", window.size.w, window.size.h);
 }
 
+fn print_device_uses(uses: &[DeviceUse], devices: &str) {
+    if uses.is_empty() {
+        println!("Nothing is using the {devices}.");
+    }
+    for one in uses {
+        let muted = if one.muted { " (muted)" } else { "" };
+        println!("{}: {}{muted}", one.app, one.device);
+        if let Some(app_id) = &one.app_id {
+            println!("  App ID: \"{app_id}\"");
+        }
+        if let Some(pid) = one.pid {
+            println!("  PID: {pid}");
+        }
+        println!("  Since: {} (in seconds since 1970)", one.since);
+        println!();
+    }
+}
+
 fn print_cast(cast: &Cast) {
     let active = if cast.active { "" } else { " (inactive)" };
     println!("Cast stream ID {}:{active}", cast.stream_id);
@@ -1015,6 +1044,10 @@ fn describe_event(event: &Event) -> String {
         Event::KeyboardLayoutSwitched { index } => format!("Keyboard layout switched: {index}"),
         Event::OverviewChanged { is_open } => format!("Overview toggled: {is_open}"),
         Event::CastsChanged { casts } => format!("Casts changed: {} casts", casts.len()),
+        Event::MicrophoneUsesChanged { uses } => {
+            format!("Microphone uses changed: {} uses", uses.len())
+        }
+        Event::CameraUsesChanged { uses } => format!("Camera uses changed: {} uses", uses.len()),
         Event::ConfigLoaded { failed } => {
             let status = if *failed {
                 "with an error"

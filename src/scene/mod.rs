@@ -474,6 +474,8 @@ pub struct Node {
     pub events: u32,
     /// Its own text styles.
     text_own: TextOwn,
+    /// How big an image is, on each side, without a width or a height of its own.
+    image_size: f32,
     /// Where it goes on its output, if it's a surface.
     placement: Option<Placement>,
     /// Where its layout put it when its script last heard, for those that hear it.
@@ -939,6 +941,7 @@ impl Scene {
             moving: false,
             events: 0,
             text_own: TextOwn::default(),
+            image_size: 16.,
             placement,
             told: None,
             told_scroll: None,
@@ -974,7 +977,8 @@ impl Scene {
                     "icon" => *source = value.as_str().map(|v| ImageSource::Icon(v.into())),
                     "src" => *source = value.as_str().map(|v| ImageSource::File(v.into())),
                     "size" => {
-                        let size = Dimension::length(value.as_f64().unwrap_or(16.) as f32);
+                        node.image_size = value.as_f64().unwrap_or(16.) as f32;
+                        let size = Dimension::length(node.image_size);
                         style.size = Size {
                             width: size,
                             height: size,
@@ -1015,6 +1019,17 @@ impl Scene {
                         let _ = self.tree.mark_dirty(node.taffy);
                     }
                 }
+            }
+        }
+        // An image without a width or a height of its own again, as when it's back from being held
+        // in its place on its way out, has its size's.
+        if let Kind::Image(_) = node.kind {
+            let size = Dimension::length(node.image_size);
+            if props.get("width").is_some_and(Value::is_null) {
+                style.size.width = size;
+            }
+            if props.get("height").is_some_and(Value::is_null) {
+                style.size.height = size;
             }
         }
         if relayout {
@@ -3523,6 +3538,24 @@ export default function Labels() {
         settle(&mut scene);
         let end = scene.frame(other).unwrap();
         assert_eq!(start[1] - end[1], 80., "{start:?} {end:?}");
+    }
+
+    #[test]
+    fn an_image_held_at_its_size_for_a_while_goes_back_to_its_own() {
+        let mut scene = Scene::new();
+        let root = screen(&mut scene);
+        let image = scene.create("image", &serde_json::json!({ "icon": "a", "size": 16 }));
+        scene.append(root, image, None);
+        scene.lay_out();
+        // As one is on its way out, or as it moves among its siblings.
+        let held = serde_json::json!({ "position": "absolute", "width": 20, "height": 20 });
+        scene.set(image, &held);
+        scene.lay_out();
+        assert_eq!(scene.layout(image).unwrap()[2..], [20., 20.]);
+        let back = serde_json::json!({ "position": null, "width": null, "height": null });
+        scene.set(image, &back);
+        scene.lay_out();
+        assert_eq!(scene.layout(image).unwrap()[2..], [16., 16.]);
     }
 
     #[test]

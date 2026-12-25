@@ -708,9 +708,9 @@ impl Niri {
         }
     }
 
-    pub fn stop_cast(&mut self, session_id: CastSessionId) {
-        let _span = tracy_client::span!("Niri::stop_cast");
-        let _span = debug_span!("stop_cast", %session_id).entered();
+    pub fn stop_pipewire_cast(&mut self, session_id: CastSessionId) {
+        let _span = tracy_client::span!("Niri::stop_pipewire_cast");
+        let _span = debug_span!("stop_pipewire_cast", %session_id).entered();
 
         self.casting
             .pending_dynamic_casts
@@ -728,8 +728,12 @@ impl Niri {
             }
         }
 
-        let dbus = &self.dbus.as_ref().unwrap();
-        let server = dbus.conn_screen_cast.as_ref().unwrap().object_server();
+        // Any id can come over the IPC, also where there's no D-Bus service to have made it.
+        let conn = self.dbus.as_ref().and_then(|d| d.conn_screen_cast.as_ref());
+        let Some(conn) = conn else {
+            return;
+        };
+        let server = conn.object_server();
         let path = format!("/org/gnome/Mutter/ScreenCast/Session/u{}", session_id.get());
         if let Ok(iface) = server.interface::<_, mutter_screen_cast::Session>(path) {
             let _span = tracy_client::span!("invoking Session::stop");

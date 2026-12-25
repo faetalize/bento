@@ -20,11 +20,14 @@
     <file compressed="true" alias="ph-layout-symbolic.svg">icons/scalable/actions/ph-layout-symbolic.svg</file>
     <file compressed="true" alias="ph-magnifying-glass-symbolic.svg">icons/scalable/actions/ph-magnifying-glass-symbolic.svg</file>
     <file compressed="true" alias="ph-map-pin-symbolic.svg">icons/scalable/actions/ph-map-pin-symbolic.svg</file>
+    <file compressed="true" alias="ph-microphone-symbolic.svg">icons/scalable/actions/ph-microphone-symbolic.svg</file>
     <file compressed="true" alias="ph-monitor-symbolic.svg">icons/scalable/actions/ph-monitor-symbolic.svg</file>
     <file compressed="true" alias="ph-mouse-simple-symbolic.svg">icons/scalable/actions/ph-mouse-simple-symbolic.svg</file>
     <file compressed="true" alias="ph-palette-symbolic.svg">icons/scalable/actions/ph-palette-symbolic.svg</file>
     <file compressed="true" alias="ph-pencil-simple-symbolic.svg">icons/scalable/actions/ph-pencil-simple-symbolic.svg</file>
     <file compressed="true" alias="ph-rocket-launch-symbolic.svg">icons/scalable/actions/ph-rocket-launch-symbolic.svg</file>
+    <file compressed="true" alias="ph-screencast-symbolic.svg">icons/scalable/actions/ph-screencast-symbolic.svg</file>
+    <file compressed="true" alias="ph-shield-check-symbolic.svg">icons/scalable/actions/ph-shield-check-symbolic.svg</file>
     <file compressed="true" alias="ph-sliders-horizontal-symbolic.svg">icons/scalable/actions/ph-sliders-horizontal-symbolic.svg</file>
     <file compressed="true" alias="ph-sparkle-symbolic.svg">icons/scalable/actions/ph-sparkle-symbolic.svg</file>
     <file compressed="true" alias="ph-speaker-high-symbolic.svg">icons/scalable/actions/ph-speaker-high-symbolic.svg</file>
@@ -32,5 +35,6 @@
     <file compressed="true" alias="ph-sun-symbolic.svg">icons/scalable/actions/ph-sun-symbolic.svg</file>
     <file compressed="true" alias="ph-terminal-window-symbolic.svg">icons/scalable/actions/ph-terminal-window-symbolic.svg</file>
     <file compressed="true" alias="ph-user-circle-symbolic.svg">icons/scalable/actions/ph-user-circle-symbolic.svg</file>
+    <file compressed="true" alias="ph-webcam-symbolic.svg">icons/scalable/actions/ph-webcam-symbolic.svg</file>
   </gresource>
 </gresources>

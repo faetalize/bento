@@ -3,20 +3,21 @@
 //! JSON object a line each way.
 //!
 //! bento keeps it running whatever shell runs. With bento's own shell it does all the shell shows.
-//! Without it, it's started with `--no-shell` and does only what bento's actions need, the
-//! brightness, the keyboard's backlight, the sound and what plays, so it takes nothing from
-//! another shell, like the notifications or the tray.
+//! Without it, it's started with `--no-shell` and does only what bento itself needs, the
+//! brightness, the keyboard's backlight, the sound and what plays for its actions, and what's using
+//! the screen, the microphones and the cameras for its IPC, so it takes nothing from another
+//! shell, like the notifications or the tray.
 
 use std::io::{Read as _, Write as _};
 use std::process::{Child, ChildStdin};
 use std::time::{Duration, Instant};
 
-use bento_ipc::Event;
+use bento_ipc::{CastTarget, DeviceUse, Event};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{Interest, Mode, PostAction, RegistrationToken};
 
-use crate::niri::Niri;
+use crate::niri::{Niri, State};
 
 /// How long after the data program went it's started again.
 const RETRY: Duration = Duration::from_secs(5);
@@ -32,9 +33,50 @@ pub struct DataProgram {
     /// What it said for bento's own shell before the shell was there: the program starts with
     /// the config, and the shell with the first frame after.
     early: Vec<String>,
+    uses: DeviceUses,
+}
+
+/// What's using the microphones and the cameras, as the data program last said.
+#[derive(Default)]
+pub struct DeviceUses {
+    pub microphones: Vec<DeviceUse>,
+    pub cameras: Vec<DeviceUse>,
+}
+
+impl DeviceUses {
+    /// Reads them from the data program's `privacy`, which has what's using the screen too.
+    fn from_data(data: &serde_json::Value) -> Self {
+        let of = |kind: &str| {
+            let uses = data["uses"].as_array().into_iter().flatten();
+            uses.filter(|one| one["kind"] == kind)
+                .map(|one| DeviceUse {
+                    app: one["app"]["name"].as_str().unwrap_or_default().to_owned(),
+                    app_id: one["app"]["id"].as_str().map(str::to_owned),
+                    pid: one["app"]["pid"]
+                        .as_i64()
+                        .and_then(|pid| pid.try_into().ok()),
+                    device: one["target"]["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    since: one["since"].as_u64().unwrap_or_default(),
+                    muted: one["muted"] == true || one["deviceMuted"] == true,
+                })
+                .collect()
+        };
+        Self {
+            microphones: of("microphone"),
+            cameras: of("camera"),
+        }
+    }
 }
 
 impl DataProgram {
+    /// What's using the microphones and the cameras.
+    pub fn uses(&self) -> &DeviceUses {
+        &self.uses
+    }
+
     /// What it said for bento's own shell before the shell was there, in order.
     pub fn take_early(&mut self) -> Vec<String> {
         std::mem::take(&mut self.early)
@@ -48,6 +90,10 @@ struct Running {
     no_shell: bool,
     /// What reads what it says.
     reader: RegistrationToken,
+    /// The casts it was told of last, for it to hear of them only as they change.
+    casts: serde_json::Value,
+    /// How long it was told to keep the usage history, once it was.
+    usage_history: Option<Option<u16>>,
 }
 
 impl Drop for DataProgram {
@@ -59,7 +105,74 @@ impl Drop for DataProgram {
     }
 }
 
+impl State {
+    /// Tells the data program of the screencasts as they change, and how long to keep the usage
+    /// history: it finds out what's behind the casts, and keeps the history of what used the
+    /// screen, along with the microphones and the cameras.
+    pub fn tell_data_program_casts(&mut self) {
+        let days = self.niri.config.borrow().privacy.usage_history();
+        let Some(running) = &mut self.niri.data_program.running else {
+            return;
+        };
+        if running.usage_history != Some(days) {
+            running.usage_history = Some(days);
+            self.niri
+                .data_command(&serde_json::json!({ "cmd": "usage-history", "days": days }));
+        }
+        let casts = crate::ipc::read::casts(self);
+        let casts: Vec<_> = casts
+            .into_values()
+            .map(|cast| {
+                serde_json::json!({
+                    "session": cast.session_id,
+                    "target": self.niri.cast_target_for_data(&cast.target),
+                    "active": cast.active,
+                    "stoppable": cast.kind != bento_ipc::CastKind::WlrScreencopy,
+                    "pid": cast.pid,
+                    "node": cast.pw_node_id,
+                })
+            })
+            .collect();
+        let casts = serde_json::Value::Array(casts);
+        let Some(running) = &mut self.niri.data_program.running else {
+            return;
+        };
+        if running.casts != casts {
+            running.casts = casts.clone();
+            self.niri
+                .data_command(&serde_json::json!({ "cmd": "casts", "casts": casts }));
+        }
+    }
+}
+
 impl Niri {
+    /// What a cast shows, as people know it: a monitor's connector and model, or a window's title
+    /// and app.
+    fn cast_target_for_data(&self, target: &CastTarget) -> serde_json::Value {
+        match target {
+            CastTarget::Nothing => serde_json::Value::Null,
+            CastTarget::Output { name } => {
+                let output = self.output_by_name_match(name);
+                let model = output
+                    .and_then(|output| output.user_data().get::<niri_config::OutputName>())
+                    .and_then(|name| name.model.clone());
+                serde_json::json!({ "type": "monitor", "name": name, "model": model })
+            }
+            CastTarget::Window { id } => {
+                let mut windows = self.layout.windows();
+                let window = windows.find(|(_, mapped)| mapped.id().get() == *id);
+                let (title, app_id) = window
+                    .map(|(_, mapped)| {
+                        crate::utils::with_toplevel_role(mapped.toplevel(), |role| {
+                            (role.title.clone(), role.app_id.clone())
+                        })
+                    })
+                    .unwrap_or_default();
+                serde_json::json!({ "type": "window", "title": title, "appId": app_id })
+            }
+        }
+    }
+
     /// Starts the data program, or starts it over when bento's own shell was turned on or off.
     pub fn update_data_program(&mut self) {
         // Tests reload the config without a data program.
@@ -221,6 +334,9 @@ impl Niri {
             stdin,
             no_shell,
             reader,
+            // It starts knowing of none.
+            casts: serde_json::json!([]),
+            usage_history: None,
         });
         if let Some(scene) = &self.scene {
             scene.data_ready();
@@ -265,6 +381,8 @@ impl Niri {
 
     /// The data program's output ended: it went, and starts again in a few seconds.
     fn data_program_ended(&mut self) {
+        // Nobody knows of them until it's back.
+        self.data_program.uses = DeviceUses::default();
         // Its reader removes itself.
         if let Some(mut running) = self.data_program.running.take() {
             let _ = running.child.kill();
@@ -320,6 +438,15 @@ impl Niri {
                 scene.data_event(&data);
             }
             return;
+        }
+        if data["type"] == "stop-cast" {
+            if let Some(session) = data["session"].as_u64() {
+                self.stop_cast(session.into());
+            }
+            return;
+        }
+        if data["type"] == "privacy" {
+            self.data_program.uses = DeviceUses::from_data(&data);
         }
         let for_shell = self
             .data_program

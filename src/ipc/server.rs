@@ -490,6 +490,18 @@ async fn get(ctx: &ClientCtx, what: Get) -> Result<Response, String> {
             })
             .await?
         }
+        Get::MicrophoneUses => {
+            on_main(ctx, |state| {
+                Response::MicrophoneUses(state.niri.data_program.uses().microphones.clone())
+            })
+            .await?
+        }
+        Get::CameraUses => {
+            on_main(ctx, |state| {
+                Response::CameraUses(state.niri.data_program.uses().cameras.clone())
+            })
+            .await?
+        }
         // Idle callbacks run on the main thread, where the engine lives, with the config.
         Get::Engine => {
             let info = on_main(ctx, |state| {
@@ -663,6 +675,8 @@ impl State {
             keyboard_layouts: Some(read::keyboard_layouts(self)),
             overview_open: self.niri.layout.is_overview_open(),
             casts: read::casts(self),
+            microphone_uses: self.niri.data_program.uses().microphones.clone(),
+            camera_uses: self.niri.data_program.uses().cameras.clone(),
             touchpad_on: !self.niri.touchpad_disabled_by_toggle,
         }
     }

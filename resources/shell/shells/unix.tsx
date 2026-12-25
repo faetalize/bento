@@ -1,9 +1,10 @@
 // bento's own shell: three islands of glass along the top of each output. The left one shows the
 // workspaces, the minimap and the loadouts' pill, and opens into the loadouts, the middle one the clock, which opens into the calendar, and the
-// right one the status, which opens into the control center, with notifications under it. While
-// a window is fullscreen on their output the islands leave the screen, and the pointer at the
-// top edge brings them back. The launcher, the on-screen indicators and the workspace editor come
-// and go on the focused output.
+// right one the status, which opens into the control center, with notifications under it, and
+// into what's using the screen, the microphone and the camera, while something is. While a window
+// is fullscreen on their output the islands leave the screen, and the pointer at the top edge
+// brings them back. The launcher, the on-screen indicators and the workspace editor come and go on
+// the focused output.
 
 import {
   Surface, after, bentoStyle, focusedOutput, fullscreen, outputs, useOutput,
@@ -20,6 +21,7 @@ import { VolumeIndicator } from "bento:modules/sound";
 import { BrightnessIndicator } from "bento:modules/brightness";
 import { KeyboardBacklightIndicator, LockKeysIndicator } from "bento:modules/keyboard";
 import { TouchpadIndicator } from "bento:modules/touchpad";
+import { PrivacyNotice } from "bento:modules/privacy";
 import { WorkspaceEditor } from "bento:modules/workspace-editor";
 
 // How near the top edge the pointer brings the islands back over a fullscreen window, and how
@@ -55,6 +57,7 @@ export default function Unix() {
       <KeyboardBacklightIndicator />
       <LockKeysIndicator />
       <TouchpadIndicator />
+      <PrivacyNotice />
       <WorkspaceEditor />
     </>
   );
@@ -65,7 +68,7 @@ function busy(output: string) {
   const open = popup.current();
   if (!open) return false;
   const [kind, on] = open.split(":");
-  return ["calendar", "control", "clipboard", "loadouts"].includes(kind) && on === output;
+  return ["calendar", "control", "clipboard", "loadouts", "privacy"].includes(kind) && on === output;
 }
 
 function Bar() {

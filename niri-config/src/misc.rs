@@ -316,6 +316,46 @@ impl MergeWith<ConfigNotificationPart> for ConfigNotification {
     }
 }
 
+/// What bento keeps of what apps do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Privacy {
+    /// Whether nothing is kept of what used the screen, the microphones and the cameras.
+    pub disable_usage_history: bool,
+    /// How many days it's kept.
+    pub usage_history_days: u16,
+}
+
+impl Default for Privacy {
+    fn default() -> Self {
+        Self {
+            disable_usage_history: false,
+            usage_history_days: 30,
+        }
+    }
+}
+
+impl Privacy {
+    /// How many days the usage history is kept, or nothing when none is.
+    pub fn usage_history(&self) -> Option<u16> {
+        (!self.disable_usage_history).then_some(self.usage_history_days)
+    }
+}
+
+#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PrivacyPart {
+    #[knuffel(child)]
+    pub disable_usage_history: Option<Flag>,
+    #[knuffel(child, unwrap(argument))]
+    pub usage_history_days: Option<u16>,
+}
+
+impl MergeWith<PrivacyPart> for Privacy {
+    fn merge_with(&mut self, part: &PrivacyPart) {
+        merge!((self, part), disable_usage_history);
+        merge_clone!((self, part), usage_history_days);
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Clipboard {
     pub disable_primary: bool,

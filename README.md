@@ -107,6 +107,7 @@ The rest are optional: without one, what it's for is left out.
 | `paplay`, from PulseAudio's tools, or PipeWire's `pw-play` | Notification sounds |
 | A sound theme, like sound-theme-freedesktop | The sounds apps pick for their notifications by name |
 | PipeWire's `pw-metadata`, with WirePlumber | Telling which apps are kept on a device, and making one follow the default again |
+| PipeWire's `pw-dump` and `pw-cli` | Telling which app is behind a screencast or a camera that's PipeWire's, and stopping its camera |
 | PipeWire's combine-stream module | Combined outputs |
 | PipeWire's filter-chain module | The equalizer, and combined outputs' lows and highs and delays |
 | NetworkManager | The network's status and Wi-Fi |
@@ -524,7 +525,7 @@ Each output has an equalizer of its own, behind the faders button on its card: t
 
 The screenshot and screen record buttons run `screenshot` and `toggle-screen-recording`, the screenshot tool and the screen recorder, see [Screenshots and recordings](#screenshots-and-recordings).
 
-The right island has three parts, with a faint line between each: the tray, quick things like the sound output switcher and the clipboard's button, and the status that opens the control center.
+The right island has three parts, with a faint line between each: the tray, quick things like the sound output switcher and the clipboard's button, and the status that opens the control center. While something uses the screen, a microphone or a camera, there's a fourth before them, the light of [what's in use](#whats-in-use).
 
 The tray shows the status icons pinned to it, and the rest behind a chevron. A right click on an icon opens its app's menu, which pins the icon to the tray or takes it off.
 
@@ -557,6 +558,25 @@ window-rule {
 }
 ```
 
+### What's in use
+
+While something sees your screen, hears a microphone or has a camera, the shell shows an orange button with an icon for each: at the start of the unix shell's right island, and first of the areas at the end of the windows shell's taskbar. Over a fullscreen window, which hides it, a word at the bottom of the screen says so for a moment as it begins. A click on the button opens each app or program that does, with what it uses, since when, and a button that stops that one thing:
+
+- **Stop** ends a screencast, or takes away a camera the app has through PipeWire. Several monitors shared at once stop together.
+- **Mute** keeps the app from hearing the microphone, and leaves its icon, faint, to unmute it. The sound server remembers it for the app's next recording.
+- **End App** and **End Process** are for what only stops with the program: a camera it opened itself, or a wlr-screencopy recording, like wf-recorder's. They ask first, then ask the program to quit; one that hasn't after a few seconds can be ended by force.
+
+A camera counts as in use while a program has it open, as nothing says whether it's filming. A virtual camera doesn't count, but the program that feeds it does, for the real one. An app that takes screenshots over and over isn't casting the screen, so it doesn't show. A screencast PipeWire doesn't say the app of is an "Unknown App"'s.
+
+What used them, when and for how long, is kept for 30 days in `~/.local/state/bento/privacy.jsonl`, which only you can read, whichever shell runs. A shared window is kept by its app, not its title. Settings → Privacy shows it all, clears it, and sets how long it's kept or turns it off, and Settings → Apps has each app's own on its page. It's this in bento's config:
+
+```kdl
+privacy {
+    // disable-usage-history
+    usage-history-days 30
+}
+```
+
 ### Default applications
 
 If you install bento alongside GNOME or KDE and want to keep their default app associations (e.g. which image viewer or video player to use), symlink their `mimeapps.list` like so:
@@ -582,7 +602,7 @@ echo '{"type":"action","name":"focus-workspace","args":[3],"properties":{}}' | b
 
 Requests:
 
-- `get` reads one of `version`, `monitors`, `workspaces`, `windows`, `groups`, `layers`, `focused`, `keyboardLayouts`, `overview`, `casts`, `engine`, `engineState` and `actions`.
+- `get` reads one of `version`, `monitors`, `workspaces`, `windows`, `groups`, `layers`, `focused`, `keyboardLayouts`, `overview`, `casts`, `microphoneUses`, `cameraUses`, `engine`, `engineState` and `actions`.
   Monitors, workspaces, windows and groups are bento's objects, with the same names layout engines see them by.
   `engine` is the running engine's name, actions with their arguments, settings and window rules.
   `engineState` is whatever the running engine exposes about itself, in a shape of its own.
@@ -593,7 +613,7 @@ Requests:
 - `output` changes a monitor's configuration temporarily, `pickWindow` and `pickColor` let the user pick, `loadConfigFile` reloads the config, `focusWindow`, `focusWorkspace`, `setWindowUrgent` and `stopCast` do what they say.
 - `subscribe` takes the kinds of events to get, or all of them.
   A new subscriber first gets the current state as events like `monitorAdded` and `windowAdded`.
-  The events are `monitorAdded`, `monitorChanged`, `monitorRemoved`, the same for `workspace`, `window` and `group`, `focusChanged`, `engineChanged`, `engineStateChanged`, `keyboardLayoutsChanged`, `keyboardLayoutSwitched`, `overviewChanged`, `castsChanged`, `configLoaded`, `screenshotCaptured`, `touchpadToggled`, and `brightnessChanged`, `keyboardBacklightChanged` and `volumeChanged`, which say what the brightness, keyboard backlight and volume actions changed, for a shell to show.
+  The events are `monitorAdded`, `monitorChanged`, `monitorRemoved`, the same for `workspace`, `window` and `group`, `focusChanged`, `engineChanged`, `engineStateChanged`, `keyboardLayoutsChanged`, `keyboardLayoutSwitched`, `overviewChanged`, `castsChanged`, `microphoneUsesChanged`, `cameraUsesChanged`, `configLoaded`, `screenshotCaptured`, `touchpadToggled`, and `brightnessChanged`, `keyboardBacklightChanged` and `volumeChanged`, which say what the brightness, keyboard backlight and volume actions changed, for a shell to show.
 
 `bento msg` is the command line for all of it, with readable output and raw JSON with `-j`.
 Its subcommands are named for the requests: `bento msg windows`, `bento msg engine-state`, `bento msg action focus-workspace 3`, `bento msg action -p focus=false move-window-to-workspace 2`, `bento msg subscribe windowAdded windowRemoved`.

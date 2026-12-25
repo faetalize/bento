@@ -145,7 +145,8 @@ pub enum Request {
         #[serde(default)]
         urgent: Option<bool>,
     },
-    /// Stops a PipeWire screencast. wlr-screencopy screencasts can't be stopped.
+    /// Stops a PipeWire or an ext-image-copy-capture screencast. wlr-screencopy screencasts can't
+    /// be stopped.
     StopCast {
         /// The session to stop, with all its streams.
         session_id: u64,
@@ -182,6 +183,10 @@ pub enum Get {
     Overview,
     /// The screencasts.
     Casts,
+    /// What's using the microphones.
+    MicrophoneUses,
+    /// What's using the cameras.
+    CameraUses,
     /// The running engine: its name, actions, options and window rules.
     Engine,
     /// The state the running engine exposes. Its shape is the engine's own.
@@ -220,6 +225,10 @@ pub enum Response {
     Overview(Overview),
     /// The screencasts.
     Casts(Vec<Cast>),
+    /// What's using the microphones.
+    MicrophoneUses(Vec<DeviceUse>),
+    /// What's using the cameras.
+    CameraUses(Vec<DeviceUse>),
     /// The running engine.
     Engine(LayoutEngine),
     /// The running engine's state.
@@ -605,6 +614,24 @@ pub enum CastTarget {
     },
 }
 
+/// An app, or a program that isn't one, using a microphone or a camera.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceUse {
+    /// What to call it: its app's name, or its program's.
+    pub app: String,
+    /// Its app's desktop entry, without `.desktop`, if it has one.
+    pub app_id: Option<String>,
+    /// Its process, if known.
+    pub pid: Option<i32>,
+    /// What to call the microphone or the camera.
+    pub device: String,
+    /// Since when, in seconds since 1970.
+    pub since: u64,
+    /// Whether it hears nothing for being muted. Never for a camera.
+    pub muted: bool,
+}
+
 /// A message from bento to a subscribed client.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(
@@ -710,6 +737,16 @@ pub enum Event {
         /// All the casts, which replace the ones from before.
         casts: Vec<Cast>,
     },
+    /// What's using the microphones changed. It takes `bento-services`, which knows of it.
+    MicrophoneUsesChanged {
+        /// All of them, which replace the ones from before.
+        uses: Vec<DeviceUse>,
+    },
+    /// What's using the cameras changed. It takes `bento-services`, which knows of it.
+    CameraUsesChanged {
+        /// All of them, which replace the ones from before.
+        uses: Vec<DeviceUse>,
+    },
     /// The config was loaded again. A new subscriber gets the last attempt.
     ConfigLoaded {
         /// Whether it failed, for example because the file didn't parse.
@@ -783,6 +820,8 @@ pub enum EventKind {
     KeyboardLayoutSwitched,
     OverviewChanged,
     CastsChanged,
+    MicrophoneUsesChanged,
+    CameraUsesChanged,
     ConfigLoaded,
     ScreenshotCaptured,
     TouchpadToggled,
@@ -814,6 +853,8 @@ impl Event {
             Self::KeyboardLayoutSwitched { .. } => EventKind::KeyboardLayoutSwitched,
             Self::OverviewChanged { .. } => EventKind::OverviewChanged,
             Self::CastsChanged { .. } => EventKind::CastsChanged,
+            Self::MicrophoneUsesChanged { .. } => EventKind::MicrophoneUsesChanged,
+            Self::CameraUsesChanged { .. } => EventKind::CameraUsesChanged,
             Self::ConfigLoaded { .. } => EventKind::ConfigLoaded,
             Self::ScreenshotCaptured { .. } => EventKind::ScreenshotCaptured,
             Self::TouchpadToggled { .. } => EventKind::TouchpadToggled,

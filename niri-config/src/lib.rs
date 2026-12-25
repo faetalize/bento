@@ -119,6 +119,7 @@ pub struct Config {
     pub screenshot_tool: CaptureCommand,
     pub screen_recorder: CaptureCommand,
     pub clipboard: Clipboard,
+    pub privacy: Privacy,
     pub hotkey_overlay: HotkeyOverlay,
     pub config_notification: ConfigNotification,
     pub animations: Animations,
@@ -320,6 +321,7 @@ where
                 "input" => m_merge!(input),
                 "cursor" => m_merge!(cursor),
                 "clipboard" => m_merge!(clipboard),
+                "privacy" => m_merge!(privacy),
                 "hotkey-overlay" => m_merge!(hotkey_overlay),
                 "config-notification" => m_merge!(config_notification),
                 "animations" => m_merge!(animations),
@@ -2131,6 +2133,10 @@ mod tests {
                     "me.proton.Pass",
                 ],
             },
+            privacy: Privacy {
+                disable_usage_history: false,
+                usage_history_days: 30,
+            },
             hotkey_overlay: HotkeyOverlay {
                 skip_at_startup: true,
                 hide_not_bound: false,
@@ -3104,6 +3110,17 @@ mod tests {
         assert_eq!(
             file,
             ShellScript::File(PathBuf::from("~/.config/bento/shell/mine.tsx"))
+        );
+    }
+
+    #[test]
+    fn the_usage_history_is_kept_for_a_month_unless_it_says() {
+        let history = |text: &str| Config::parse_mem(text).unwrap().privacy.usage_history();
+        assert_eq!(history(""), Some(30));
+        assert_eq!(history("privacy {\n    usage-history-days 7\n}"), Some(7));
+        assert_eq!(
+            history("privacy {\n    disable-usage-history\n    usage-history-days 7\n}"),
+            None
         );
     }
 

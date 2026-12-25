@@ -434,12 +434,20 @@ impl Ui {
         }
 
         let category = place.category;
+        let app = (category.id == "app").then(|| self.ctx.picked_app());
+        // Opened by its id, with no app picked, it's Apps, to pick one.
+        if let (Some(None), Some(parent)) = (&app, place.parent) {
+            self.show(parent, anchor);
+            return;
+        }
         if self.built.borrow_mut().insert(idx) {
             let content = self.build_page(idx);
             self.pages.add_named(&content, Some(category.id));
         }
         self.pages.set_visible_child_name(category.id);
-        self.content_page.set_title(category.title);
+        let name = app.flatten().map(|(_, name)| name);
+        self.content_page
+            .set_title(name.as_deref().unwrap_or(category.title));
         self.current.set(idx);
         // A subpage goes back to its page, rather than to the sidebar as a narrow window's
         // pages do.
