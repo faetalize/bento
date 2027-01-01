@@ -6,6 +6,7 @@ export declare function runCleanup(fn: () => void): void;
 /** Rethrows the error `runCleanup` collected, once; `drop` discards it. @internal */
 export declare function rethrowCleanupError(drop?: boolean): void;
 export declare function disposeChildren(node: Owner, self?: boolean, zombie?: boolean): void;
+export declare function setAncestorEntry(owner: Owner | null): Owner | null;
 export declare function linkChild(parent: Owner, node: Owner): void;
 /**
  * Allocates and returns the next stable child id for `owner`. Used by

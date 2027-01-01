@@ -1,5 +1,8 @@
 import type { Computed } from "../core/types.js";
 import type { Refreshable } from "../core/index.js";
+/** The optimistic engine's re-ask judgement (thinOptimistic.ts installs it). */
+declare let thinAsk: ((fam: any) => ((n: any) => any) | void) | null;
+export declare function installThinAsk(fn: typeof thinAsk): void;
 import { type NoArray, type NoFn, type ProjectionOptions, type Store } from "./types.js";
 /** The derive's pass: run `fn` against a draft of the store; commit its
  * result (sync, or each async landing) through the reconcile channel.
@@ -16,7 +19,8 @@ export declare function createProjectionInternal<T extends object = {}>(fn: ((dr
  * firewall). `fn` may be async or an async iterator; the seed is a draft,
  * never an observable value, until the first landing (A25).
  */
-export declare function createProjection<T extends object = {}>(fn: (() => T | Promise<T> | AsyncIterable<T>) & NoArray<T>, seed?: null, options?: Omit<ProjectionOptions, "seedLoadingValue">): Refreshable<Store<T>>;
-export declare function createProjection<T extends object = {}>(fn: (draft: T) => void | T | Promise<void | T> | AsyncIterable<void | T>, seed: NoFn<T> | Store<NoFn<T>>, options?: ProjectionOptions): Refreshable<Store<T>>;
+export declare function createThinProjection<T extends object = {}>(fn: (() => T | Promise<T> | AsyncIterable<T>) & NoArray<T>, seed?: null, options?: Omit<ProjectionOptions, "seedLoadingValue">): Refreshable<Store<T>>;
+export declare function createThinProjection<T extends object = {}>(fn: (draft: T) => void | T | Promise<void | T> | AsyncIterable<void | T>, seed: NoFn<T> | Store<NoFn<T>>, options?: ProjectionOptions): Refreshable<Store<T>>;
 /** `createStore(fn, seed, options)`: a projection with a user setter. */
-export declare function createStoreDerived<T extends object = {}>(fn: (draft: T) => void | T | Promise<void | T> | AsyncIterable<void | T>, seed: T | null | undefined, options?: ProjectionOptions): [Refreshable<Store<T>>, (f: (draft: T) => T | void) => void];
+export declare function createThinStoreDerived<T extends object = {}>(fn: (draft: T) => void | T | Promise<void | T> | AsyncIterable<void | T>, seed: T | null | undefined, options?: ProjectionOptions): [Refreshable<Store<T>>, (f: (draft: T) => T | void) => void];
+export {};

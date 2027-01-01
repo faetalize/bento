@@ -259,6 +259,7 @@ export declare let _hitUnhandledAsync: boolean;
  * of the current enforcement window — the caller warns only then.
  */
 export declare function resetUnhandledAsync(): boolean;
+export declare function reportOutsideLoadingBoundary(node: Computed<any>): void;
 /**
  * Toggles the dev-mode "must be inside a `<Loading>` boundary" enforcement
  * window. Only `render()` calls this — wrapping the initial mount so that a
@@ -343,12 +344,6 @@ export declare class GlobalQueue implements IQueue {
     /** A store guess written by a derive re-asking in another hold's lane:
      * the two holds merge (D-33; store/optimistic.ts). */
     static _slotMerge: ((n: Signal<any>) => void) | undefined;
-    /** A lane dirtied a store's guess carrier: the readers of the leaves of
-     * the keys it changed re-derive as the lane's work (optimistic.ts). */
-    static _slotDirty: ((n: Signal<any>, l: Transaction) => void) | undefined;
-    /** A lane re-derives a store's guess carrier's readers at `t`'s landing
-     * (lanes `rerun`): the readers of the leaves of the keys it changed. */
-    static _slotRerun: ((n: Signal<any>, t: Transaction) => void) | undefined;
     /** The store's row judgment for a guessed slot (optimistic.ts): the truth
      * is the guess's echo when reconcile would write nothing into it. */
     static _echoes: ((guess: unknown, truth: unknown) => boolean) | undefined;
@@ -357,10 +352,16 @@ export declare class GlobalQueue implements IQueue {
     static _truth: ((el: any) => unknown) | undefined;
     static _confirmed: ((l: Transaction) => void) | undefined;
     /** `affects()` on a store (store/affects.ts): a store's node for a key
-     * (store/store.ts `getNode`); a bare registration (birth inheritance); a
+     * (store/thin.ts `_storeEngine`); a bare registration (birth inheritance); a
      * witnessed mark on an untracked probe (verdict.ts). */
-    static _storeNode: ((t: any, key: PropertyKey) => Signal<any>) | undefined;
-    static _storeWrappable: ((v: unknown) => boolean) | undefined;
+    static _storeEngine: {
+        node(t: any, key: PropertyKey): Signal<any>;
+        target(v: any, fam: any): any;
+        keys(t: any): PropertyKey[];
+        value(t: any, k: PropertyKey): any;
+        sub(t: any): Iterable<any>;
+        view(on: boolean): void;
+    } | undefined;
     static _mark: ((node: Signal<any> | Computed<any>) => void) | undefined;
     static _witnessMark: (() => void) | undefined;
     /** A truth landing on a guess (lanes.ts `laneWrite`), `older` when it

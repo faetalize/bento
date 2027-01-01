@@ -85,6 +85,14 @@ export declare namespace SolidStore {
 }
 export type NotWrappable = string | number | bigint | symbol | boolean | Function | null | undefined | SolidStore.Unwrappable[keyof SolidStore.Unwrappable];
 export declare let rawValuesUsed: boolean;
+/** The store engine's target brand. */
+export declare const $THIN: unique symbol;
+/** A store record's keys as its `ownKeys` trap answers them (store/thin.ts),
+ * for utils.ts's merge and omit views to call without the Proxy's invariant
+ * checks. Installed by the store engine, so a view over plain objects
+ * carries none of it. */
+export declare let storeKeys: ((t: any) => (string | symbol)[]) | null;
+export declare function installStoreKeys(fn: (t: any) => (string | symbol)[]): void;
 export declare function isRawValue(value: any): boolean;
 /** Keep a value out of store wrapping: every store serves it as is. Pass a
  * class to keep all instances of it and its subclasses raw. */
@@ -100,10 +108,3 @@ export declare function isWrappable<T>(obj: T | NotWrappable): obj is T;
 export declare function ownEnumerableKeys(o: object): (string | symbol)[];
 export declare let writeOverride: boolean;
 export declare function setWriteOverride(value: boolean): void;
-/** The list driver's view of a shallow store (map.ts): the backing a read of
- * every slot serves this reader, or `undefined` when the list is no shallow
- * store or a slot read could differ from it. Installed by store.ts's top
- * level, so a `<For>` in an app without stores carries none of it; it lives
- * beside `$TRACK` so map.ts reaches no other store module. */
-export declare let shallowView: ((t: any) => any[] | undefined) | null;
-export declare function installShallowView(view: (t: any) => any[] | undefined): void;

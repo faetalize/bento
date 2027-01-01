@@ -17,8 +17,8 @@ export declare function from<T>(source: FromSource<T>): AsyncIterable<T>;
 export { snapshot, omit, storePath, isStatic, markRaw, $PROXY, $TRACK } from "@solidjs/signals";
 import type { Accessor as SignalAccessor, ProjectionOptions, Refreshable, StoreOptions } from "@solidjs/signals";
 export type SourceAccessor<T> = Refreshable<SignalAccessor<T>>;
-export type { Accessor, ComputeFunction, EffectFunction, EffectBundle, EffectOptions, ExternalSource, ExternalSourceConfig, ExternalSourceFactory, MemoOptions, NoInfer, SignalOptions, Setter, Signal, Owner, Refreshable, Maybe, Store, StoreSetter, StoreNode, NotWrappable, SolidStore, Merge, Omit, Context, ContextRecord, IQueue, StorePathRange, ArrayFilterFn, CustomPartial, Part, PathSetter } from "@solidjs/signals";
-import type { Accessor, ComputeFunction, EffectFunction, EffectBundle, EffectOptions, MemoOptions, SignalOptions, Signal, Merge, Owner, Store, StoreSetter, Context, UntilOptions } from "@solidjs/signals";
+export type { Accessor, ComputeFunction, EffectFunction, EffectBundle, EffectOptions, ExternalSource, ExternalSourceConfig, ExternalSourceFactory, MemoOptions, NoFn, NoInfer, SignalOptions, Setter, Signal, Owner, Refreshable, Maybe, Store, StoreSetter, StoreNode, NotWrappable, SolidStore, Merge, Omit, Context, ContextRecord, IQueue, StorePathRange, ArrayFilterFn, CustomPartial, Part, PathSetter } from "@solidjs/signals";
+import type { Accessor, ComputeFunction, EffectFunction, EffectBundle, EffectOptions, MemoOptions, NoFn, SignalOptions, Signal, Merge, Owner, Store, StoreSetter, Context, UntilOptions } from "@solidjs/signals";
 import { sharedConfig, NoHydrateContext } from "./shared.js";
 type Disposable = () => void;
 interface SSROwner {
@@ -176,8 +176,7 @@ interface ServerProjectionOptions extends ProjectionOptions {
     ssrSource?: SsrSourceMode;
 }
 type ServerMemoOptions<T> = MemoOptions<T> & {};
-type ServerSignalOptions<T> = SignalOptions<T>;
-type NoFn<T> = T extends Function ? never : T;
+type ServerSignalOptions<T> = SignalOptions<T> & Pick<MemoOptions<T>, "lazy">;
 type NoArray<T> = Extract<T, readonly unknown[]> extends never ? unknown : never;
 export declare function getObserver(): ServerComputation<any> | null;
 export declare function hasAsyncSlot(ctx: object, id: string): boolean;
@@ -272,10 +271,12 @@ export type BoundaryOutcome = string | (() => Promise<string | undefined>) | tru
  * `<Errored>` fallback failing while the server waits for it. Each handler
  * meets it if its region can still change, else passes it up: a `<Loading>`
  * whose fragment is still pending fails it (as a failure in its own pass
- * does); an `<Errored>` whose markup sits raw in such a fragment draws its
- * fallback there (`FragmentContainer.region`), or, still pending itself,
- * on its next pull. A boundary whose subtree is already discarded absorbs
- * it. Answered `undefined` from the root: nothing could meet it. Not part
+ * does); an `<Errored>` whose markup sits raw in such a fragment, or in the
+ * shell the renderer still holds (a fallback finished as it renders only),
+ * draws its fallback there
+ * (`FragmentContainer.region`, `ShellContainer.region`), or, still pending
+ * itself, on its next pull. A boundary whose subtree is already discarded
+ * absorbs it. Answered `undefined` from the root: nothing could meet it. Not part
  * of the public API (the server entry does not export it).
  */
 export declare const ESCALATE: unique symbol;
