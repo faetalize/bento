@@ -34,11 +34,9 @@ tracy-client = { version = "0.19.1", default-features = false }
 [workspace.dependencies.smithay]
 # version = "0.4.1"
 git = "https://github.com/Smithay/smithay.git"
-rev = "57e69728632a5bff49a1f278d5fc1559e847e57e"
+rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
 default-features = false
 
-# Ahead of smithay, which it doesn't depend on: this revision supports libdisplay-info 0.4, and
-# taking smithay along needs changes in bento.
 [workspace.dependencies.smithay-drm-extras]
 # version = "0.1.0"
 git = "https://github.com/Smithay/smithay.git"
@@ -88,7 +86,7 @@ drm-ffi = "0.9.1"
 fastrand = "2.5.0"
 futures-util = { version = "0.3", default-features = false, features = ["std", "io"] }
 git-version = "0.3.9"
-glam = "0.33"
+glam = "0.34"
 image = { version = "0.25.9", default-features = false, features = ["jpeg", "png", "webp"] }
 input = { version = "0.10.0", features = ["libinput_1_21"] }
 keyframe = { version = "1.1.1", default-features = false }

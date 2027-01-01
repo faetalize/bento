@@ -22,6 +22,7 @@ use smithay::input::tablet::TabletSeatHandler;
 use smithay::input::{keyboard, Seat, SeatHandler, SeatState};
 use smithay::output::Output;
 use smithay::reexports::rustix::fs::{fcntl_setfl, OFlags};
+use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
 use smithay::reexports::wayland_protocols_wlr::screencopy::v1::server::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -72,7 +73,7 @@ pub use crate::handlers::xdg_shell::KdeDecorationsModeState;
 use crate::input::click_grab::ClickGrab;
 use crate::layout::workspace::WorkspaceId;
 use crate::layout::{ActivateWindow, LayoutElement};
-use crate::niri::{DndIcon, NewClient, State};
+use crate::niri::{DndIcon, LockState, NewClient, State};
 use crate::protocols::bento_shell::{BentoShellHandler, BentoShellState};
 use crate::protocols::ext_workspace::{self, ExtWorkspaceHandler, ExtWorkspaceManagerState};
 use crate::protocols::foreign_toplevel::{
@@ -487,6 +488,25 @@ impl SessionLockHandler for State {
         configure_lock_surface(&surface, &output);
         self.niri.new_lock_surface(surface, &output);
     }
+
+    /// The lock went away before it was told that the session is locked, or that it won't be.
+    fn lock_destroyed(&mut self, _lock: &ExtSessionLockV1) {
+        match &self.niri.lock_state {
+            // No other lock can be in progress: one that replaces a complete lock is Locked at
+            // once. So this one is cancelled.
+            LockState::WaitingForSurfaces { .. } | LockState::Locking(_) => self.niri.unlock(),
+            // Smithay doesn't call this once the lock was told either way.
+            LockState::Unlocked => error!("a lock was destroyed while the session is unlocked"),
+            LockState::Locked(_) => {
+                // The session stays locked, without the surfaces of the lock that is gone.
+                error!("a lock was destroyed after the session locked");
+                for output_state in self.niri.output_state.values_mut() {
+                    output_state.lock_surface = None;
+                }
+                self.niri.queue_redraw_all();
+            }
+        }
+    }
 }
 
 pub fn configure_lock_surface(surface: &LockSurface, output: &Output) {
@@ -681,14 +701,12 @@ impl VirtualPointerHandler for State {
 }
 
 impl DrmLeaseHandler for State {
-    fn drm_lease_state(&mut self, node: DrmNode) -> &mut DrmLeaseState {
+    fn drm_lease_state(&mut self, node: DrmNode) -> Option<&mut DrmLeaseState> {
         self.backend
             .tty()
-            .get_device_from_node(node)
-            .unwrap()
+            .get_device_from_node(node)?
             .drm_lease_state
             .as_mut()
-            .unwrap()
     }
 
     fn lease_request(

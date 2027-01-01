@@ -14,6 +14,7 @@ mod fullscreen;
 mod handover;
 mod layer_shell;
 mod remove_output;
+mod session_lock;
 mod shell;
 mod transactions;
 mod virtual_pointer;
