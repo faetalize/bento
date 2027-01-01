@@ -305,13 +305,13 @@ impl Client {
     }
 
     pub fn dispatch(&mut self) {
-        self.event_loop
-            .dispatch(Duration::ZERO, &mut self.state)
-            .unwrap();
+        let res = self.event_loop.dispatch(Duration::ZERO, &mut self.state);
 
+        // A protocol error can fail the dispatch too, which says less about it.
         if let Some(error) = self.connection.protocol_error() {
             panic!("{error}");
         }
+        res.unwrap();
     }
 
     /// Copies text to the clipboard, as the focused app, returning its data source.
