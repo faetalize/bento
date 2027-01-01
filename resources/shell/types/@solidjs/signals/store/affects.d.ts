@@ -1,5 +1,5 @@
 import type { Computed, Signal } from "../core/types.js";
-import { type StoreTarget } from "./target.js";
+import type { StoreTarget } from "./target.js";
 type Marked = Signal<any> | Computed<any>;
 /** The nodes an `affects(store[, key])` declaration marks (affects.ts
  * registers each). */

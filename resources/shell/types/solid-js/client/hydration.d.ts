@@ -1,4 +1,4 @@
-import { createRenderEffect as coreRenderEffect, createEffect as coreEffect, type ComputeFunction, type MemoOptions, type NoInfer, type ProjectionOptions, type Refreshable, type Signal, type SignalOptions, type SourceAccessor, type Store, type StoreOptions, type StoreSetter, createRoot as coreRoot } from "@solidjs/signals";
+import { createRenderEffect as coreRenderEffect, createEffect as coreEffect, type ComputeFunction, type MemoOptions, type NoFn, type NoInfer, type ProjectionOptions, type Refreshable, type Signal, type SignalOptions, type SourceAccessor, type Store, type StoreOptions, type StoreSetter, createRoot as coreRoot } from "@solidjs/signals";
 import type { Element as SolidElement } from "../types.js";
 type HydrationSsrFields = {
     /**
@@ -128,9 +128,9 @@ export declare function isHydratable(): boolean;
  *   preload fails, hydration is abandoned with the server markup left in
  *   place and not interactive, and the callback still runs. A non-document
  *   root whose preload fails runs it before falling back to a client render.
- * - **It is not page-wide completion with several hydration roots.** A root
- *   whose render waits on its module preload is not counted, so another
- *   root finishing can end the phase before that root has claimed anything.
+ * - **It waits for every hydration root started so far.** A root whose
+ *   render waits on its module preload holds the phase open until it has
+ *   rendered, or until its preload fails.
  *
  * @example
  * ```ts
@@ -342,7 +342,6 @@ export declare const createProjection: {
     <T extends object = {}>(fn: (() => T | Promise<T> | AsyncIterable<T>) & NoArray<T>, seed?: null, options?: Omit<HydrationProjectionOptions, "seedLoadingValue">): Refreshable<Store<T>>;
     <T extends object = {}>(fn: (draft: T) => void | T | Promise<void | T> | AsyncIterable<void | T>, seed: NoFn<T> | Store<NoFn<T>>, options?: HydrationProjectionOptions): Refreshable<Store<T>>;
 };
-type NoFn<T> = T extends Function ? never : T;
 type NoArray<T> = Extract<T, readonly unknown[]> extends never ? unknown : never;
 /**
  * Creates a deeply-reactive store backed by a Proxy. Reads track each

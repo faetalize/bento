@@ -5015,7 +5015,7 @@ dependencies = [
 [[package]]
 name = "solidjs-compiler"
 version = "0.0.0"
-source = "git+https://github.com/solidjs/solid?rev=5420b4a7cd739c4c9cc8a6fff59412cae29a2920#5420b4a7cd739c4c9cc8a6fff59412cae29a2920"
+source = "git+https://github.com/solidjs/solid?rev=c6b68980dfd19825eb7e5a072a4fd91ce436ace1#c6b68980dfd19825eb7e5a072a4fd91ce436ace1"
 dependencies = [
  "html5ever",
  "htmlize",

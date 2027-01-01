@@ -76,13 +76,14 @@ export declare let untrackDepth: number;
 export declare let callbackDepth: number;
 export declare function enterCallback(): void;
 export declare function exitCallback(): void;
-/** Dev: > 0 while teardown runs cleanups: their writes are imperative too, so
- * the owned-scope guard stands down (#4165). No try/finally here (prod), so
+/** Dev: > 0 while teardown runs cleanups. No try/finally here (prod), so
  * dev.ts resets it on the next microtask. */
 export declare let disposalDepth: number;
-export declare function enterDisposal(): void;
-export declare function exitDisposal(): void;
+export declare function enterDisposal(of: Owner | false): Owner | false | null;
+export declare function exitDisposal(was: Owner | false | null): void;
 export declare function resetDisposalDepth(): void;
+/** Dev: the owner a write made here is owned by, if any. */
+export declare function ownedScope(): Owner | false | null;
 /** Dev: the event current when the strict-read window opened, or `ANY_EVENT`.
  * A handler dispatched synchronously from an effect callback is a snapshot,
  * so a read under a different event is outside the window (#4235). Read
@@ -139,6 +140,10 @@ export declare function strictReadActive(): boolean;
  * ```
  */
 export declare function untrack<T>(fn: () => T, strictReadLabel?: string | false): T;
+/** The innermost running ref's owner, `0` outside `runRefCallback` (a
+ * shorter compare than `undefined`: bundle size). A ref born into a held
+ * node's hold may read its staging (#4767, F-7). */
+export declare let refOwner: Owner | null | 0;
 /** A write, refresh, action call or `onFlush` here is an effect callback's
  * imperative work, not a computation's. */
 export declare function inRefCallback(): boolean;

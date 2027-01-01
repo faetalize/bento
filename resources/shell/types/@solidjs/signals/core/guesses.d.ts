@@ -1,4 +1,6 @@
 import type { Computed, Signal } from "./types.js";
+/** How many guesses wait for the seam (a setter that wrote none: store/thinOptimistic.ts). */
+export declare const guessesWaiting: () => number;
 /** What an optimistic updater composes on (F-10: the writer sees its own
  * unflushed writes). */
 export declare function guessedValueOf<T>(n: Signal<T> | Computed<T>): T;
