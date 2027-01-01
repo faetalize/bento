@@ -10,6 +10,8 @@ use std::time::Duration;
 use calloop::EventLoop;
 use calloop_wayland_source::WaylandSource;
 use single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
+use smithay::reexports::wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
+use smithay::reexports::wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::ExtSessionLockV1;
 use smithay::reexports::wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
 use smithay::reexports::wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1};
 use smithay::reexports::wayland_protocols::wp::single_pixel_buffer;
@@ -77,6 +79,7 @@ pub struct State {
     pub ksim: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     pub tablet_manager: Option<ZwpTabletManagerV2>,
     pub data_device_manager: Option<WlDataDeviceManager>,
+    pub session_lock_manager: Option<ExtSessionLockManagerV1>,
     /// Data sources the server told were cancelled.
     pub cancelled_sources: Vec<WlDataSource>,
     /// The tablets the server announced and hasn't removed.
@@ -284,6 +287,7 @@ impl Client {
             ksim: None,
             tablet_manager: None,
             data_device_manager: None,
+            session_lock_manager: None,
             cancelled_sources: Vec::new(),
             tablets: Vec::new(),
             windows: Vec::new(),
@@ -301,13 +305,13 @@ impl Client {
     }
 
     pub fn dispatch(&mut self) {
-        self.event_loop
-            .dispatch(Duration::ZERO, &mut self.state)
-            .unwrap();
+        let res = self.event_loop.dispatch(Duration::ZERO, &mut self.state);
 
+        // A protocol error can fail the dispatch too, which says less about it.
         if let Some(error) = self.connection.protocol_error() {
             panic!("{error}");
         }
+        res.unwrap();
     }
 
     /// Copies text to the clipboard, as the focused app, returning its data source.
@@ -714,6 +718,9 @@ impl Dispatch<WlRegistry, ()> for State {
                 } else if interface == ZwpTabletManagerV2::interface().name {
                     let version = min(version, ZwpTabletManagerV2::interface().version);
                     state.tablet_manager = Some(registry.bind(name, version, qh, ()));
+                } else if interface == ExtSessionLockManagerV1::interface().name {
+                    let version = min(version, ExtSessionLockManagerV1::interface().version);
+                    state.session_lock_manager = Some(registry.bind(name, version, qh, ()));
                 }
 
                 let global = Global {
@@ -904,6 +911,8 @@ impl Dispatch<ZwlrLayerShellV1, ()> for State {
 wayland_client::delegate_noop!(State: ZwlrVirtualPointerManagerV1);
 wayland_client::delegate_noop!(State: ZwpTabletManagerV2);
 wayland_client::delegate_noop!(State: WlDataDeviceManager);
+wayland_client::delegate_noop!(State: ExtSessionLockManagerV1);
+wayland_client::delegate_noop!(State: ignore ExtSessionLockV1);
 wayland_client::delegate_noop!(State: ignore WlDataOffer);
 
 impl Dispatch<WlDataDevice, ()> for State {

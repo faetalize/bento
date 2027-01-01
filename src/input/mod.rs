@@ -199,6 +199,10 @@ impl State {
             TabletToolTip { event } => self.on_tablet_tool_tip::<I>(event),
             TabletToolProximity { event } => self.on_tablet_tool_proximity::<I>(event),
             TabletToolButton { event } => self.on_tablet_tool_button::<I>(event),
+            // Smithay's tablet protocol doesn't send these to apps yet.
+            TabletPadButton { event: _ } => (),
+            TabletPadRing { event: _ } => (),
+            TabletPadStrip { event: _ } => (),
             GestureSwipeBegin { event } => self.on_gesture_swipe_begin::<I>(event),
             GestureSwipeUpdate { event } => self.on_gesture_swipe_update::<I>(event),
             GestureSwipeEnd { event } => self.on_gesture_swipe_end::<I>(event),
