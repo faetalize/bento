@@ -419,6 +419,7 @@ fn unescape(value: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Shutdown;
     use std::process::Command;
 
     use smithay::reexports::rustix::io::{fcntl_setfd, FdFlags};
@@ -453,7 +454,9 @@ mod tests {
         let mut message = Message::signal("/", "a.b", "C", vec![]);
         message.serial = 1;
         (&theirs).write_all(&message.encode()).unwrap();
-        drop(theirs);
+        // Dropping it isn't enough: a process that another test is starting holds a copy of every
+        // socket until its exec, which keeps this one open.
+        theirs.shutdown(Shutdown::Both).unwrap();
 
         assert!(conn.read_available().is_err());
         let message = conn
